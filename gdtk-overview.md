@@ -1112,6 +1112,22 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   a filled probe keeps a zero in it - which is also what the editor's point view draws, so the
   points that appear are the ones the bake actually sampled. Zero traces every probe.
 
+  Being far from a surface is not the only reason a probe is not worth tracing. The cells are laid
+  out without looking at the geometry, so a probe can land inside a wall or a few centimetres off a
+  face, and light measured there is light the surface it sits in never receives - which the
+  trilinear filter then spreads over the whole cell. `ProbeValidity.h` classifies that during the
+  bake: `ProbeLeakParams` holds every threshold of the leak fix in cells (96 fibonacci rays, the
+  back of a surface seen by more than 0.25 of them, a front face closer than 0.15 of a cell), and
+  `EvaluateProbeValidity` casts them through the same `Bvh` the tracer uses, walking past the
+  materials that pass light. It keeps the nearest front and back hit rather than only the verdict,
+  because the relocation stage moves the probe through the surface it found. A rejected probe stays
+  untraced and keeps a zero in the mask, so the shader drops it instead of reading it as black.
+  `lightroom` at 30x17x34 rejects 1491 of 17340 probes (8.6%); `closedbox`, whose volume box is
+  mostly the inside of six 0.7 m slabs, rejects 5232 of 6912 (75.7%). Probes far enough from every
+  surface for `ProbeTraceRadius` to skip are classified first and cost no rays, and the enclosure
+  pre-check (`IsProbeEnclosed`, six axis rays) stays the latch for a probe in a wall thinner than a
+  cell, which a sample of the sphere can miss.
+
   Filling is for the shader, not for the view. It interpolates the grid trilinearly and has no
   notion of a probe being valid, so a skipped probe left at zero would pull every surface that
   shares its cell halfway to black. But a copy must only travel where the light could: one ray to

@@ -16,6 +16,7 @@
  */
 
 #include "BakeScene.h"
+#include "ProbeValidity.h"
 #include "ProbeVolume.h"
 
 #include <atomic>
@@ -76,6 +77,15 @@ namespace ToolKit
        */
       ProbeVolumeQuality quality = ProbeVolumeQuality::L1;
 
+      /**
+       * Tuning of the leak fix: probe validity, relocation and the fill.
+       *
+       * One struct for all three so a bake can be retuned from one place - see ProbeValidity.h for
+       * what each field does. The defaults are the values a bake runs with, and they are what a
+       * caller that leaves this alone gets.
+       */
+      ProbeLeakParams leak;
+
       /** Polled once per probe. May be null. */
       std::atomic<bool>* cancel = nullptr;
 
@@ -96,6 +106,15 @@ namespace ToolKit
        *  coefficients of a traced neighbour they can see. They keep a validity mask of zero, the
        *  mask records what was traced, and the writer leaves their coefficients out of the file. */
       uint filledProbes  = 0;
+      /**
+       * Probes the validity test rejected at their lattice position: buried in geometry (most of
+       * the sphere is the back of a surface) or closer to a front face than minFrontDistance. They
+       * are not traced there, and what the bake does with them next decides whether they end up
+       * relocated, filled or left at zero.
+       *
+       * Reported separately from invalidProbes, which counts the ones a bake could not fix.
+       */
+      uint badProbes     = 0;
       double seconds       = 0.0;
     };
 

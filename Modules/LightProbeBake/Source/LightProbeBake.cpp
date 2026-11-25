@@ -8,6 +8,7 @@
 #include "LightProbeBake.h"
 
 #include "PathTracer.h"
+#include "ProbeValidity.h"
 #include "Sh.h"
 
 #include "Scene.h"
@@ -453,6 +454,7 @@ namespace ToolKit
       data.valid.assign(probeCount, 1);
 
       std::atomic<size_t> completed {0};
+      std::atomic<uint> badCount {0};
 
       {
         using poolstl::iota_iter;
@@ -469,9 +471,38 @@ namespace ToolKit
                           return;
                         }
 
-                        if (IsProbeEnclosed(scene, positions[index], enclosureDistance) ||
-                            (traceDistance > 0.0f &&
-                             IsProbeFarFromGeometry(scene, positions[index], traceDistance)))
+                        // Cheapest test first: a probe farther than the sparse radius from every
+                        // surface can not be inside anything, so it gets neither the validity rays
+                        // nor the trace, and the fill gives it a neighbour's value.
+                        const bool farFromGeometry =
+                            traceDistance > 0.0f &&
+                            IsProbeFarFromGeometry(scene, positions[index], traceDistance);
+
+                        bool acceptable = !farFromGeometry;
+                        if (!farFromGeometry)
+                        {
+                          // Two tests, because they miss different cases. The enclosure test is the
+                          // pre-check: six axis rays, and it is what latches a probe that sits in a
+                          // wall thinner than a cell. The ray test generalises it with the angular
+                          // coverage of the sphere - a probe inside a room sees backs too, a probe
+                          // just under a surface has a front face at zero distance - and it keeps
+                          // the hits, which relocation reads.
+                          const bool enclosed =
+                              IsProbeEnclosed(scene, positions[index], enclosureDistance);
+
+                          const ProbeValidity validity = EvaluateProbeValidity(scene,
+                                                                              positions[index],
+                                                                              request.leak,
+                                                                              smallestCell);
+
+                          acceptable = !enclosed && !validity.bad;
+                          if (!acceptable)
+                          {
+                            badCount.fetch_add(1);
+                          }
+                        }
+
+                        if (!acceptable)
                         {
                           data.valid[index] = 0;
                         }
@@ -522,6 +553,16 @@ namespace ToolKit
         result.error = "The bake was cancelled.";
         return false;
       }
+
+      result.badProbes = badCount.load();
+      TK_LOG("Probe bake: %u of %zu probes (%.1f%%) hold a position light can not be measured at: "
+             "%d rays, back face threshold %.2f, front face distance %.2f cells.",
+             result.badProbes,
+             probeCount,
+             probeCount > 0 ? 100.0 * (double) result.badProbes / (double) probeCount : 0.0,
+             request.leak.rayCount,
+             request.leak.backfaceThreshold,
+             request.leak.minFrontDistance);
 
       // The relaxation reads the traced probes only, so it runs on its own: nothing has to be
       // filled before it, and the single fill below is the one the writer leaves out of the file
