@@ -649,12 +649,25 @@ namespace ToolKit
       const Vec3 UnbakedProbeColor(0.5f);
 
       /**
+       * The three states the point view can tell apart, so a bake can be read off the frame.
+       *
+       * Traced is green, a probe the bake filled from a neighbour is blue, and one it could not
+       * place or reach at all is red: the red dots are exactly the cell corners the shader drops, so
+       * a red cluster is where the volume has a hole and a red line along a wall is where the grid
+       * straddles it.
+       */
+      const Vec3 TracedProbeColor(0.10f, 0.85f, 0.20f);
+      const Vec3 FilledProbeColor(0.20f, 0.45f, 1.00f);
+      const Vec3 InvalidProbeColor(0.95f, 0.15f, 0.15f);
+
+      /**
        * Colour of a baked probe: the DC term of its spherical harmonics.
        *
        * The coefficients are stored already convolved with the clamped cosine and divided by pi, so
        * the first one is the omnidirectional irradiance at that point. 0.282095 is the Y00 basis
        * value, the constant probeGI.shader applies for the same term, and the volume's intensity
-       * scales it the way the forward pass scales the ambient it contributes.
+       * scales it the way the forward pass scales the ambient it contributes. This is the default
+       * colour the point view draws with: the light the probe holds, not where it came from.
        */
       Vec3 ProbeSampleColor(const ProbeVolumeData& data, size_t index, float intensity)
       {
@@ -670,6 +683,7 @@ namespace ToolKit
 
         return glm::clamp(color, Vec3(0.0f), Vec3(1.0f));
       }
+
     } // namespace
 
     void EditorRenderer::GatherLightProbeSamples(const ScenePtr& scene)
@@ -724,6 +738,7 @@ namespace ToolKit
         const Vec3 boxMin     = volume->GetPositionOffsetVal() - size * 0.5f;
         const float intensity = volume->GetIntensityVal();
         const float markerRadius = editorVolume->GetVisualiseProbeSizeVal();
+        const bool showStatus    = editorVolume->GetVisualiseProbeStatusVal();
 
         std::vector<Vec4>& samples = m_probeVisual->m_params.Samples;
         samples.reserve(samples.size() + probeCount * 2);
@@ -736,14 +751,37 @@ namespace ToolKit
             {
               const size_t index = ((size_t) z * resolution.y + y) * resolution.x + x;
 
-              // The mask is the record of what the bake traced, so a zero here is a probe that
-              // either sits inside geometry or was too far from a surface to be worth sampling -
-              // and it carries a copy of a neighbour, which is not a value of its own to show. On
-              // a sparse bake this is what turns the grid into the shape of the geometry: the
-              // dots that appear are the probes that were actually traced.
-              if (baked && index < data.valid.size() && data.valid[index] == 0)
+              // The colour is the light the probe holds - that is what the view is for. The status
+              // palette is opt in, and it answers a different question: which probes carry a value of
+              // their own, which carry a neighbour's, and which the shader drops entirely.
+              Vec3 color = Vec3(UnbakedProbeColor);
+              if (baked)
               {
-                continue;
+                const bool holdsOwnValue =
+                    index >= data.valid.size() || data.valid[index] != 0;
+                const bool walledOff =
+                    index < data.blocked.size() && data.blocked[index] != 0;
+
+                if (!showStatus)
+                {
+                  // The light view draws what the bake measured, nothing else: a probe filled from a
+                  // neighbour carries a copy rather than a value of its own, and one left without a
+                  // value carries nothing at all. Both are what the status palette is for.
+                  if (!holdsOwnValue)
+                  {
+                    continue;
+                  }
+
+                  color = ProbeSampleColor(data, index, intensity);
+                }
+                else if (holdsOwnValue)
+                {
+                  color = TracedProbeColor;
+                }
+                else
+                {
+                  color = walledOff ? InvalidProbeColor : FilledProbeColor;
+                }
               }
 
               // The same cell centres the baker traces, so a point sits where its probe is.
@@ -752,7 +790,6 @@ namespace ToolKit
                              (z + 0.5f) / (float) resolution.z);
               const Vec3 local    = boxMin + uvw * size;
               const Vec3 position = Vec3(world * Vec4(local, 1.0f));
-              const Vec3 color    = baked ? ProbeSampleColor(data, index, intensity) : UnbakedProbeColor;
 
               samples.push_back(Vec4(position, markerRadius));
               samples.push_back(Vec4(color, 1.0f));

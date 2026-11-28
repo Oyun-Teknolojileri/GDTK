@@ -553,6 +553,7 @@ namespace ToolKit
                 };
 
                 showEditorRow(&editorVolume->ParamVisualiseProbe());
+                showEditorRow(&editorVolume->ParamVisualiseProbeStatus());
                 showEditorRow(&editorVolume->ParamVisualiseProbeSize());
               }
             }

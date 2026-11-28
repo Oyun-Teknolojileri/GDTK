@@ -93,6 +93,16 @@ namespace ToolKit
 
       /** Radius of one sample point marker, in world units. Only the view above reads it. */
       TKDeclareParam(float, VisualiseProbeSize);
+
+      /**
+       * Colours the points by what the bake did with each probe instead of by the light it holds.
+       *
+       * Traced green, filled from a neighbour blue, and left without a value red - the red dots are
+       * the cell corners the shader drops, so a bake's holes and the walls it straddles read straight
+       * off the frame. Off by default: the point colour is the probe's own irradiance, which is what
+       * makes the view useful for judging the light rather than the grid.
+       */
+      TKDeclareParam(bool, VisualiseProbeStatus);
     };
 
     typedef std::shared_ptr<EditorLightProbeVolumeComponent> EditorLightProbeVolumeComponentPtr;

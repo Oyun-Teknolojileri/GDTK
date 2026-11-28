@@ -1110,7 +1110,11 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   surfaces, and a surface sits within a cell diagonal of the probes it reads, so a probe farther out
   is filled from its nearest traced neighbour instead. The mask is the record of what was traced -
   a filled probe keeps a zero in it - which is also what the editor's point view draws, so the
-  points that appear are the ones the bake actually sampled. Zero traces every probe.
+  points that appear are the ones the bake actually sampled, coloured by the irradiance they hold.
+  `VisualiseProbeStatus` colours the same grid by what the bake did with each probe instead: green
+  for one that carries its own value, blue for a neighbour's copy, red for one the shader drops.
+  That is how a bake's holes and the walls it straddles read off the frame, and it is the difference
+  between drawing what was measured and drawing the grid. Zero traces every probe.
 
   Being far from a surface is not the only reason a probe is not worth tracing. The cells are laid
   out without looking at the geometry, so a probe can land inside a wall, and light measured there is
@@ -2664,11 +2668,12 @@ diamond. A parameter track on a material that several entities share has no warn
 menu has no `Show in Dope Sheet`. Optional: per channel parameter rows in the curve view, and parameter
 tracks that follow a clip fade (`ApplyParamTracks` gets no blend factor today).
 
-**Diffuse GI / probe volume.** The inside test is still the thin slab (`IsProbeEnclosed`), so a probe
-that sits in solid geometry is only caught in the easy cases. Denoising lifts some probes sealed in a
-closed room, blocked probes are not coloured in the point view and `ProbeBake` has no `--verify`. Three
-bakes on disk are older versions (`MultiverseGo/Resources/LightProbes`), which the v3 loader refuses. A
-bake carries no settings hash, so an out of date bake looks current. No quality setting reaches the
+**Diffuse GI / probe volume.** The push out of geometry is bounded by `maxRelocationWorld`, so a probe
+buried deeper than the reach keeps the value it measured inside the wall, and one that lands on the
+wrong side of a thin wall leaks a little. Denoising lifts some probes sealed in a closed room and
+`ProbeBake` has no `--verify`. The bakes on disk (`MultiverseGo/Resources/LightProbes`) were written by
+an interim build as version 4, which the current loader refuses - they need a re-bake. A bake carries
+no settings hash, so an out of date bake looks current. No quality setting reaches the
 published Web build, there is no fit to selection or probe budget, and Phase 5 (dynamic probes) is
 untouched. The brick / APV path lives on `feature/light-probe-apv` with its own plan.
 
