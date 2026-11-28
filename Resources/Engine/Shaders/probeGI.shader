@@ -44,6 +44,20 @@ float SampleProbeCoverage(float x, float ty, float z, float resY, float resZ)
 	return texture(s_probeSH, vec3(x, v, 3.0)).r;
 }
 
+// Cells to travel along one axis before the filter's fractional coordinate on that axis reaches the
+// corner of the cell on the side the normal points at. A component near zero never crosses, so it
+// leaves the cap alone and the axis that does cross is the one that decides.
+float ProbeAxisReach(float normalAxis, float fraction, float cap)
+{
+	if (abs(normalAxis) < 1e-4)
+	{
+		return cap;
+	}
+
+	float corner = normalAxis > 0.0 ? 1.0 : 0.0;
+	return min(cap, max((corner - fraction) / normalAxis, 0.0));
+}
+
 // Returns E / pi at worldPos for the world normal n. Writes the volume weight the caller uses
 // to blend the probe against the sky and the environment volumes; zero outside the box.
 //
@@ -72,16 +86,36 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	vec3 local = (invTransform * vec4(worldPos, 1.0)).xyz;
 	vec3 uvw = (local - probeMin.xyz) / size;
 
-	// Half a cell along the normal, transformed into the volume's local space so a rotated or
-	// scaled node needs no special case. Only the lookup moves: the fade below stays on the real
-	// position, so the coverage of the volume does not shrink with the offset.
+	// Why the lookup moves at all: the eight probes the filter reads surround the sample point, and
+	// the ones behind the surface it sits on carry light that surface never receives. Moving the
+	// lookup along the normal turns their weight down, and how far it has to move to do that is a
+	// property of the cell, not a constant: the offset that changes which probes are read is the
+	// distance to the corner of the cell on the side the normal points at. A shorter move only tilts
+	// the eight weights, a longer one starts reading the cell beyond - light from further away than
+	// the pixel is, which is its own kind of leak.
+	//
+	// probeRes.w caps that move, in cells, so a volume can be tuned without a re-bake: 0 disables
+	// the shift and reproduces the unshifted lookup, and 0.5 is enough to cross the cell on the axis
+	// the normal is most aligned with.
 	vec3 uvwSample = uvw;
 	if (perDraw._drawCommand.probeRes.w > 0.0)
 	{
 		vec3 cell   = size / res;
 		float scale = perDraw._drawCommand.probeRes.w;
 		vec3 nLocal = normalize((invTransform * vec4(geoNormal, 0.0)).xyz);
-		uvwSample += nLocal * (scale * dot(cell, abs(nLocal))) / size;
+
+		// Probe index space: probe centres sit at integers, so the fractional part is where the
+		// point sits inside the cell the filter interpolates. Travelling t cells along the normal
+		// moves that fraction by t * n on each axis, so an axis reaches the corner on the side the
+		// normal points at after t = gap / n - and the smallest of the three arrives first, which is
+		// the move the filter actually reacts to.
+		vec3 f = fract(uvw * res - 0.5);
+
+		float reach = ProbeAxisReach(nLocal.x, f.x, scale);
+		reach       = ProbeAxisReach(nLocal.y, f.y, reach);
+		reach       = ProbeAxisReach(nLocal.z, f.z, reach);
+
+		uvwSample += nLocal * (reach * dot(cell, abs(nLocal))) / size;
 	}
 
 	// Fade over half a cell at the boundary so the hand off to the sky does not step. The band is

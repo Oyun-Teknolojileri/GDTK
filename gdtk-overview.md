@@ -1230,14 +1230,23 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   sample point, so the share of the far side a wall of thickness `t` over a spacing `s` contributes is
   about `max(0, 1 - t / s - offset)`: with no offset a paper thin wall carries half the outside light
   and a wall a full cell thick carries none. `NormalOffset` (per volume, in cells, 0 to 2 by 0.25,
-  default 0.25) is that term. The scale is in cells because the cost of a large offset is cell
+  default 0.25) caps that term. The cap is in cells because the cost of a large offset is cell
   relative - one cell is ten centimetres on a 0.1 m volume and four metres on a 4 m one - so a far
   field volume stays at half a cell while an interior one needs a full cell to clear a thin wall. It
   is a shading time value, so changing it needs no re-bake, and it rides in `probeRes.w`, which was
-  free. The offset is built in the volume's local space from the interpolated surface normal
-  (`v_worldNormal`, never the normal mapped one: a bump would push the lookup into the geometry it was
-  meant to leave). The edge fade keeps using the unshifted position, so a volume's coverage does not
-  shrink with the offset and its border does not fall back to the sky.
+  free.
+
+  How far the lookup actually moves inside that cap is the cell's business, not the pixel's: the
+  offset that changes which of the eight probes the filter reads is the distance to the corner of the
+  cell on the side the normal points at, which `ProbeAxisReach` computes per axis as `gap / normal`
+  and the smallest of the three wins. A flat offset overshot that corner - past it the lookup reads
+  the next cell, so a pixel near the far corner was handed light from further away than the pixel is.
+  With the reach measured per cell, half a cell clears a wall for a pixel in the middle of a cell and
+  a quarter is already enough for one near its edge. The offset is built in the volume's local space
+  from the interpolated surface normal (`v_worldNormal`, never the normal mapped one: a bump would
+  push the lookup into the geometry it was meant to leave). The edge fade keeps using the unshifted
+  position, so a volume's coverage does not shrink with the offset and its border does not fall back
+  to the sky.
 
   A volume uploads as a 2D array of `res.x` by `res.y * res.z` texels, so a grid only fits a device
   whose largest texture side covers both. `ProbeCapacity` picks that side by device class - 2048 is
