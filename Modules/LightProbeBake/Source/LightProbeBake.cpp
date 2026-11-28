@@ -27,9 +27,6 @@ namespace ToolKit
     {
       constexpr float Pi = 3.14159265359f;
 
-      /** Fraction of the smallest cell a probe has to be to count as buried in geometry. */
-      constexpr float EnclosureFraction = 0.25f;
-
       /** How often the progress callback fires, in probes. */
       constexpr size_t ProgressStride = 16;
 
@@ -38,33 +35,6 @@ namespace ToolKit
        * as blocking the value that neighbour already carries.
        */
       constexpr float FillRayShrink = 1.0e-4f;
-
-      /** A probe is inside geometry when a surface is that close on both sides of one axis. */
-      bool IsProbeEnclosed(const BakeScene& scene, const Vec3& position, float enclosureDistance)
-      {
-        for (int axis = 0; axis < 3; ++axis)
-        {
-          Vec3 direction(0.0f);
-          direction[axis] = 1.0f;
-
-          const Vec3 origin = position + direction * 1e-4f;
-          const bool positive =
-              scene.bvh.Occluded(origin, direction, enclosureDistance + 1e-4f, &scene.materialsPassingLight);
-
-          const Vec3 negativeOrigin = position - direction * 1e-4f;
-          const bool negative = scene.bvh.Occluded(negativeOrigin,
-                                                   -direction,
-                                                   enclosureDistance + 1e-4f,
-                                                   &scene.materialsPassingLight);
-
-          if (positive && negative)
-          {
-            return true;
-          }
-        }
-
-        return false;
-      }
 
       /**
        * True when no surface is within `distance` along any of the six axes.
@@ -418,7 +388,6 @@ namespace ToolKit
       const float smallestCell = glm::min(glm::min(boxSize.x / (float) resolution.x,
                                                    boxSize.y / (float) resolution.y),
                                           boxSize.z / (float) resolution.z);
-      const float enclosureDistance = smallestCell * EnclosureFraction;
 
       // The axis ray test below reports a distance about 1.4 times the true one for a surface seen
       // at an angle, so the radius is stretched to keep the probes a surface interpolates from
@@ -454,7 +423,14 @@ namespace ToolKit
       data.valid.assign(probeCount, 1);
 
       std::atomic<size_t> completed {0};
-      std::atomic<uint> badCount {0};
+      std::atomic<uint> relocatedCount {0};
+      std::atomic<uint> unplaceableCount {0};
+
+      // Probes that are still inside geometry after every move the bake was allowed to make. They are
+      // not traced and they are not copied over either: the runtime drops a probe it has no value for
+      // through the coverage layer, which is the standard answer - a zero read as black would darken
+      // the cell, and a copy taken through the wall is the leak itself.
+      std::vector<uint8> leftInvalid(probeCount, 0);
 
       {
         using poolstl::iota_iter;
@@ -479,26 +455,37 @@ namespace ToolKit
                             IsProbeFarFromGeometry(scene, positions[index], traceDistance);
 
                         bool acceptable = !farFromGeometry;
+
+                        // Where this probe is traced. A rejected probe is pushed out to a nearby
+                        // position light can be measured at and traced there, while its coefficients
+                        // stay in this probe's own texel: the hardware filter interpolates lattice
+                        // positions whatever the bake did, so maxRelocation bounds the error that
+                        // costs.
+                        Vec3 tracePosition = positions[index];
+
                         if (!farFromGeometry)
                         {
-                          // Two tests, because they miss different cases. The enclosure test is the
-                          // pre-check: six axis rays, and it is what latches a probe that sits in a
-                          // wall thinner than a cell. The ray test generalises it with the angular
-                          // coverage of the sphere - a probe inside a room sees backs too, a probe
-                          // just under a surface has a front face at zero distance - and it keeps
-                          // the hits, which relocation reads.
-                          const bool enclosed =
-                              IsProbeEnclosed(scene, positions[index], enclosureDistance);
+                          // One call decides the whole thing: the enclosure pre-check, the validity
+                          // rays, and the moves that look for a position close enough to the cell.
+                          const ProbePlacementResult placed =
+                              PlaceProbe(scene, positions[index], request.leak, smallestCell);
 
-                          const ProbeValidity validity = EvaluateProbeValidity(scene,
-                                                                              positions[index],
-                                                                              request.leak,
-                                                                              smallestCell);
-
-                          acceptable = !enclosed && !validity.bad;
-                          if (!acceptable)
+                          switch (placed.placement)
                           {
-                            badCount.fetch_add(1);
+                            case ProbePlacement::Valid:
+                              break;
+                            case ProbePlacement::Relocated:
+                              tracePosition = placed.position;
+                              relocatedCount.fetch_add(1);
+                              break;
+                            case ProbePlacement::Invalid:
+                              // Still buried after every move it was allowed: no position here can be
+                              // measured, so the probe holds no value at all. Nothing is traced for
+                              // it.
+                              acceptable = false;
+                              leftInvalid[index] = 1;
+                              unplaceableCount.fetch_add(1);
+                              break;
                           }
                         }
 
@@ -513,7 +500,7 @@ namespace ToolKit
                           for (int sample = 0; sample < samples; ++sample)
                           {
                             const Vec3 direction = rng.SampleUniformSphere();
-                            const Vec3 radiance  = TraceRadiance(traceContext, positions[index], direction, rng);
+                            const Vec3 radiance  = TraceRadiance(traceContext, tracePosition, direction, rng);
 
                             float basis[ShCoefficientCount];
                             ShBasis(direction, basis);
@@ -554,15 +541,31 @@ namespace ToolKit
         return false;
       }
 
-      result.badProbes = badCount.load();
+      result.relocatedProbes    = relocatedCount.load();
+      result.stillInvalidProbes = unplaceableCount.load();
+      result.badProbes          = result.relocatedProbes + result.stillInvalidProbes;
+
+      const auto percent = [probeCount](uint count) -> double
+      {
+        return probeCount > 0 ? 100.0 * (double) count / (double) probeCount : 0.0;
+      };
+
       TK_LOG("Probe bake: %u of %zu probes (%.1f%%) hold a position light can not be measured at: "
              "%d rays, back face threshold %.2f, front face distance %.2f cells.",
              result.badProbes,
              probeCount,
-             probeCount > 0 ? 100.0 * (double) result.badProbes / (double) probeCount : 0.0,
+             percent(result.badProbes),
              request.leak.rayCount,
              request.leak.backfaceThreshold,
              request.leak.minFrontDistance);
+
+      TK_LOG("Probe bake: pushed %u of them (%.1f%% of the grid) out of the geometry and traced them "
+             "there; %u (%.1f%% of the grid) had no position light can be measured at and are left "
+             "without a value, for the runtime to drop.",
+             result.relocatedProbes,
+             percent(result.relocatedProbes),
+             result.stillInvalidProbes,
+             percent(result.stillInvalidProbes));
 
       // The relaxation reads the traced probes only, so it runs on its own: nothing has to be
       // filled before it, and the single fill below is the one the writer leaves out of the file
@@ -587,6 +590,17 @@ namespace ToolKit
       BuildNearestTracedMap(data, nearest);
 
       MarkBlockedFills(scene, positions, nearest, data);
+
+      // A probe the push could not save holds nothing, and the copy the loader would take for it is
+      // the one thing that would undo the whole exercise: it is recorded as walled off so the zero
+      // survives the load.
+      for (size_t probe = 0; probe < probeCount; ++probe)
+      {
+        if (leftInvalid[probe])
+        {
+          data.blocked[probe] = 1;
+        }
+      }
 
       const ProbeVolumeFill fill = FillUntracedProbes(data, &nearest);
 

@@ -115,6 +115,17 @@ namespace ToolKit
        * Reported separately from invalidProbes, which counts the ones a bake could not fix.
        */
       uint badProbes     = 0;
+      /**
+       * Of badProbes, the ones the bake moved to a position light can be measured at. Their
+       * coefficients come from that position while they occupy their lattice texel.
+       */
+      uint relocatedProbes = 0;
+      /**
+       * Of badProbes, the ones no move within maxRelocation could fix. Nothing is traced for them and
+       * they are not copied over either, so they hold zero and are recorded as walled off: the
+       * runtime drops them through the coverage layer instead of reading them as black.
+       */
+      uint stillInvalidProbes = 0;
       double seconds       = 0.0;
     };
 

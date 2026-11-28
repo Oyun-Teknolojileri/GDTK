@@ -1113,20 +1113,40 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   points that appear are the ones the bake actually sampled. Zero traces every probe.
 
   Being far from a surface is not the only reason a probe is not worth tracing. The cells are laid
-  out without looking at the geometry, so a probe can land inside a wall or a few centimetres off a
-  face, and light measured there is light the surface it sits in never receives - which the
-  trilinear filter then spreads over the whole cell. `ProbeValidity.h` classifies that during the
-  bake: `ProbeLeakParams` holds every threshold of the leak fix in cells (96 fibonacci rays, the
-  back of a surface seen by more than 0.25 of them, a front face closer than 0.15 of a cell), and
-  `EvaluateProbeValidity` casts them through the same `Bvh` the tracer uses, walking past the
+  out without looking at the geometry, so a probe can land inside a wall, and light measured there is
+  light the wall never receives - which the trilinear filter then spreads over the whole cell. That is
+  the wall leak, and it is fixed in the three stages the standard probe pipeline uses.
+
+  `ProbeValidity.h` finds the buried probes. `ProbeLeakParams` holds the thresholds (96 fibonacci
+  rays, the back of a surface seen by more than 0.25 of them, a front face closer than 0.15 of a cell)
+  and `EvaluateProbeValidity` casts them through the same `Bvh` the tracer uses, walking past the
   materials that pass light. It keeps the nearest front and back hit rather than only the verdict,
-  because the relocation stage moves the probe through the surface it found. A rejected probe stays
-  untraced and keeps a zero in the mask, so the shader drops it instead of reading it as black.
-  `lightroom` at 30x17x34 rejects 1491 of 17340 probes (8.6%); `closedbox`, whose volume box is
-  mostly the inside of six 0.7 m slabs, rejects 5232 of 6912 (75.7%). Probes far enough from every
+  because the next stage moves the probe through the surface it found. Probes far enough from every
   surface for `ProbeTraceRadius` to skip are classified first and cost no rays, and the enclosure
   pre-check (`IsProbeEnclosed`, six axis rays) stays the latch for a probe in a wall thinner than a
-  cell, which a sample of the sphere can miss.
+  cell, which a sample of the sphere can miss. On `lightroom` at 30x17x34 that is 1491 of 17340
+  probes (8.6%); on the battle royale level at a 0.12 m cell, 67029 of 327700 (20.5%).
+
+  `PlaceProbe` then pushes each buried probe out of the geometry: it crosses the nearest back face it
+  saw, re-tests, and repeats - crossing a thin wall leaves the probe on top of the face it just came
+  through, which the second move clears by backing off along that face's normal. Every move is
+  bounded by `maxRelocation` cells with `maxRelocationWorld` as a floor, because a wall is
+  centimetres thick while 0.35 of a 0.12 m cell is four: the floor is what makes the push able to
+  cross the wall it is in. The probe is traced at the position it ended up at and keeps its own
+  lattice texel, so the error is the bounded offset and not a wrong light across a face. Measured
+  against the same level, 54982 of those 67029 probes (82%) are pushed out and traced on the open
+  side.
+
+  What is left - 12047 probes there, 18% of the buried ones - has no position light can be measured
+  at, and that is where the validity mask does its work. The probe is not traced, the mask records it
+  as walled off, and the file keeps its zero; the shader then drops it through the coverage layer and
+  renormalises onto the probes around it that do hold a value (probeGI.shader), so the cell reads as
+  absent rather than as black. Nothing is invented for it: an average of its neighbours would have to
+  come from one side of the wall or the other, and that is the leak this stage removes.
+
+  The runtime half is `NormalOffset`, which shifts the lookup along the surface normal so the
+  trilinear footprint stays on the side the pixel belongs to. It is what keeps a thin wall from
+  blending its two sides at the surfaces that straddle them, and it needs no rebuild of the bake.
 
   Filling is for the shader, not for the view. It interpolates the grid trilinearly and has no
   notion of a probe being valid, so a skipped probe left at zero would pull every surface that
@@ -1206,7 +1226,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   sample point, so the share of the far side a wall of thickness `t` over a spacing `s` contributes is
   about `max(0, 1 - t / s - offset)`: with no offset a paper thin wall carries half the outside light
   and a wall a full cell thick carries none. `NormalOffset` (per volume, in cells, 0 to 2 by 0.25,
-  default 0.5) is that term. The scale is in cells because the cost of a large offset is cell
+  default 0.25) is that term. The scale is in cells because the cost of a large offset is cell
   relative - one cell is ten centimetres on a 0.1 m volume and four metres on a 4 m one - so a far
   field volume stays at half a cell while an interior one needs a full cell to clear a thin wall. It
   is a shading time value, so changing it needs no re-bake, and it rides in `probeRes.w`, which was

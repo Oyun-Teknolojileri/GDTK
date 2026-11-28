@@ -70,17 +70,30 @@ namespace ToolKit
        */
       float minFrontDistance = 0.15f;
 
-      /** Longest a relocation may move a probe from its lattice position; a sphere, not a box. */
+      /**
+       * Longest a relocation may move a probe from its lattice position, in cells; a sphere, not a box.
+       *
+       * maxRelocationWorld is the floor of the same budget. A wall has a thickness in metres while
+       * 0.35 of a cell is 3.5 centimetres on a 10 centimetre grid, and a probe that can not reach
+       * past the wall it is in is a probe the push can not help - which is exactly the volume that
+       * needs the help. The two numbers together keep the error bounded on a coarse grid and the
+       * push useful on a fine one.
+       */
       float maxRelocation = 0.35f;
+
+      /** Smallest the relocation budget may be, in world units. See maxRelocation. */
+      float maxRelocationWorld = 0.25f;
 
       /** How far past the surface a relocation puts the probe, so it clears the face it crossed. */
       float relocationEpsilon = 0.05f;
 
-      /** Times a rejected probe may be moved and re-tested before it is given up on. */
+      /**
+       * Times a buried probe may be moved and re-tested before the bake gives up.
+       *
+       * Giving up does not throw the probe away: it is traced where it stands, the way a bake
+       * without this stage did. A cell keeps a value either way.
+       */
       int relocationIterations = 3;
-
-      /** Passes of the neighbour fill over the probes that stayed invalid. */
-      int fillPasses = 3;
 
       /**
        * Runtime lookup shift along the surface normal, in cells.
@@ -119,6 +132,14 @@ namespace ToolKit
       int backfaceHits = 0;
       int frontHits    = 0;
 
+      /**
+       * True when a surface closes in from both sides of one axis.
+       *
+       * The pre-check latches a probe buried in a wall thinner than a cell, a case the angular
+       * coverage of the ray sample can miss. See IsProbeEnclosed.
+       */
+      bool enclosed = false;
+
       /** True when this position is not a place light can be measured at. */
       bool bad = false;
     };
@@ -130,7 +151,56 @@ namespace ToolKit
     Vec3 FibonacciSphereDirection(int index, int count);
 
     /**
-     * Traces the validity rays and classifies the position.
+     * Where a probe ended up: at its lattice position, moved off it, or nowhere acceptable.
+     */
+    enum class ProbePlacement : uint8
+    {
+      /** The lattice position is a place light can be measured at. Trace there. */
+      Valid,
+      /** The lattice position was rejected, the probe was moved to one that is acceptable. */
+      Relocated,
+      /** No acceptable position within the clamp. The probe is not traced and goes to the fill. */
+      Invalid
+    };
+
+    /** What placing one probe decided, and where to trace it. */
+    struct ProbePlacementResult
+    {
+      ProbePlacement placement = ProbePlacement::Invalid;
+
+      /** Position the probe is traced at. The lattice position unless it was relocated. */
+      Vec3 position = Vec3(0.0f);
+
+      /**
+       * position minus the lattice position.
+       *
+       * The grid filter still assumes the probe sits at its lattice position, so this is the error
+       * a relocated probe carries for every pixel that interpolates it. maxRelocation bounds it.
+       */
+      Vec3 offset = Vec3(0.0f);
+
+      /** Validity of the position the probe was left at. */
+      ProbeValidity validity;
+
+      /** Times the probe was moved. Bounded by ProbeLeakParams::relocationIterations. */
+      int moves = 0;
+    };
+
+    /** Enclosure radius a cell implies, in world units: the fraction of a cell IsProbeEnclosed uses. */
+    float EnclosureDistance(float cell);
+
+    /**
+     * True when a surface is within `enclosureDistance` on both sides of one axis.
+     *
+     * Six rays, so it is the cheapest thing the bake can ask about a probe. A probe that sits in a
+     * wall thinner than a cell is inside geometry the sphere sample may see mostly through: the wall
+     * fills two opposite directions at most, well under a quarter of ninety six rays. This is what
+     * catches it, and it stays a rejection even when the ray test is satisfied.
+     */
+    bool IsProbeEnclosed(const BakeScene& scene, const Vec3& position, float enclosureDistance);
+
+    /**
+     * Traces the validity rays and classifies the position, enclosure pre-check included.
      *
      * Surfaces a material marks as passing light are walked through, the way the path tracer walks
      * them: a glass facade is not a wall, and counting it as one would reject every probe behind it.
@@ -145,6 +215,31 @@ namespace ToolKit
                                         const Vec3& position,
                                         const ProbeLeakParams& params,
                                         float cell);
+
+    /**
+     * Decides where one probe is traced: at its lattice position, at a position close to it that
+     * light can be measured at, or nowhere.
+     *
+     * A rejected probe is moved in at most relocationIterations steps, each re-running the validity
+     * test at the new position, and given up on when the accumulated move would leave the sphere of
+     * maxRelocation around the lattice position. Bounding the move is what keeps the error the grid
+     * filter pays for it finite: the filter assumes lattice positions whatever the bake did.
+     *
+     * Two moves, one per rejection. A probe buried in geometry crosses the nearest back face it
+     * sees, which puts it on the other side of that surface - and often leaves it close enough to
+     * the face it just crossed to be rejected again, which the second move then fixes by backing off
+     * along the front normal. A probe that is only too close to a surface needs the second alone.
+     *
+     * @param scene Snapshot to trace against.
+     * @param latticePosition Cell centre the probe belongs to. The result's offset is from here,
+     *                        even when the probe was moved more than once.
+     * @param params Tuning; relocation reads maxRelocation, relocationEpsilon and the iteration cap.
+     * @param cell Smallest cell of the volume, in world units, that scales those distances.
+     */
+    ProbePlacementResult PlaceProbe(const BakeScene& scene,
+                                    const Vec3& latticePosition,
+                                    const ProbeLeakParams& params,
+                                    float cell);
 
   } // namespace LightProbeBake
 } // namespace ToolKit

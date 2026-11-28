@@ -58,7 +58,87 @@ namespace ToolKit
         const size_t material = glm::min((size_t) triangle.material, scene.materials.size() - 1);
         return scene.materials[material].passesLight;
       }
+
+      /** Fraction of the smallest cell a surface has to be within on both sides of an axis. */
+      constexpr float EnclosureFraction = 0.25f;
+
+      /** One candidate relocation move, relative to the position it was computed at. */
+      struct ProbeMove
+      {
+        /** False when the rejection the case answers did not fire. */
+        bool present = false;
+        Vec3 delta   = Vec3(0.0f);
+      };
+
+      /**
+       * The move for a probe buried in geometry: cross the nearest back face, which leaves the probe
+       * on the open side of the surface it was inside.
+       */
+      ProbeMove BackfaceMove(const ProbeValidity& validity, const ProbeLeakParams& params, float cell)
+      {
+        ProbeMove move;
+
+        if (validity.backfaceRatio <= params.backfaceThreshold ||
+            validity.nearestBackfaceDistance >= FLT_MAX)
+        {
+          return move;
+        }
+
+        const float distance =
+            validity.nearestBackfaceDistance + glm::max(params.relocationEpsilon, 0.0f) * cell;
+
+        move.delta   = validity.nearestBackfaceDirection * distance;
+        move.present = true;
+        return move;
+      }
+
+      /**
+       * The move for a probe too close to a surface: back off along that face's normal by exactly
+       * the distance it is short of.
+       */
+      ProbeMove FrontFaceMove(const ProbeValidity& validity, const ProbeLeakParams& params, float cell)
+      {
+        ProbeMove move;
+
+        const float minimum = glm::max(params.minFrontDistance, 0.0f) * cell;
+        if (validity.nearestFrontDistance >= minimum)
+        {
+          return move;
+        }
+
+        move.delta   = validity.nearestFrontNormal * (minimum - validity.nearestFrontDistance);
+        move.present = true;
+        return move;
+      }
     } // namespace
+
+    float EnclosureDistance(float cell) { return cell * EnclosureFraction; }
+
+    bool IsProbeEnclosed(const BakeScene& scene, const Vec3& position, float enclosureDistance)
+    {
+      for (int axis = 0; axis < 3; ++axis)
+      {
+        Vec3 direction(0.0f);
+        direction[axis] = 1.0f;
+
+        const Vec3 origin = position + direction * 1e-4f;
+        const bool positive =
+            scene.bvh.Occluded(origin, direction, enclosureDistance + 1e-4f, &scene.materialsPassingLight);
+
+        const Vec3 negativeOrigin = position - direction * 1e-4f;
+        const bool negative = scene.bvh.Occluded(negativeOrigin,
+                                                 -direction,
+                                                 enclosureDistance + 1e-4f,
+                                                 &scene.materialsPassingLight);
+
+        if (positive && negative)
+        {
+          return true;
+        }
+      }
+
+      return false;
+    }
 
     Vec3 FibonacciSphereDirection(int index, int count)
     {
@@ -79,6 +159,10 @@ namespace ToolKit
                                         float cell)
     {
       ProbeValidity validity;
+
+      // Six axis rays, and unlike the sample below it can not miss a wall thinner than a cell: the
+      // wall fills a sliver of the sphere but both of these rays hit it.
+      validity.enclosed = IsProbeEnclosed(scene, position, EnclosureDistance(cell));
 
       const int rayCount = glm::max(params.rayCount, 1);
       const float minimumFront = glm::max(params.minFrontDistance, 0.0f) * cell;
@@ -139,13 +223,96 @@ namespace ToolKit
 
       validity.backfaceRatio = (float) validity.backfaceHits / (float) rayCount;
 
-      // Buried: most of the sphere is the inside of some surface. Too close: the probe sits on top of
-      // a face it was meant to measure the room from, so the surface fills its sphere and anything
-      // interpolated with it is pulled towards the outside of that face.
-      validity.bad = validity.backfaceRatio > params.backfaceThreshold ||
+      // Buried: most of the sphere is the inside of some surface, or the enclosure pre-check found a
+      // surface on both sides of one axis. Too close: the probe sits on top of a face it was meant to
+      // measure the room from, so the surface fills its sphere and anything interpolated with it is
+      // pulled towards the outside of that face.
+      validity.bad = validity.enclosed || validity.backfaceRatio > params.backfaceThreshold ||
                      validity.nearestFrontDistance < minimumFront;
 
       return validity;
+    }
+
+    ProbePlacementResult PlaceProbe(const BakeScene& scene,
+                                    const Vec3& latticePosition,
+                                    const ProbeLeakParams& params,
+                                    float cell)
+    {
+      ProbePlacementResult result;
+      result.position = latticePosition;
+      result.validity = EvaluateProbeValidity(scene, latticePosition, params, cell);
+
+      if (!result.validity.bad)
+      {
+        result.placement = ProbePlacement::Valid;
+        return result;
+      }
+
+      const ProbeValidity latticeValidity = result.validity;
+      const int iterations  = glm::max(params.relocationIterations, 0);
+      const float maxOffset = glm::max(glm::max(params.maxRelocation, 0.0f) * cell,
+                                       glm::max(params.maxRelocationWorld, 0.0f));
+
+      for (int iteration = 0; iteration < iterations; ++iteration)
+      {
+        // The case that fired comes first. The other is still tried, because crossing a thin wall
+        // leaves the probe next to the face it just came through, which the front face move is what
+        // fixes - the two are a pair, not alternatives.
+        const bool backfaced =
+            result.validity.backfaceRatio > params.backfaceThreshold || result.validity.enclosed;
+
+        const ProbeMove primary = backfaced ? BackfaceMove(result.validity, params, cell)
+                                            : FrontFaceMove(result.validity, params, cell);
+        const ProbeMove alternate = backfaced ? FrontFaceMove(result.validity, params, cell)
+                                              : BackfaceMove(result.validity, params, cell);
+
+        // A move that would take the probe farther from its cell than the clamp allows is skipped:
+        // the hardware filter interpolates lattice positions whatever the bake did, so the error a
+        // relocation trades for a better position has to stay bounded.
+        const auto withinClamp = [&](const ProbeMove& move) -> bool
+        {
+          return move.present && glm::length(result.offset + move.delta) <= maxOffset;
+        };
+
+        const ProbeMove* chosen = nullptr;
+        if (withinClamp(primary))
+        {
+          chosen = &primary;
+        }
+        else if (withinClamp(alternate))
+        {
+          chosen = &alternate;
+        }
+
+        if (chosen == nullptr)
+        {
+          break;
+        }
+
+        const Vec3 next              = result.offset + chosen->delta;
+        const Vec3 candidatePosition = latticePosition + next;
+        const ProbeValidity candidate =
+            EvaluateProbeValidity(scene, candidatePosition, params, cell);
+
+        result.position = candidatePosition;
+        result.offset   = next;
+        result.validity = candidate;
+        result.moves    = iteration + 1;
+
+        if (!candidate.bad)
+        {
+          result.placement = ProbePlacement::Relocated;
+          return result;
+        }
+      }
+
+      // Nowhere acceptable within the clamp. The probe keeps its lattice position and holds no
+      // measurement of its own until the fill gives it a neighbour's value.
+      result.placement = ProbePlacement::Invalid;
+      result.position  = latticePosition;
+      result.offset    = Vec3(0.0f);
+      result.validity  = latticeValidity;
+      return result;
     }
 
   } // namespace LightProbeBake
