@@ -20,6 +20,7 @@
 #include <LightProbeVolumeComponent.h>
 #include <Material.h>
 #include <Mesh.h>
+#include <PhysicsBodyComponent.h>
 
 #include <algorithm>
 
@@ -1001,6 +1002,23 @@ namespace ToolKit
             {
               editor->SetStatusMsg(g_statusFailed);
               TK_WRN("AABB Override Component already exists.");
+            }
+          }
+
+          // Collide and slide body. Anything with geometry becomes a static obstacle by default,
+          // which is what a level needs: add it and the entity is solid.
+          if (ImGui::MenuItem("Physics Body Component"))
+          {
+            if (ntt->GetComponentFast<PhysicsBodyComponent>() == nullptr)
+            {
+              ntt->AddComponent<PhysicsBodyComponent>();
+              componentAdded = true;
+              editor->SetStatusMsg(g_successStr);
+            }
+            else
+            {
+              editor->SetStatusMsg(g_statusFailed);
+              TK_WRN("Physics Body Component already exists.");
             }
           }
 

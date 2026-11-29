@@ -43,6 +43,8 @@ GDTK/
 │   ├── LightProbeBake/          # CPU path traced diffuse GI bake (static library + ProbeBake CLI)
 │   │   ├── Source/              # Snapshot, triangle BVH, path tracer, SH projection
 │   │   └── Tools/               # ProbeBake.exe, headless bake of one scene to one .pgi
+│   ├── CollideAndSlide/         # Convex collision and kinematic movement (compiled INTO the engine)
+│   │   └── Source/              # Hull, shapes, GJK / EPA, solver, body component, character controller
 ├── Templates/
 │   ├── Plugin/                  # Plugin template
 │   └── Game/                    # Game template
@@ -1490,6 +1492,7 @@ The "thing in the scene". Inherits `Object`. Components attached for behavior:
 - `EnvironmentComponent` (IBL volume, specular only: the probe volume owns diffuse)
 - `DirectionComponent` (directional light, billboard etc.)
 - `AABBOverrideComponent`
+- `PhysicsBodyComponent` (collide and slide body, see section 7.5)
 - `EditorLight`, `EditorCamera`, `EditorBillboard` (editor-only)
 - `EditorEnvironmentComponent` (editor-only)
 
@@ -1530,6 +1533,49 @@ Caches maintained in `UpdateEntityCaches`:
 
 Per-scene: `m_postProcessSettings` (overrides engine's settings).
 `SceneManager` (subclass of ResourceManager) tracks the current scene.
+
+### 7.5 Collide and slide (`Modules/CollideAndSlide/`)
+
+Kinematic collision without a rigid body simulation: convex shapes, a GJK / EPA kernel and the
+classic collide and slide solver. The sources live under `Modules/` but are compiled **into the
+engine library** (`ToolKit/CMakeLists.txt` globs them and adds `Source/` to the public include
+path), so a game that links `TK::ToolKit` has the whole module and the editor gets the component
+through the object factory.
+
+| Piece | File | Role |
+|---|---|---|
+| `ConvexShape` | `ConvexShape.h` | Box, sphere, capsule, hull as support mappings; `MakeHullFromMesh` builds the hull of a mesh, `MakeBoxFromBounds` the box of an entity |
+| `ConvexCollision` | `ConvexCollision.h` | `ConvexDistance` (GJK), `ConvexPenetration` (EPA), `ConvexSweep` (conservative advancement) |
+| `CollideAndSlide` | `CollideAndSlide.h` | Broad phase over `Scene::m_aabbTree`, depenetration, and the sweep + slide loop |
+| `PhysicsBodyComponent` | `PhysicsBodyComponent.h` | Static / kinematic body marker and its cached shape |
+| `CharacterController` | `CharacterController.h` | Velocity, gravity, jump and ground state on top of the solver |
+
+Rules that make it behave:
+
+- **A body is an entity plus the component.** `Motion = Static` marks an obstacle, `Motion =
+  Kinematic` marks something code moves. `Shape = Bounds` is the default and wraps the entity's own
+  bounding box, so a level needs no per object sizing; `Mesh Hull` builds the convex hull of the
+  mesh instead.
+- **The scene BVH is the broad phase.** `GatherColliders` asks `AABBTree::VolumeQuery` for the
+  entities the swept bounds reach and keeps the ones with a collidable `PhysicsBodyComponent`. An
+  entity whose bounds are infinitesimal (no mesh, no `AABBOverrideComponent`) is invisible to the
+  BVH and therefore to collision.
+- **A touching contact is not a blocking one.** The sweep returns "no hit" when the mover only
+  grazes the surface along its motion, which is the state of a body resting on the ground every
+  frame. Without it a grounded body can not walk in any direction.
+- **Contact normals near tangency come from EPA.** The GJK normal of a pair that barely touches is
+  noise; the sweep nudges the mover a hair into the target and asks the penetration query instead,
+  which is what keeps a resting body from climbing its own floor.
+- **A steep surface never carries the mover up.** For a contact steeper than `maxSlopeAngle` the
+  upward part of the slide is removed, so a wall is a wall; climbing is the step offset's job.
+- **A step is a placement, not speed.** `CollideAndSlideResult::stepped` tells a controller to keep
+  its velocity, otherwise the vertical gain of a step would launch the character.
+- **The depenetration push is not part of `displacement`.** `CollideAndSlideResult::displacement`
+  is the slide only, so a controller deriving velocity from it does not gain speed from being
+  pushed out of geometry.
+
+`Modules/CollideAndSlide/README.md` documents the API and the settings; the probes under
+`Intermediate/` (kernel, solver, scene) are the numeric verification.
 
 ---
 
@@ -2626,6 +2672,11 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Node | `ToolKit/Source/Node.h` |
 | Component | `ToolKit/Components/Component.h` |
 | Scene | `ToolKit/Resources/Scene.h` |
+| Convex collision shapes | `Modules/CollideAndSlide/Source/ConvexShape.h` |
+| GJK / EPA / convex sweep | `Modules/CollideAndSlide/Source/ConvexCollision.h` |
+| Collide and slide solver | `Modules/CollideAndSlide/Source/CollideAndSlide.h` |
+| Static / kinematic body component | `Modules/CollideAndSlide/Source/PhysicsBodyComponent.h` |
+| Kinematic character controller | `Modules/CollideAndSlide/Source/CharacterController.h` |
 | Threads / Worker | `ToolKit/Source/Threads.h` |
 | Editor app | `Editor/Source/App.h` |
 | Animation resource / tracks / player | `ToolKit/Resources/Animation.h` |

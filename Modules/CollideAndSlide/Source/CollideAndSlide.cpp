@@ -1,0 +1,687 @@
+/*
+ * Copyright (c) 2019-2026 OtSoftware
+ * This code is licensed under the GNU Lesser General Public License v3.0 (LGPL-3.0).
+ * For more information, including options for a more permissive commercial license,
+ * please visit [otsoftware.tr] or contact us at [info@otsoftare.tr].
+ */
+
+#include "CollideAndSlide.h"
+
+#include "ConvexCollision.h"
+#include "Entity.h"
+#include "MathUtil.h"
+#include "PhysicsBodyComponent.h"
+#include "Scene.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include <DebugNew.h>
+
+namespace ToolKit
+{
+
+  namespace
+  {
+    /** Earliest contact of one collider sweep. */
+    struct SweepHit
+    {
+      bool hit       = false;
+      float fraction = 1.0f;
+      Vec3 normal    = Vec3(0.0f);
+      Vec3 point     = Vec3(0.0f);
+      Entity* entity = nullptr;
+    };
+
+    /** Classifies a contact normal against the up axis. */
+    enum class SurfaceKind
+    {
+      Walkable,
+      Wall,
+      Ceiling
+    };
+
+    Vec3 NormalizedUp(const CollideAndSlideSettings& settings)
+    {
+      const float length = glm::length(settings.upAxis);
+      return length > 1e-5f ? settings.upAxis / length : Y_AXIS;
+    }
+
+    float SlopeCosine(const CollideAndSlideSettings& settings)
+    {
+      const float angle = glm::clamp(settings.maxSlopeAngle, 0.0f, 89.0f);
+      return glm::cos(glm::radians(angle));
+    }
+
+    SurfaceKind Classify(const Vec3& normal, const Vec3& up, float slopeCosine)
+    {
+      const float alongUp = glm::dot(normal, up);
+      if (alongUp >= slopeCosine)
+      {
+        return SurfaceKind::Walkable;
+      }
+
+      if (alongUp <= -slopeCosine)
+      {
+        return SurfaceKind::Ceiling;
+      }
+
+      return SurfaceKind::Wall;
+    }
+
+    Mat4 ShapeTransform(const Mat4& orientation, const Vec3& position)
+    {
+      return glm::translate(Mat4(1.0f), position) * orientation;
+    }
+
+    ConvexShapeInstance MakeInstance(const ConvexShape& shape, const Mat4& orientation, const Vec3& position)
+    {
+      ConvexShapeInstance instance;
+      instance.shape     = &shape;
+      instance.transform = ShapeTransform(orientation, position);
+      return instance;
+    }
+
+    /** World bounds of a collider, computed on demand when the gather did not fill them. */
+    BoundingBox ColliderBounds(const Collider& collider)
+    {
+      if (collider.bounds.IsValid())
+      {
+        return collider.bounds;
+      }
+
+      BoundingBox bounds;
+      if (collider.shape != nullptr)
+      {
+        ConvexShapeInstance instance;
+        instance.shape     = collider.shape;
+        instance.transform = collider.transform;
+        bounds             = instance.GetWorldBounds();
+      }
+
+      return bounds;
+    }
+
+    /** Sweeps the mover against every collider and keeps the earliest contact. */
+    SweepHit SweepColliders(const ConvexShape& shape,
+                            const Mat4& orientation,
+                            const Vec3& position,
+                            const Vec3& displacement,
+                            const ColliderArray& colliders,
+                            float tolerance)
+    {
+      SweepHit hit;
+
+      if (glm::length(displacement) <= tolerance)
+      {
+        return hit;
+      }
+
+      const ConvexShapeInstance mover = MakeInstance(shape, orientation, position);
+      BoundingBox swept               = mover.GetWorldBounds();
+      ConvexShapeInstance movedMover  = mover;
+      movedMover.transform            = glm::translate(Mat4(1.0f), displacement) * mover.transform;
+      swept.UpdateBoundary(movedMover.GetWorldBounds());
+
+      for (const Collider& collider : colliders)
+      {
+        if (collider.shape == nullptr)
+        {
+          continue;
+        }
+
+        if (BoxBoxIntersection(swept, ColliderBounds(collider)) == IntersectResult::Outside)
+        {
+          continue;
+        }
+
+        ConvexShapeInstance target;
+        target.shape                = collider.shape;
+        target.transform            = collider.transform;
+
+        const ConvexCastResult cast = ConvexSweep(mover, displacement, target, tolerance);
+        if (cast.hit && cast.fraction < hit.fraction)
+        {
+          hit.hit      = true;
+          hit.fraction = cast.fraction;
+          hit.normal   = cast.normal;
+          hit.point    = cast.point;
+          hit.entity   = collider.entity;
+        }
+      }
+
+      if (hit.hit && glm::dot(hit.normal, hit.normal) < 0.5f)
+      {
+        // A degenerate contact normal would make the slide direction useless, back off along
+        // the motion instead.
+        hit.normal = -glm::normalize(displacement);
+      }
+
+      return hit;
+    }
+
+    /**
+     * Tries to climb a ledge at the given pose.
+     *
+     * @param outPosition The pose after the step, written only on success.
+     * @return True when the mover climbed onto a walkable surface.
+     */
+    bool TryStepUp(const CollideAndSlideMove& move,
+                   const ColliderArray& colliders,
+                   const CollideAndSlideSettings& settings,
+                   const Vec3& position,
+                   const Vec3& remaining,
+                   const Vec3& up,
+                   float slopeCosine,
+                   float skin,
+                   Vec3& outPosition)
+    {
+      const float stepHeight = settings.stepOffset;
+      if (stepHeight <= 0.0f)
+      {
+        return false;
+      }
+
+      // The mover needs headroom to rise, otherwise the step would push it into the ceiling. The
+      // rise clears the ledge top by the skin gap, so a step of exactly the step height climbs.
+      const float riseDistance = stepHeight + skin;
+      const SweepHit upHit =
+          SweepColliders(*move.shape, move.orientation, position, up * riseDistance, colliders, skin);
+      if (upHit.hit)
+      {
+        return false;
+      }
+
+      const Vec3 raised             = position + up * riseDistance;
+
+      Vec3 sideways                 = remaining - up * glm::dot(remaining, up);
+
+      // The forward probe has to reach past the ledge with the whole body, otherwise the drop
+      // lands on the ledge corner and a rounded mover just tilts over it. A walker only moves a
+      // few centimetres per frame, so the probe is stretched to the mover's own footprint.
+      const BoundingBox moverBounds = MakeInstance(*move.shape, move.orientation, position).GetWorldBounds();
+      const float probeDistance     = glm::max(moverBounds.GetWidth(), moverBounds.GetDepth()) * 0.5f + 2.0f * skin;
+
+      const float sidewaysLength    = glm::length(sideways);
+      if (sidewaysLength < settings.minMoveDistance)
+      {
+        Vec3 moveDirection = move.displacement - up * glm::dot(move.displacement, up);
+        const float length = glm::length(moveDirection);
+        if (length <= settings.minMoveDistance)
+        {
+          return false;
+        }
+
+        sideways = (moveDirection / length) * probeDistance;
+      }
+      else if (sidewaysLength < probeDistance)
+      {
+        sideways *= probeDistance / sidewaysLength;
+      }
+
+      const SweepHit forwardHit = SweepColliders(*move.shape, move.orientation, raised, sideways, colliders, skin);
+
+      Vec3 forward              = sideways * forwardHit.fraction;
+      const float length        = glm::length(forward);
+      if (length <= settings.minMoveDistance)
+      {
+        return false;
+      }
+
+      if (length > skin)
+      {
+        forward -= glm::normalize(forward) * skin;
+      }
+
+      const Vec3 raisedForward = raised + forward;
+
+      // Drop back onto the ledge. Looking no further than the step height keeps the mover from
+      // stepping off a cliff or onto a surface it could not have walked to.
+      const float dropDistance = stepHeight + 3.0f * skin;
+      const SweepHit downHit =
+          SweepColliders(*move.shape, move.orientation, raisedForward, -up * dropDistance, colliders, skin);
+      if (!downHit.hit)
+      {
+        return false;
+      }
+
+      if (glm::dot(downHit.normal, up) < slopeCosine)
+      {
+        // The step tops out on a face too steep to stand on.
+        return false;
+      }
+
+      Vec3 landed               = raisedForward - up * (dropDistance * downHit.fraction);
+      landed                   += downHit.normal * skin;
+
+      // A step is only a step when it gains height. Without this, a mover that walks into a plain
+      // wall is lifted and dropped again onto the floor it came from, which reads as an unearned
+      // slide along the wall. The threshold has to clear the skin gap the drop lands with.
+      const float climbed       = glm::dot(landed - position, up);
+      const float minimumClimb  = glm::max(3.0f * skin, settings.minMoveDistance);
+      if (climbed <= minimumClimb)
+      {
+        return false;
+      }
+
+      outPosition = landed;
+      return true;
+    }
+
+  } // namespace
+
+  BoundingBox CollideAndSlide::GetShapeBounds(const ConvexShape& shape, const Mat4& orientation, const Vec3& position)
+  {
+    return MakeInstance(shape, orientation, position).GetWorldBounds();
+  }
+
+  void CollideAndSlide::GatherColliders(Scene* scene,
+                                        const BoundingBox& bounds,
+                                        const IDArray& ignoreIds,
+                                        ColliderArray& colliders)
+  {
+    if (scene == nullptr || !bounds.IsValid())
+    {
+      return;
+    }
+
+    // The scene's AABB tree is the broad phase: it answers with the entities whose bounds
+    // overlap the sweep, and only those get a narrow phase test.
+    const EntityRawPtrArray candidates = scene->m_aabbTree.VolumeQuery(bounds, false);
+
+    for (Entity* entity : candidates)
+    {
+      if (entity == nullptr)
+      {
+        continue;
+      }
+
+      if (!ignoreIds.empty() && contains(ignoreIds, entity->GetIdVal()))
+      {
+        continue;
+      }
+
+      PhysicsBodyComponent* body = entity->GetComponentFast<PhysicsBodyComponent>();
+      if (body == nullptr || !body->IsCollidable())
+      {
+        continue;
+      }
+
+      const ConvexShapePtr shape = body->GetCollisionShape();
+      if (shape == nullptr || !shape->IsValid())
+      {
+        continue;
+      }
+
+      Collider collider;
+      collider.shape     = shape.get();
+      collider.transform = body->GetWorldTransform();
+      collider.entity    = entity;
+      collider.bounds    = ColliderBounds(collider);
+
+      if (BoxBoxIntersection(bounds, collider.bounds) == IntersectResult::Outside)
+      {
+        continue;
+      }
+
+      colliders.push_back(collider);
+    }
+  }
+
+  Vec3 CollideAndSlide::Depenetrate(const CollideAndSlideMove& move,
+                                    const ColliderArray& colliders,
+                                    const CollideAndSlideSettings& settings)
+  {
+    if (move.shape == nullptr || !move.shape->IsValid())
+    {
+      return move.position;
+    }
+
+    const float skin    = glm::max(settings.skinWidth, 1e-4f);
+    const int maxPasses = glm::max(settings.maxDepenetrationPasses, 0);
+    Vec3 position       = move.position;
+
+    for (int pass = 0; pass < maxPasses; ++pass)
+    {
+      const ConvexShapeInstance mover = MakeInstance(*move.shape, move.orientation, position);
+      const BoundingBox moverBounds   = mover.GetWorldBounds();
+
+      float worstDepth                = settings.depenetrationThreshold;
+      Vec3 worstNormal(0.0f);
+      bool found = false;
+
+      for (const Collider& collider : colliders)
+      {
+        if (collider.shape == nullptr)
+        {
+          continue;
+        }
+
+        if (BoxBoxIntersection(moverBounds, ColliderBounds(collider)) == IntersectResult::Outside)
+        {
+          continue;
+        }
+
+        ConvexShapeInstance target;
+        target.shape                              = collider.shape;
+        target.transform                          = collider.transform;
+
+        const ConvexPenetrationResult penetration = ConvexPenetration(mover, target);
+        if (penetration.hit && penetration.depth > worstDepth)
+        {
+          worstDepth  = penetration.depth;
+          worstNormal = penetration.normal;
+          found       = true;
+        }
+      }
+
+      if (!found)
+      {
+        break;
+      }
+
+      position += worstNormal * (worstDepth + skin);
+    }
+
+    return position;
+  }
+
+  bool CollideAndSlide::ProbeGround(const CollideAndSlideMove& move,
+                                    const ColliderArray& colliders,
+                                    const CollideAndSlideSettings& settings,
+                                    Vec3* normal,
+                                    Entity** entity)
+  {
+    if (move.shape == nullptr || !move.shape->IsValid() || settings.groundProbeDistance <= 0.0f)
+    {
+      return false;
+    }
+
+    const Vec3 up                    = NormalizedUp(settings);
+    const float slopeCosine          = SlopeCosine(settings);
+    const float skin                 = glm::max(settings.skinWidth, 1e-4f);
+
+    const ConvexShapeInstance mover  = MakeInstance(*move.shape, move.orientation, move.position);
+
+    BoundingBox probeBounds          = mover.GetWorldBounds();
+    probeBounds.min                 -= Vec3(settings.groundProbeDistance + skin);
+    probeBounds.max                 += Vec3(settings.groundProbeDistance + skin);
+
+    bool grounded                    = false;
+    float bestAlongUp                = slopeCosine;
+    Vec3 bestNormal(0.0f);
+    Entity* bestEntity = nullptr;
+
+    for (const Collider& collider : colliders)
+    {
+      if (collider.shape == nullptr)
+      {
+        continue;
+      }
+
+      if (BoxBoxIntersection(probeBounds, ColliderBounds(collider)) == IntersectResult::Outside)
+      {
+        continue;
+      }
+
+      ConvexShapeInstance target;
+      target.shape                        = collider.shape;
+      target.transform                    = collider.transform;
+
+      // A resting mover is touching its support, so both the touching and the overlapping case
+      // count as ground. The direction is taken from the surface that faces the mover.
+      const ConvexDistanceResult distance = ConvexDistance(mover, target);
+      if (!distance.intersect && distance.distance > settings.groundProbeDistance + skin)
+      {
+        continue;
+      }
+
+      Vec3 contactNormal(0.0f);
+      if (distance.intersect)
+      {
+        const ConvexPenetrationResult penetration = ConvexPenetration(mover, target);
+        contactNormal                             = penetration.hit ? penetration.normal : Vec3(0.0f);
+      }
+
+      if (glm::length(contactNormal) < 0.5f)
+      {
+        contactNormal = -distance.normal;
+      }
+
+      // Ground always faces up: exact tangency can make the penetration direction ambiguous.
+      if (glm::dot(contactNormal, up) < 0.0f)
+      {
+        contactNormal = -contactNormal;
+      }
+
+      const float alongUp = glm::dot(contactNormal, up);
+      if (alongUp < slopeCosine)
+      {
+        continue;
+      }
+
+      if (!grounded || alongUp > bestAlongUp)
+      {
+        grounded    = true;
+        bestAlongUp = alongUp;
+        bestNormal  = contactNormal;
+        bestEntity  = collider.entity;
+      }
+    }
+
+    if (!grounded)
+    {
+      return false;
+    }
+
+    if (normal != nullptr)
+    {
+      *normal = bestNormal;
+    }
+
+    if (entity != nullptr)
+    {
+      *entity = bestEntity;
+    }
+
+    return true;
+  }
+
+  CollideAndSlideResult CollideAndSlide::Move(const CollideAndSlideMove& move,
+                                              Scene* scene,
+                                              const CollideAndSlideSettings& settings,
+                                              const IDArray& ignoreIds)
+  {
+    CollideAndSlideResult result;
+    result.position = move.position;
+
+    if (scene == nullptr || move.shape == nullptr || !move.shape->IsValid())
+    {
+      return result;
+    }
+
+    // Broad phase once for the whole move. The bounds cover the mover at both ends of the
+    // displacement and the ground probe, so no collider is missed on the way.
+    const BoundingBox start  = GetShapeBounds(*move.shape, move.orientation, move.position);
+    const BoundingBox end    = GetShapeBounds(*move.shape, move.orientation, move.position + move.displacement);
+    BoundingBox swept        = BoundingBox::Union(start, end);
+    swept.min               -= Vec3(settings.skinWidth + settings.groundProbeDistance);
+    swept.max               += Vec3(settings.skinWidth + settings.groundProbeDistance);
+
+    ColliderArray colliders;
+    GatherColliders(scene, swept, ignoreIds, colliders);
+
+    return Move(move, colliders, settings);
+  }
+
+  CollideAndSlideResult CollideAndSlide::Move(const CollideAndSlideMove& move,
+                                              const ColliderArray& colliders,
+                                              const CollideAndSlideSettings& settings)
+  {
+    CollideAndSlideResult result;
+    result.position = move.position;
+
+    if (move.shape == nullptr || !move.shape->IsValid())
+    {
+      return result;
+    }
+
+    const Vec3 up            = NormalizedUp(settings);
+    const float slopeCosine  = SlopeCosine(settings);
+    const float skin         = glm::max(settings.skinWidth, 1e-4f);
+    const int maxSlides      = glm::max(settings.maxSlides, 1);
+
+    const Vec3 startPosition = move.position;
+    Vec3 position            = move.position;
+
+    // A mover that starts inside a surface can not slide anywhere, so the overlap is resolved
+    // first and the corrected pose becomes the start of the move.
+    if (settings.maxDepenetrationPasses > 0)
+    {
+      CollideAndSlideMove corrected = move;
+      corrected.position            = position;
+      position                      = Depenetrate(corrected, colliders, settings);
+    }
+
+    const Vec3 depenetration  = position - startPosition;
+
+    CollideAndSlideMove probe = move;
+    probe.position            = position;
+
+    Vec3 probeNormal;
+    Entity* probeEntity        = nullptr;
+    const bool startedGrounded = ProbeGround(probe, colliders, settings, &probeNormal, &probeEntity);
+
+    Vec3 remaining             = move.displacement;
+    Vec3 normalSum             = Vec3(0.0f);
+    Vec3 lastSlideNormal(0.0f);
+    bool hasSlideNormal = false;
+    int slides          = 0;
+
+    for (; slides < maxSlides; ++slides)
+    {
+      if (glm::length(remaining) <= settings.minMoveDistance)
+      {
+        break;
+      }
+
+      const SweepHit hit = SweepColliders(*move.shape, move.orientation, position, remaining, colliders, skin);
+      if (!hit.hit)
+      {
+        position  += remaining;
+        remaining  = Vec3(0.0f);
+        break;
+      }
+
+      const Vec3 normal      = hit.normal;
+      const SurfaceKind kind = Classify(normal, up, slopeCosine);
+
+      result.contacts++;
+      result.lastContact.entity    = hit.entity;
+      result.lastContact.normal    = normal;
+      result.lastContact.point     = hit.point;
+      result.lastContact.fraction  = hit.fraction;
+      result.lastContact.walkable  = kind == SurfaceKind::Walkable;
+      normalSum                   += normal;
+
+      if (kind == SurfaceKind::Ceiling)
+      {
+        result.hitCeiling = true;
+      }
+      else if (kind == SurfaceKind::Wall)
+      {
+        result.hitWall = true;
+      }
+
+      // A mover that slides on the very same plane over and over would burn the whole slide
+      // budget without moving, so the first repeat ends the move.
+      if (hasSlideNormal && glm::dot(normal, lastSlideNormal) > 0.999f)
+      {
+        break;
+      }
+
+      if (kind == SurfaceKind::Wall && startedGrounded && settings.stepOffset > 0.0f)
+      {
+        Vec3 steppedPosition;
+        if (TryStepUp(move, colliders, settings, position, remaining, up, slopeCosine, skin, steppedPosition))
+        {
+          const Vec3 advance  = steppedPosition - position;
+          position            = steppedPosition;
+          remaining          -= advance;
+          result.stepped      = true;
+
+          // The step consumed what it could, the rest of the move continues from the ledge.
+          if (glm::length(remaining) <= settings.minMoveDistance)
+          {
+            remaining = Vec3(0.0f);
+            break;
+          }
+
+          continue;
+        }
+      }
+
+      // Advance to the contact but keep the skin gap. A contact at fraction zero means the mover
+      // already touches, so the leftover is slid as is.
+      Vec3 advance              = remaining * hit.fraction;
+      const float advanceLength = glm::length(advance);
+      if (advanceLength > skin)
+      {
+        advance -= glm::normalize(advance) * skin;
+      }
+      else
+      {
+        advance = Vec3(0.0f);
+      }
+
+      position            += advance;
+
+      const Vec3 leftover  = remaining - advance;
+      Vec3 slid            = leftover - normal * glm::dot(leftover, normal);
+
+      if (kind != SurfaceKind::Walkable)
+      {
+        // Sliding along a slope steeper than the limit would carry the mover up it, which is how
+        // a character ends up walking on walls. Climbing is the step offset's job, so the part of
+        // the slide that goes up is taken out and the mover slides along the wall instead.
+        const float climbRate = glm::dot(slid, up);
+        if (climbRate > 0.0f)
+        {
+          slid -= up * climbRate;
+        }
+      }
+
+      lastSlideNormal = normal;
+      hasSlideNormal  = true;
+
+      if (glm::length(slid) <= settings.minMoveDistance)
+      {
+        // Wedged in a corner, nothing left to slide along.
+        remaining = Vec3(0.0f);
+        break;
+      }
+
+      remaining = slid;
+    }
+
+    result.position                 = position;
+    result.displacement             = (position - startPosition) - depenetration;
+    result.slides                   = slides;
+
+    const float normalLength        = glm::length(normalSum);
+    result.impactNormal             = normalLength > 1e-5f ? normalSum / normalLength : Vec3(0.0f);
+
+    // Ground check. A move that went upwards can not end on the ground, so the probe is skipped
+    // and a jump is free to leave the surface it took off from.
+    CollideAndSlideMove groundProbe = move;
+    groundProbe.position            = position;
+
+    if (glm::dot(move.displacement, up) <= 1e-5f)
+    {
+      result.grounded = ProbeGround(groundProbe, colliders, settings, &result.groundNormal, &result.groundEntity);
+    }
+
+    return result;
+  }
+
+} // namespace ToolKit

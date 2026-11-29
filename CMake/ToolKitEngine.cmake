@@ -96,6 +96,13 @@ endforeach()
 # unqualified (e.g. #include "Types.h"), so every subfolder must be on the path.
 # --------------------------------------------------------------------------- #
 file(GLOB_RECURSE _TK_HEADERS "${TOOLKIT_DIR}/ToolKit/*.h")
+
+# A module that is compiled into the engine exposes its headers to games the same way the engine
+# does. Collide and slide is one of them: a game includes CharacterController.h and
+# PhysicsBodyComponent.h straight from TK::ToolKit.
+file(GLOB_RECURSE _TK_MODULE_HEADERS "${TOOLKIT_DIR}/Modules/CollideAndSlide/Source/*.h")
+list(APPEND _TK_HEADERS ${_TK_MODULE_HEADERS})
+
 set(_TK_ENGINE_INCLUDE_DIRS "${TOOLKIT_DIR}" "${TOOLKIT_DIR}/ToolKit")
 foreach(_h ${_TK_HEADERS})
     get_filename_component(_d "${_h}" DIRECTORY)
