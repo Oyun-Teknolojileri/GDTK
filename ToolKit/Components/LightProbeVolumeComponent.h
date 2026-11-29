@@ -207,6 +207,16 @@ namespace ToolKit
     /** Grid relaxation passes after tracing; 0 keeps the raw samples. */
     TKDeclareParam(int, BakeDenoise);
 
+    /**
+     * How much a probe that sees less than its neighbours do dims what it holds, 0 to 1; 0 keeps the
+     * measurement.
+     *
+     * A contact term, not physics: the surface next to a probe is usually more enclosed than the
+     * probe is, and a grid this coarse can not tell. Relative to the neighbouring probes, so a room
+     * whose probes are all equally enclosed keeps the light its bake measured. See ProbeLeakParams.
+     */
+    TKDeclareParam(float, BakeVisibility);
+
     /** Fits Size and PositionOffset to the scene bounds. Also on the LightProbe entity. */
     TKDeclareParam(VariantCallback, FitToScene);
 

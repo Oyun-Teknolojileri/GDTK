@@ -196,6 +196,13 @@ namespace ToolKit
                        true,
                        {false, true, 0.0f, 8.0f, 1.0f});
 
+    BakeVisibility_Define(0.0f,
+                          LightProbeVolumeCategory.Name,
+                          LightProbeVolumeCategory.Priority,
+                          true,
+                          true,
+                          {false, true, 0.0f, 1.0f, 0.05f});
+
     LightProbeVolumeComponentWeakPtr weakSelf = Self<LightProbeVolumeComponent>();
     FitToScene_Define(
         [weakSelf]() -> void

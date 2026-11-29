@@ -68,6 +68,9 @@ namespace ToolKit
     TKDeclareParam(int, BakeBounces);
     TKDeclareParam(int, BakeSeed);
     TKDeclareParam(int, BakeDenoise);
+
+    /** Contact dimming of a probe against its neighbours, 0 to 1. See the component. */
+    TKDeclareParam(float, BakeVisibility);
     TKDeclareParam(float, Intensity);
     TKDeclareParam(float, AmbientOcclusionStrength);
 

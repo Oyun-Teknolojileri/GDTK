@@ -96,6 +96,20 @@ namespace ToolKit
       int relocationIterations = 3;
 
       /**
+       * How much a probe's own openness dims the light it carries: 0 keeps the measurement as it is.
+       *
+       * The bake already measured the light that reaches the probe, so this is not a physical term
+       * but a contact one: the surface next to a probe is usually more enclosed than the probe is,
+       * and a grid this coarse can not express that. It is applied relative to the neighbouring
+       * probes, so a room whose probes are all equally enclosed keeps the light it measured and only
+       * the ones that stand out against their company are dimmed.
+       */
+      float visibilityStrength = 0.0f;
+
+      /** A hit farther than this many cells away counts as open when openness is measured. */
+      float visibilityDistance = 1.0f;
+
+      /**
        * Runtime lookup shift along the surface normal, in cells.
        *
        * Not a bake knob: it is the value LightProbeVolumeComponent::NormalOffset defaults to, kept
@@ -131,6 +145,19 @@ namespace ToolKit
       /** Rays that hit the back of a surface, and rays that hit the front of one. */
       int backfaceHits = 0;
       int frontHits    = 0;
+
+      /**
+       * Fraction of the rays that left the probe's surroundings: no hit at all, or a hit farther than
+       * ProbeLeakParams::visibilityDistance cells away.
+       *
+       * A probe in the open sees an almost empty sphere and one tucked under a desk does not, which
+       * is a measure of how much the surroundings let in. It costs no extra rays: the validity test
+       * was casting them already.
+       */
+      float openFraction = 1.0f;
+
+      /** Rays that counted towards openFraction. */
+      int openHits = 0;
 
       /**
        * True when a surface closes in from both sides of one axis.

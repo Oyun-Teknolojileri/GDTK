@@ -209,6 +209,8 @@ namespace ToolKit
       printf("  --denoise <n>      Grid relaxation passes after tracing. Default 2, 0 keeps raw.\n");
       printf("  --sparse <cells>   Trace only the probes within this many cells of a surface and\n");
       printf("                     fill the rest from a neighbour. Default 2, 0 traces them all.\n");
+      printf("  --visibility <n>   Dim a probe that sees less than its neighbours do, 0 to 1.\n");
+      printf("                     Default 0 keeps what the trace measured.\n");
       printf("  --capacity <n>     Largest texture side the target device allows, in texels. The\n");
       printf("                     grid is refused if it does not fit. Default 16384.\n");
     }
@@ -368,6 +370,15 @@ namespace ToolKit
           return 1;
         }
         request.denoiseIterations = std::max(0, std::atoi(value));
+      }
+      else if (flag == "--visibility")
+      {
+        const char* value = next("--visibility");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        request.leak.visibilityStrength = glm::clamp((float) std::atof(value), 0.0f, 1.0f);
       }
       else if (flag == "--sparse")
       {

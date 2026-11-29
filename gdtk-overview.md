@@ -1148,6 +1148,19 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   absent rather than as black. Nothing is invented for it: an average of its neighbours would have to
   come from one side of the wall or the other, and that is the leak this stage removes.
 
+  Openness is the last thing the bake measures and the first thing a grid this coarse can not
+  express: a probe sees its own surroundings from its cell centre, while the surface next to it sees
+  less, and the surface comes out bright. `EvaluateProbeValidity` counts the rays that leave the
+  probe's surroundings at all (no hit, or a hit past `visibilityDistance` cells) while it is casting
+  the validity rays for other reasons, so the measure costs no extra work. `BakeVisibility` - 0 to 1,
+  0 by default - then scales a probe's coefficients by its openness *against the six probes around
+  it*, never above one. Relative and not absolute on purpose: a room whose probes are all equally
+  enclosed keeps every bit of the light its bake measured, which is what separates a contact term
+  from a second, wrong occlusion pass. On `lightroom` at 30x17x34 with strength 1, 730 of 2508
+  traced probes darken and none brighten, mean DC 0.138 to 0.120. It is folded into the stored
+  coefficients, so it costs nothing at runtime and no format changed; changing the strength is a
+  re-bake.
+
   The runtime half is `NormalOffset`, which shifts the lookup along the surface normal so the
   trilinear footprint stays on the side the pixel belongs to. It is what keeps a thin wall from
   blending its two sides at the surfaces that straddle them, and it needs no rebuild of the bake.

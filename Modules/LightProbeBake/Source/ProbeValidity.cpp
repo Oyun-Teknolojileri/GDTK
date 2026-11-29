@@ -166,6 +166,7 @@ namespace ToolKit
 
       const int rayCount = glm::max(params.rayCount, 1);
       const float minimumFront = glm::max(params.minFrontDistance, 0.0f) * cell;
+      const float openDistance = glm::max(params.visibilityDistance, 0.0f) * cell;
 
       for (int ray = 0; ray < rayCount; ++ray)
       {
@@ -181,6 +182,8 @@ namespace ToolKit
           RayHit hit;
           if (!scene.bvh.Intersect(origin, direction, ProbeRayFar, hit))
           {
+            // Nothing there at all: the ray left the probe's surroundings, so this direction is open.
+            ++validity.openHits;
             break;
           }
 
@@ -192,6 +195,12 @@ namespace ToolKit
             travelled = distance + WalkEpsilon;
             origin    = position + direction * travelled;
             continue;
+          }
+
+          if (distance > openDistance)
+          {
+            // Far enough that whatever it is does not belong to the space the probe sits in.
+            ++validity.openHits;
           }
 
           const Vec3 normal = HitNormal(triangle, hit);
@@ -222,6 +231,7 @@ namespace ToolKit
       }
 
       validity.backfaceRatio = (float) validity.backfaceHits / (float) rayCount;
+      validity.openFraction  = (float) validity.openHits / (float) rayCount;
 
       // Buried: most of the sphere is the inside of some surface, or the enclosure pre-check found a
       // surface on both sides of one axis. Too close: the probe sits on top of a face it was meant to

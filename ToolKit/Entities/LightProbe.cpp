@@ -100,6 +100,7 @@ namespace ToolKit
     SetBakeBouncesVal(probe->GetBakeBouncesVal());
     SetBakeSeedVal(probe->GetBakeSeedVal());
     SetBakeDenoiseVal(probe->GetBakeDenoiseVal());
+    SetBakeVisibilityVal(probe->GetBakeVisibilityVal());
     SetIntensityVal(probe->GetIntensityVal());
     SetAmbientOcclusionStrengthVal(probe->GetAmbientOcclusionStrengthVal());
     SetNormalOffsetVal(probe->GetNormalOffsetVal());
@@ -130,6 +131,7 @@ namespace ToolKit
     probe->SetBakeBouncesVal(GetBakeBouncesVal());
     probe->SetBakeSeedVal(GetBakeSeedVal());
     probe->SetBakeDenoiseVal(GetBakeDenoiseVal());
+    probe->SetBakeVisibilityVal(GetBakeVisibilityVal());
     probe->SetIntensityVal(GetIntensityVal());
     probe->SetAmbientOcclusionStrengthVal(GetAmbientOcclusionStrengthVal());
     probe->SetNormalOffsetVal(GetNormalOffsetVal());
@@ -174,6 +176,8 @@ namespace ToolKit
     BakeSeed_Define(0, category, priority, true, true, {false, true, 0.0f, 1000000.0f, 1.0f});
 
     BakeDenoise_Define(2, category, priority, true, true, {false, true, 0.0f, 8.0f, 1.0f});
+
+    BakeVisibility_Define(0.0f, category, priority, true, true, {false, true, 0.0f, 1.0f, 0.05f});
 
     Intensity_Define(1.0f, category, priority, true, true,
                      {false, true, 0.0f, 100000.0f, 0.1f});
@@ -238,6 +242,7 @@ namespace ToolKit
     ParamBakeBounces().m_onValueChangedFn.push_back(push);
     ParamBakeSeed().m_onValueChangedFn.push_back(push);
     ParamBakeDenoise().m_onValueChangedFn.push_back(push);
+    ParamBakeVisibility().m_onValueChangedFn.push_back(push);
     ParamIntensity().m_onValueChangedFn.push_back(push);
     ParamAmbientOcclusionStrength().m_onValueChangedFn.push_back(push);
     ParamNormalOffset().m_onValueChangedFn.push_back(push);

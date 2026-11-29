@@ -148,6 +148,7 @@ namespace ToolKit
       request.bounces    = GetBakeBouncesVal();
       request.seed       = (uint) glm::max(GetBakeSeedVal(), 0);
       request.denoiseIterations = glm::max(GetBakeDenoiseVal(), 0);
+      request.leak.visibilityStrength = glm::clamp(GetBakeVisibilityVal(), 0.0f, 1.0f);
       request.traceRadius      = glm::max(GetProbeTraceRadiusVal(), 0.0f);
 
       // L1: the runtime reads four coefficients, and a quadratic bake measured no visible
