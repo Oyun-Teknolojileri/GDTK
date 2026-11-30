@@ -431,9 +431,14 @@ namespace ToolKit
       // 10. A solid leaves the probe across the axis uncovered. The mask says geometry sits between
       // the pair, and snapping by the fraction alone would pick that empty texel and punch a hole in
       // the face; the covered side has to win.
+      //
+      // The empty texel sits in the slab the normal points at, because that is the slab the sample
+      // reads coverage from. The probe across a wall can be covered in the slab below the surface and
+      // empty in the one the surface samples, and judging the side from the wrong slab is what left a
+      // dark strip along the foot of a wall thinner than a cell.
       {
         ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
-        grid.blocked[probeIndex(grid.resolution, 4, 3, 3)] = 1;
+        grid.blocked[probeIndex(grid.resolution, 4, 4, 3)] = 1;
 
         std::vector<uint8> visibility(grid.ProbeCount(), 0x3fu);
         visibility[probeIndex(grid.resolution, 3, 4, 3)] = 0x3fu & (uint8) ~(1u << 1);

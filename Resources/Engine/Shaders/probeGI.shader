@@ -176,9 +176,14 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 			snapMask = uint(floor((taps[chosenIndex].a - 1.0) * 1024.0 + 0.5));
 		}
 
+		// Side the surface reads on each axis: the probe in front of it along the normal, which is the
+		// slab the side test keeps. An axis that snaps may replace its own bit.
+		uint chosen = uint(chosenIndex);
+
 		for (int axis = 0; axis < 3; ++axis)
 		{
 			uint axisBit = 1u << (axis * 2 + 1);
+			uint tapBit = 1u << axis;
 			if ((snapMask & axisBit) == 0u)
 			{
 				// The side the surface belongs to is the one in front of the geometric normal. A
@@ -200,11 +205,31 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 				}
 				else
 				{
-					// Both probes are on the same side (a floor next to a wall): snap the fraction to
-					// one side, preferring the side that carries a value.
-					bool upperCovered = taps[1 << axis].a > 0.5;
-					frac[axis] = (upperCovered && frac[axis] >= 0.5) ? 1.0 : 0.0;
+					// Neither probe stands in front of the surface along this axis (a floor beside a
+					// wall lies in it), so the two sit on opposite sides of whatever is between them.
+					// Take the side that carries a value, and the nearer one when both or neither do.
+					//
+					// Coverage is read in the slab the surface actually samples, held in `chosen`, not
+					// at the base corner of the cell: the probe across a wall can be covered in the
+					// slab below the surface and empty in the one it reads, and judging the side from
+					// the wrong slab snapped a floor onto the wall's own empty texel - the dark strip
+					// one cell wide along the wall's foot.
+					bool lowerCovered = taps[int(chosen & ~tapBit)].a > 0.5;
+					bool upperCovered = taps[int(chosen | tapBit)].a > 0.5;
+
+					if (upperCovered != lowerCovered)
+					{
+						frac[axis] = upperCovered ? 1.0 : 0.0;
+					}
+					else
+					{
+						frac[axis] = frac[axis] >= 0.5 ? 1.0 : 0.0;
+					}
 				}
+
+				// Record the side this axis took, so an axis decided after it reads its coverage from
+				// the probes the surface samples rather than from the base corner of the cell.
+				chosen = (frac[axis] >= 0.5) ? (chosen | tapBit) : (chosen & ~tapBit);
 			}
 		}
 	}

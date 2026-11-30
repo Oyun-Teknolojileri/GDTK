@@ -136,7 +136,17 @@ namespace ToolKit
        * runtime drops them through the coverage layer instead of reading them as black.
        */
       uint stillInvalidProbes = 0;
-      double seconds          = 0.0;
+      /**
+       * Of badProbes, the ones a move could relocate but whose LATTICE cell is still inside geometry
+       * - a solid thinner than a cell, which a probe can only leave by crossing to its far side.
+       *
+       * The relocated measurement belongs to that far side, so it is not written into the near
+       * side's cell: the probe holds nothing and the runtime drops it, exactly as for
+       * stillInvalidProbes. Kept as its own count because the cause is different - these were
+       * fixable except that the fix would have measured the wrong side.
+       */
+      uint buriedLatticeProbes = 0;
+      double seconds           = 0.0;
     };
 
     /**

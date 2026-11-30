@@ -557,6 +557,7 @@ namespace ToolKit
       std::atomic<size_t> completed {0};
       std::atomic<uint> relocatedCount {0};
       std::atomic<uint> unplaceableCount {0};
+      std::atomic<uint> buriedCount {0};
 
       // How much of its sphere each probe sees empty. Negative marks a probe the bake did not measure
       // (one skipped for being far from geometry), which has no opinion of its own.
@@ -618,8 +619,26 @@ namespace ToolKit
                             case ProbePlacement::Valid:
                               break;
                             case ProbePlacement::Relocated:
-                              tracePosition = placed.position;
-                              relocatedCount.fetch_add(1);
+                              if (placed.latticeBuried)
+                              {
+                                // The lattice cell is inside the solid, so the light measured at
+                                // the pushed out position belongs to the OTHER side of the surface
+                                // the probe crossed. Covering that cell hands the near side the far
+                                // side's light: the shader picks the texel whenever its mask says a
+                                // face sits between the two probes and the surface normal is
+                                // perpendicular to the crossing axis, which is exactly a floor
+                                // beside a wall thinner than a cell. Drop the probe instead, the way
+                                // a blocked one is dropped - the side that was measured has a probe
+                                // of its own to answer with.
+                                acceptable         = false;
+                                leftInvalid[index] = 1;
+                                buriedCount.fetch_add(1);
+                              }
+                              else
+                              {
+                                tracePosition = placed.position;
+                                relocatedCount.fetch_add(1);
+                              }
                               break;
                             case ProbePlacement::Invalid:
                               // Still buried after every move it was allowed: no position here can be
@@ -685,11 +704,12 @@ namespace ToolKit
         return false;
       }
 
-      result.relocatedProbes    = relocatedCount.load();
-      result.stillInvalidProbes = unplaceableCount.load();
-      result.badProbes          = result.relocatedProbes + result.stillInvalidProbes;
+      result.relocatedProbes     = relocatedCount.load();
+      result.stillInvalidProbes  = unplaceableCount.load();
+      result.buriedLatticeProbes = buriedCount.load();
+      result.badProbes = result.relocatedProbes + result.stillInvalidProbes + result.buriedLatticeProbes;
 
-      const auto percent        = [probeCount](uint count) -> double
+      const auto percent         = [probeCount](uint count) -> double
       { return probeCount > 0 ? 100.0 * (double) count / (double) probeCount : 0.0; };
 
       TK_LOG("Probe bake: %u of %zu probes (%.1f%%) hold a position light can not be measured at: "
@@ -708,6 +728,12 @@ namespace ToolKit
              percent(result.relocatedProbes),
              result.stillInvalidProbes,
              percent(result.stillInvalidProbes));
+
+      TK_LOG("Probe bake: %u of them (%.1f%% of the grid) sat inside geometry in a cell a solid "
+             "thinner than a cell could not be pushed out of, so their far side measurement is "
+             "dropped rather than written into the near side's cell.",
+             result.buriedLatticeProbes,
+             percent(result.buriedLatticeProbes));
 
       // The six bit neighbour record is no longer only a denoise aid: the brick pool packs it into
       // the alpha channel and the shader uses it to refuse a blend across geometry. Cast it from the

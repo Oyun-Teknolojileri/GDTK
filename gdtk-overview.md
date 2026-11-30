@@ -1149,17 +1149,24 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   through, which the second move clears by backing off along that face's normal. Every move is
   bounded by `maxRelocation` cells with `maxRelocationWorld` as a floor, because a wall is
   centimetres thick while 0.35 of a 0.12 m cell is four: the floor is what makes the push able to
-  cross the wall it is in. The probe is traced at the position it ended up at and keeps its own
-  lattice texel, so the error is the bounded offset and not a wrong light across a face. Measured
-  against the same level, 54982 of those 67029 probes (82%) are pushed out and traced on the open
-  side.
+  cross the wall it is in. The moved probe is traced at the position it ended up at and keeps its own
+  lattice texel, so the error is the bounded offset and not a wrong light across a face.
 
-  What is left - 12047 probes there, 18% of the buried ones - has no position light can be measured
-  at, and that is where the coverage does its work. The probe is not traced, the mask records it as
-  walled off, and the pool writes its alpha as zero; the shader then drops it and renormalises onto
-  the probes around it that do hold a value (probeGI.shader), so the cell reads as absent rather
-  than as black. Nothing is invented for it: an average of its neighbours would have to come from
-  one side of the wall or the other, and that is the leak this stage removes.
+  A move is only good when the probe stays on the same side of the surface as its lattice cell.
+  Crossing a solid does let a probe leave it, but it leaves through a face and lands on the *far*
+  side, so the light it measures is light the near side never receives - and its lattice texel, still
+  inside the solid, would carry it back. `ProbePlacementResult::latticeBuried` marks exactly that case
+  (the rejection at the lattice position was the enclosure pre-check or a back face majority, not
+  merely a front face standing too close) and the bake drops such a probe instead of covering it;
+  `BakeResult::buriedLatticeProbes` counts them. It matters most where the solid is thinner than a
+  cell, because then no probe plane lands on the far side to answer for it.
+
+  What is left - the probes no move could save, and the buried-lattice ones above - has no position
+  light can be measured at, and that is where the coverage does its work. The probe is not traced,
+  the mask records it as walled off, and the pool writes its alpha as zero; the shader then drops it
+  and renormalises onto the probes around it that do hold a value (probeGI.shader), so the cell reads
+  as absent rather than as black. Nothing is invented for it: an average of its neighbours would have
+  to come from one side of the wall or the other, and that is the leak this stage removes.
 
   Openness is the last thing the bake measures and the first thing a grid this coarse can not
   express: a probe sees its own surroundings from its cell centre, while the surface next to it sees
@@ -2775,8 +2782,15 @@ tracks that follow a clip fade (`ApplyParamTracks` gets no blend factor today).
 **Diffuse GI / probe volume.** The sparse brick pool replaced the dense `.pgi` path: the bake packs
 `ProbeBrickPool` and the forward pass samples the bordered slabs through the indirection (see 6.3 and
 `light-probe-apv-plan.md`). The push out of geometry is still bounded by `maxRelocationWorld`, so a
-probe buried deeper than the reach keeps the value it measured inside the wall, and denoising can lift
-some probes sealed in a closed room. All bakes on disk from before this change are refused by the
+probe buried deeper than the reach keeps the value it measured inside the wall; what it no longer does
+is keep that value when the move crossed to the *other* side of the solid, which is the live case for
+any wall thinner than a cell (see the `latticeBuried` paragraph in 6.3). Denoising can still lift some
+probes sealed in a closed room. The shader's mask snap picks the side that carries a value by reading
+coverage in the slab the surface actually samples, not at the base corner of the cell; the remaining
+ambiguity is an axis the surface normal is perpendicular to when the blocking geometry sits between the
+two probe planes - a wall's foot right at a slab reads the plane below the slab for the first few
+centimetres. Resolving that needs more than the six bit adjacency mask, e.g. a per probe distance to
+the blocker. All bakes on disk from before this change are refused by the
 version check and need a re-bake; the `MultiverseGo` probes used for the checks were re-baked. A bake
 still carries no settings hash, so an out of date bake looks current, and there is no fit to selection
 or probe budget. The Vulkan pool path is written but this tree is configured with `TK_VULKAN=OFF`, so

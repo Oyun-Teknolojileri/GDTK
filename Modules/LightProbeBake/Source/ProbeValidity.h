@@ -211,6 +211,19 @@ namespace ToolKit
 
       /** Times the probe was moved. Bounded by ProbeLeakParams::relocationIterations. */
       int moves = 0;
+
+      /**
+       * True when the LATTICE position was inside geometry: the rejection that fired there was the
+       * enclosure pre-check or a back face majority, not merely a front face standing too close.
+       *
+       * The bake has to tell the two apart. A probe that was only too close to a face measured the
+       * same room the surface beside it sees, so its lattice texel may hold the relocated
+       * measurement. A probe that was buried measured the far side of the surface it was pushed
+       * through, and its lattice texel is inside a wall - keeping that texel covered is what put the
+       * far side's light into the cell the shader interpolates for the near side. See
+       * LightProbeBake.cpp, which drops such a probe instead of covering it.
+       */
+      bool latticeBuried = false;
     };
 
     /** Enclosure radius a cell implies, in world units: the fraction of a cell IsProbeEnclosed uses. */

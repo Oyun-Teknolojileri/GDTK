@@ -259,6 +259,12 @@ namespace ToolKit
       }
 
       const ProbeValidity latticeValidity = result.validity;
+
+      // Whether the LATTICE cell is inside geometry, which decides what the bake may do with the
+      // texel afterwards: a buried lattice position measures the far side of the surface the probe
+      // is pushed through, and storing that in the cell makes the near side read it.
+      result.latticeBuried = latticeValidity.enclosed || latticeValidity.backfaceRatio > params.backfaceThreshold;
+
       const int iterations  = glm::max(params.relocationIterations, 0);
       const float maxOffset = glm::max(glm::max(params.maxRelocation, 0.0f) * cell,
                                        glm::max(params.maxRelocationWorld, 0.0f));
