@@ -1307,14 +1307,18 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
 
   The bake itself is editor side: `EditorLightProbeVolumeComponent` runs `LightProbeBake::Bake` on a
   thread of its own with a progress callback and a cancel token, writes the `.pbs` and reloads it.
-  The per frame tick that joins that thread comes from `LightProbeVolumeComponent::Update`, which
-  `Scene::Update` calls next to the `Init` it already ran - deliberately not from the main thread
-  task queue, because a poll that re-schedules itself from inside a task extends the frame's task
-  loop. The buttons reach the runner through `RequestBake` / `RequestCancelBake` / `IsBaking` /
-  `GetBakeProgress` / `GetBakeStatus`, virtuals the engine base leaves empty, so `ToolKit` never
-  links the baker and a game answers "not baked" without it. `BoxEditMod` hands the box the same
-  handles an environment volume gets and `EditorRenderer` draws it; the console has
-  `BakeLightProbe [<entity>]` for a headless trigger.
+  The reload goes through `ApplyBakeFile`, which writes the path with the `BakeFile` callback's
+  path guard suppressed and then loads and uploads once: the guard exists so an entity mirroring its
+  parameters cannot re-read a multi million probe bake on every slider tick, but a re-bake writes a
+  new file at the same path, and letting the guard see it kept the previous pool on screen until the
+  scene was reopened. The per frame tick that joins that thread comes from
+  `LightProbeVolumeComponent::Update`, which `Scene::Update` calls next to the `Init` it already ran
+  - deliberately not from the main thread task queue, because a poll that re-schedules itself from
+  inside a task extends the frame's task loop. The buttons reach the runner through `RequestBake` /
+  `RequestCancelBake` / `IsBaking` / `GetBakeProgress` / `GetBakeStatus`, virtuals the engine base
+  leaves empty, so `ToolKit` never links the baker and a game answers "not baked" without it.
+  `BoxEditMod` hands the box the same handles an environment volume gets and `EditorRenderer` draws
+  it; the console has `BakeLightProbe [<entity>]` for a headless trigger.
 
   **The sample point visual.** `VisualiseProbe` on `EditorLightProbeVolumeComponent` draws the
   volume's grid in the viewport, through `Editor::LightProbeVisualPass` (`Editor/Render/Pass/`). The

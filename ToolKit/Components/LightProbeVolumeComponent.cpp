@@ -274,6 +274,11 @@ namespace ToolKit
     ParamBakeFile().m_onValueChangedFn.push_back(
         [this](Value&, Value&) -> void
         {
+          if (m_suppressBakeFileReload)
+          {
+            return;
+          }
+
           // A setter fires this whether or not the value changed and the entity mirrors every
           // parameter it owns into here on any edit, so without the guard a drag of the intensity
           // re-read the bake once per tick: two and a half million probes, plus the grid walk the
@@ -402,6 +407,19 @@ namespace ToolKit
     m_bricks = ProbeBrickPool {};
     m_baked  = false;
     m_loadedBakeFile.clear();
+  }
+
+  void LightProbeVolumeComponent::ApplyBakeFile(const String& file)
+  {
+    m_suppressBakeFileReload = true;
+    SetBakeFileVal(file);
+    m_suppressBakeFileReload = false;
+    LoadBake();
+
+    // Upload at bake time rather than waiting for the next draw. The renderer would do it anyway,
+    // but doing it here means a finished bake is on the GPU before the next frame and the editor
+    // cannot show the previous pool for a frame because a lazy bind took the early out.
+    EnsureShaderTextures();
   }
 
   bool LightProbeVolumeComponent::EnsureShaderTextures()

@@ -60,6 +60,17 @@ namespace ToolKit
     bool LoadBake();
     void UnloadBake();
 
+    /**
+     * Sets the bake file from a finished bake and loads it once.
+     *
+     * The BakeFile callback normally skips a reload when the value already matches m_loadedBakeFile,
+     * which is what keeps an entity mirroring its parameters from re-reading a multi million probe
+     * bake on every slider tick. A re-bake writes a new file at the same path, so that guard would
+     * swallow the reload and the editor kept showing the previous bake until the scene was reopened;
+     * this path sets the value with the guard suppressed and loads the file exactly once.
+     */
+    void ApplyBakeFile(const String& file);
+
     /** True when the component holds a brick pool with at least one slotted brick. */
     bool IsBaked() const { return m_baked; }
 
@@ -259,6 +270,9 @@ namespace ToolKit
      * that is two and a half million probes rebuilt for one drag of the intensity.
      */
     String m_loadedBakeFile;
+
+    /** Set while ApplyBakeFile writes the new path, so the BakeFile callback does not load it. */
+    bool m_suppressBakeFileReload = false;
 
     /** Pool first, then the indirection that addresses it; see EnsureShaderTextures. */
     DataTexturePtr m_poolTexture;

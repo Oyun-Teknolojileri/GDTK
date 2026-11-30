@@ -266,18 +266,11 @@ namespace ToolKit
         return;
       }
 
-      // Setting the path is what a hand authored volume does, and it runs the component's own
-      // reload path. A re-bake of the same file does not change the value, and the setter would
-      // not fire, so the load is called directly in that case - once, either way.
-      const String bakeFile = ResolveBakeFile();
-      if (GetBakeFileVal() != bakeFile)
-      {
-        SetBakeFileVal(bakeFile);
-      }
-      else
-      {
-        LoadBake();
-      }
+      // A finished bake is a new file on disk even when the path did not change. The BakeFile
+      // callback's path guard exists for the entity mirror traffic, so go through the path that
+      // suppresses it and loads the file exactly once; otherwise a re-bake of the same file kept
+      // the previous bake on screen until the scene was reopened.
+      ApplyBakeFile(ResolveBakeFile());
     }
 
   } // namespace Editor

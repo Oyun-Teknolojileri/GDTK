@@ -148,7 +148,11 @@ the whole cell while the side test drops individual probes behind the surface.
   the dense grid even when the neighbour brick has no slot.
 
 The bake result carries both the dense grid (bake-side only) and the pool. Only the pool is written
-and uploaded.
+and uploaded. The editor applies a finished bake through `ApplyBakeFile`: it writes the path with the
+`BakeFile` callback's path guard suppressed, loads the file and uploads the pool immediately. The
+guard is there so an entity mirroring its parameters does not re-read a multi million probe bake on
+every slider tick; a re-bake writes a new file at the same path, and letting the guard see it left
+the previous pool on screen until the scene was reopened.
 
 ## 7. Verification
 
