@@ -1182,9 +1182,11 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   re-bake.
 
   The runtime half used to be `NormalOffset`, which shifted the lookup along the surface normal so
-  the trilinear footprint stayed on the side the pixel belonged to. It is retired as the primary fix
-  (see the geometric side test below) but kept as the pre-fix A/B path: with `PROBE_LEAK_FIX` at 0
-  the shift still runs, and setting it to 0 is what reproduces the dense lookup.
+  the trilinear footprint stayed on the side the pixel belonged to. The geometric side test below
+  replaced it and the two do not compose - one moves the whole cell, the other drops the probes
+  behind the surface - so the parameter is gone rather than left doing nothing: it reached the GPU
+  as `probeRes.w` and the shader only ever read it in a branch `ForwardRenderPass` never compiled.
+  Old scenes still load; an unknown serialized parameter is kept as custom data.
 
   Filling is for the shader, not for the view. It interpolates the grid trilinearly and has no
   notion of a probe being valid, so a skipped probe left at zero would pull every surface that
@@ -1267,9 +1269,10 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   For each of the eight taps the shader computes `side = dot(probeLocal - surfaceLocal, nLocal)` in
   volume local space, against the offset-less surface point and the normalised geometric normal. A
   probe behind the surface gets weight zero; the weight ramps in over a quarter cell
-  (`smoothstep(0, 0.25 * cell, side)`) so the cut does not facet. With the define on the
-  `NormalOffset` shift is left off - the two do not compose, one moves the whole cell and the other
-  drops probes behind the surface - and `NormalOffset` remains as the pre-fix path.
+  (`smoothstep(0, 0.25 * cell, side)`) so the cut does not facet. The lookup itself is never
+  shifted along the normal any more: that shift and the side test do not compose, one moving the
+  whole cell while the other drops individual probes, so `NormalOffset` was removed once the side
+  test shipped.
 
   The second half of the fix is the neighbour mask. The bake casts one deterministic ray from every
   probe to each of its six axis neighbours and clears the bit when geometry stands between them; the

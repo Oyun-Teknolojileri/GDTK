@@ -195,13 +195,10 @@ namespace ToolKit
   struct ProbeBrickSampleParams
   {
     /** Apply the normal side test and the visibility mask (PROBE_LEAK_FIX in probeGI.shader). */
-    bool leakFix       = true;
-
-    /** Lookup shift along the normal, in cells. Ignored while leakFix is on, like the shader. */
-    float normalOffset = 0.0f;
+    bool leakFix    = true;
 
     /** Apply the normal side test, which is only on with leakFix in the shader. */
-    bool normalTest    = true;
+    bool normalTest = true;
   };
 
   /**

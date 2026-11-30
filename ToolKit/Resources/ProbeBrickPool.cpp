@@ -112,18 +112,6 @@ namespace ToolKit
       alpha              = pool[index + 3];
     }
 
-    /** Mirror of the shader's ProbeAxisReach. */
-    float ProbeAxisReach(float normalAxis, float fraction, float cap)
-    {
-      if (std::abs(normalAxis) < 1.0e-4f)
-      {
-        return cap;
-      }
-
-      const float corner = normalAxis > 0.0f ? 1.0f : 0.0f;
-      return glm::min(cap, glm::max((corner - fraction) / normalAxis, 0.0f));
-    }
-
     /** Mirror of GLSL smoothstep. */
     float SmoothStep(float edge0, float edge1, float x)
     {
@@ -791,19 +779,9 @@ namespace ToolKit
     const Vec3 cellSize = size / grid;
     const float cell    = glm::min(cellSize.x, glm::min(cellSize.y, cellSize.z));
 
-    // The unshifted lookup is what the normal side test below is defined against, so the offset is
-    // only ever a pre-fix fallback. With PROBE_LEAK_FIX the shader drops it for the same reason.
-    Vec3 uvwSample      = uvw;
-    if (!params.leakFix && params.normalOffset > 0.0f)
-    {
-      const Vec3 reachFrac  = glm::fract(uvw * grid - Vec3(0.5f));
-      float reach           = ProbeAxisReach(nLocal.x, reachFrac.x, params.normalOffset);
-      reach                 = ProbeAxisReach(nLocal.y, reachFrac.y, reach);
-      reach                 = ProbeAxisReach(nLocal.z, reachFrac.z, reach);
-      uvwSample            += nLocal * (reach * glm::dot(cellSize, glm::abs(nLocal))) / size;
-    }
-
-    const Vec3 clamped = glm::clamp(uvwSample, Vec3(0.0f), Vec3(1.0f));
+    // The lookup is not shifted along the normal: the per tap side test below decides what stands
+    // between the surface and a probe, which the shift could only approximate.
+    const Vec3 clamped = glm::clamp(uvw, Vec3(0.0f), Vec3(1.0f));
     glm::ivec3 baseGrid(glm::ivec3(pool.probeGrid) - 1);
     const Vec3 q = glm::clamp(clamped * grid - Vec3(0.5f), Vec3(0.0f), Vec3(baseGrid));
     const glm::ivec3 cellIndex(std::floor(q.x), std::floor(q.y), std::floor(q.z));
@@ -851,22 +829,20 @@ namespace ToolKit
     uint8 baseMask          = 0;
     const bool baseCoverage = UnpackProbeAlpha(alphas[0], baseMask);
 
+    /** Visibility mask of one tap, zero when the probe holds nothing: every direction out of an
+     *  uncovered probe counts as blocked, since it is not a place to interpolate across. */
+    const auto tapMask = [&](int index) -> uint
+    {
+      uint8 mask = 0;
+      return UnpackProbeAlpha(alphas[index], mask) ? (uint) mask : 0u;
+    };
+
     if (params.leakFix && baseCoverage)
     {
-      // The mask is read from the probe on the side the normal points to, not from the lower
-      // corner: a probe relocated out of a solid keeps the mask of its buried lattice position,
-      // where every ray hits the solid, and using it would snap a face onto empty texels and leave
-      // hard patches.
       const glm::ivec3 chosenBit(nLocal.x > 0.0f ? 1 : 0,
                                  nLocal.y > 0.0f ? 1 : 0,
                                  nLocal.z > 0.0f ? 1 : 0);
       const int chosenIndex = chosenBit.x | (chosenBit.y << 1) | (chosenBit.z << 2);
-
-      uint8 snapMask = baseMask;
-      if (alphas[chosenIndex] > 0x3800u)
-      {
-        UnpackProbeAlpha(alphas[chosenIndex], snapMask);
-      }
 
       // Side the surface reads on each axis: the probe in front of it along the normal, which is the
       // slab the side test keeps. An axis that snaps may replace its own bit.
@@ -875,7 +851,22 @@ namespace ToolKit
       for (int axis = 0; axis < 3; ++axis)
       {
         const uint tapBit = 1u << axis;
-        if ((snapMask & (1u << (axis * 2 + 1))) == 0)
+
+        // The segment the surface point straddles is described by BOTH of its endpoints: the lower
+        // probe's +axis bit and the upper probe's -axis bit. Reading only the probe on the normal
+        // side asks about the segment past that probe whenever the normal points along +axis, so a
+        // wall standing between the two taps went unseen and the cell blended the near side with the
+        // far one - one edge of the face lit from outside and the other from inside.
+        // Only a pair where both ends carry a value has a segment to test: an uncovered probe is not
+        // a wall, it is a probe the bake left empty, and the tap loop already drops it and
+        // renormalises. Reading it as blocked everywhere snapped the whole grid.
+        const bool bothCovered = alphas[chosen & ~tapBit] > 0x3800u && alphas[chosen | tapBit] > 0x3800u;
+        const uint lowerMask   = tapMask((int) (chosen & ~tapBit));
+        const uint upperMask   = tapMask((int) (chosen | tapBit));
+        const bool blocked     = bothCovered && (((lowerMask >> (axis * 2 + 1)) & 1u) == 0u ||
+                                                ((upperMask >> (axis * 2)) & 1u) == 0u);
+
+        if (blocked)
         {
           // The side the surface belongs to is the one in front of the geometric normal. A face
           // whose normal points down an axis must not snap onto the probe behind it just because

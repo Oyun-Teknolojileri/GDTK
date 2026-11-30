@@ -108,14 +108,6 @@ namespace ToolKit
 
       /** A hit farther than this many cells away counts as open when openness is measured. */
       float visibilityDistance = 1.0f;
-
-      /**
-       * Runtime lookup shift along the surface normal, in cells.
-       *
-       * Not a bake knob: it is the value LightProbeVolumeComponent::NormalOffset defaults to, kept
-       * here so the whole fix is described in one place. See probeGI.shader.
-       */
-      float normalBias = 0.25f;
     };
 
     /**

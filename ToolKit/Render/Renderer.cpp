@@ -1245,7 +1245,7 @@ namespace ToolKit
         m_drawCommand.SetProbeVolumeAmbientOcclusion(probeComp->GetAmbientOcclusionStrengthVal());
         m_drawCommand.SetProbeVolumeMin(probeComp->GetPositionOffsetVal() - half);
         m_drawCommand.SetProbeVolumeMax(probeComp->GetPositionOffsetVal() + half);
-        m_drawCommand.SetProbeVolumeResolution(Vec3(bricks.probeGrid), probeComp->GetNormalOffsetVal());
+        m_drawCommand.SetProbeVolumeResolution(Vec3(bricks.probeGrid));
 
         // The bakes were traced in world space, so the box is the only thing that needs the
         // volume transform: the coefficients are already oriented.

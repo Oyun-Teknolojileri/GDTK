@@ -38,18 +38,17 @@ const int PROBE_BRICK_PROBES = 8;
 const int PROBE_BRICK_SLAB   = 10;
 const int PROBE_BRICK_BORDER = 1;
 
-// Cells to travel along one axis before the filter's fractional coordinate on that axis reaches the
-// corner of the cell on the side the normal points at. Only the retired, unshifted lookup uses this;
-// PROBE_LEAK_FIX replaces the offset with the geometric side test below.
-float ProbeAxisReach(float normalAxis, float fraction, float cap)
+// Visibility mask of one tap, zero when the probe holds nothing. An uncovered probe is not a place
+// to interpolate across, so reading it as open everywhere would snap the cell onto a texel that
+// carries no value.
+uint ProbeTapMask(vec4 tap)
 {
-	if (abs(normalAxis) < 1e-4)
+	if (tap.a <= 0.5)
 	{
-		return cap;
+		return 0u;
 	}
 
-	float corner = normalAxis > 0.0 ? 1.0 : 0.0;
-	return min(cap, max((corner - fraction) / normalAxis, 0.0));
+	return uint(floor((tap.a - 1.0) * 1024.0 + 0.5));
 }
 
 // Returns E / pi at worldPos for the world normal n. Writes the volume weight the caller uses
@@ -95,24 +94,11 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	vec3 cellSize = size / res;
 	float cell = min(cellSize.x, min(cellSize.y, cellSize.z));
 
-	// The lookup shift is the retired way of keeping the filter off the far side of a wall. The
-	// side test below decides that per tap instead, and the two do not compose - one moves the
-	// whole cell, the other drops probes that sit behind the surface - so with PROBE_LEAK_FIX the
-	// shift is left off. Setting the define to 0 restores the old behaviour for an A/B.
-	vec3 uvwSample = uvw;
-#if !PROBE_LEAK_FIX
-	if (perDraw._drawCommand.probeRes.w > 0.0)
-	{
-		float scale = perDraw._drawCommand.probeRes.w;
-		vec3 f = fract(uvw * res - 0.5);
-		float reach = ProbeAxisReach(nLocal.x, f.x, scale);
-		reach = ProbeAxisReach(nLocal.y, f.y, reach);
-		reach = ProbeAxisReach(nLocal.z, f.z, reach);
-		uvwSample += nLocal * (reach * dot(cellSize, abs(nLocal))) / size;
-	}
-#endif
-
-	vec3 clamped = clamp(uvwSample, 0.0, 1.0);
+	// The lookup is not shifted along the normal. That shift (the old NormalOffset knob) was the
+	// pre-leak-fix way of keeping the filter off the far side of a wall; the per tap side test and
+	// the mask snap below decide it instead, and the two do not compose - one moves the whole cell,
+	// the others drop probes that sit behind the surface.
+	vec3 clamped = clamp(uvw, 0.0, 1.0);
 	vec3 q = clamp(clamped * res - 0.5, vec3(0.0), res - 1.0);
 
 	ivec3 grid = ivec3(res);
@@ -150,19 +136,9 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	}
 
 	// Alpha one plus mask/1024, unfiltered, so this recovers the six bits exactly.
-	uint baseMask = 0u;
 	bool baseCoverage = taps[0].a > 0.5;
-	if (baseCoverage)
-	{
-		baseMask = uint(floor((taps[0].a - 1.0) * 1024.0 + 0.5));
-	}
 
 #if PROBE_LEAK_FIX
-	// A zero bit means geometry stands between this probe and the next one along that axis. The
-	// mask is read from the probe on the side the normal points to, not from the lower corner: a
-	// probe the bake relocated out of a solid keeps the mask of its buried lattice position, where
-	// every ray hits the solid, and using it would snap the solid's own face onto empty texels and
-	// leave hard patches (Lucy's dummies showed exactly that on their top faces).
 	if (baseCoverage)
 	{
 		ivec3 chosenBit = ivec3(nLocal.x > 0.0 ? 1 : 0,
@@ -170,21 +146,31 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		                        nLocal.z > 0.0 ? 1 : 0);
 		int chosenIndex = chosenBit.x | (chosenBit.y << 1) | (chosenBit.z << 2);
 
-		uint snapMask = baseMask;
-		if (taps[chosenIndex].a > 0.5)
-		{
-			snapMask = uint(floor((taps[chosenIndex].a - 1.0) * 1024.0 + 0.5));
-		}
-
 		// Side the surface reads on each axis: the probe in front of it along the normal, which is the
 		// slab the side test keeps. An axis that snaps may replace its own bit.
 		uint chosen = uint(chosenIndex);
 
 		for (int axis = 0; axis < 3; ++axis)
 		{
-			uint axisBit = 1u << (axis * 2 + 1);
 			uint tapBit = 1u << axis;
-			if ((snapMask & axisBit) == 0u)
+
+			// The segment the surface point straddles is described by BOTH of its endpoints: the
+			// lower probe's +axis bit and the upper probe's -axis bit. Reading only the probe on the
+			// normal side asks about the segment past that probe whenever the normal points along
+			// +axis, so a wall standing between the two taps went unseen and the cell blended the
+			// near side with the far one - one edge of the face lit from outside and the other from
+			// inside, with a gradient across it.
+			//
+			// Only a pair where both ends carry a value has a segment to test: an uncovered probe is
+			// not a wall, it is a probe the bake left empty, and the tap loop already drops it and
+			// renormalises. Reading it as blocked everywhere snapped the whole grid.
+			uint lowerMask   = ProbeTapMask(taps[int(chosen & ~tapBit)]);
+			uint upperMask   = ProbeTapMask(taps[int(chosen | tapBit)]);
+			bool bothCovered = taps[int(chosen & ~tapBit)].a > 0.5 && taps[int(chosen | tapBit)].a > 0.5;
+			bool blocked     = bothCovered && (((lowerMask >> (axis * 2 + 1)) & 1u) == 0u ||
+			                                   ((upperMask >> (axis * 2)) & 1u) == 0u);
+
+			if (blocked)
 			{
 				// The side the surface belongs to is the one in front of the geometric normal. A
 				// face whose normal points down an axis must not be snapped onto the probe behind

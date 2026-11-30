@@ -127,13 +127,10 @@ namespace ToolKit
     void SetProbeVolumeMax(const Vec3& maxVal) { probeMax = Vec4(maxVal, 0.0f); }
 
     /**
-     * Probe count per axis. The free w carries the normal offset of the lookup, in cells, see
-     * LightProbeVolumeComponent::NormalOffset.
+     * Probe count per axis. The w channel is reserved and written as zero: it used to carry the
+     * lookup's normal offset, a knob the per tap side test replaced.
      */
-    void SetProbeVolumeResolution(const Vec3& resolution, float normalOffset = 0.0f)
-    {
-      probeRes = Vec4(resolution, normalOffset);
-    }
+    void SetProbeVolumeResolution(const Vec3& resolution) { probeRes = Vec4(resolution, 0.0f); }
 
     void SetProbeVolumeInverseTransform(const Mat4& m)
     {

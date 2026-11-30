@@ -253,7 +253,6 @@ namespace ToolKit
      * The scale is in cells, so the same value costs centimetres on a fine volume and metres on a
      * coarse one: keep a far field volume at half a cell. Zero reproduces the unshifted lookup.
      */
-    TKDeclareParam(float, NormalOffset);
 
     bool m_spatialCachesInvalidated = true;
 

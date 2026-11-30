@@ -130,11 +130,14 @@ For a world point and geometric normal:
    volume and the sky keeps it: the weight goes to zero with it.
 7. Evaluate the DC term (`0.282095 * rgb`) and scale by the volume intensity.
 
-`NormalOffset` is only used when `PROBE_LEAK_FIX` is 0. The two fixes do not compose: the shift moves
-the whole cell while the side test drops individual probes behind the surface.
+`NormalOffset` was removed: it was only read when `PROBE_LEAK_FIX` is 0, and the two fixes do not
+compose - the shift moved the whole cell while the side test drops individual probes behind the
+surface. A parameter that reaches the GPU as `probeRes.w` and is never read on the shipped path is
+worse than no parameter.
 
 `PROBE_LEAK_FIX` is declared in `defaultFragment.shader` as `0,1` and set to 1 by
-`ForwardRenderPass`. Setting it to 0 restores the dense lookup for an A/B.
+`ForwardRenderPass`. Setting it to 0 turns the side test and the mask snap off, which is the A/B
+against the pre-fix lookup.
 
 ## 6. Bake
 

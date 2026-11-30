@@ -428,20 +428,23 @@ namespace ToolKit
         }
       }
 
-      // 10. A solid leaves the probe across the axis uncovered. The mask says geometry sits between
-      // the pair, and snapping by the fraction alone would pick that empty texel and punch a hole in
-      // the face; the covered side has to win.
+      // 10. A wall between the two taps has to be read from BOTH ends of the segment. The pair is
+      // described by the lower probe's +axis bit and the upper probe's -axis bit, and reading only
+      // the probe on the normal side asks about the segment past that probe as soon as the normal
+      // points along +axis: the wall goes unseen and the cell blends the near side with the far one,
+      // so a face comes out lit from outside along one edge and from inside along the other.
       //
-      // The empty texel sits in the slab the normal points at, because that is the slab the sample
-      // reads coverage from. The probe across a wall can be covered in the slab below the surface and
-      // empty in the one the surface samples, and judging the side from the wrong slab is what left a
-      // dark strip along the foot of a wall thinner than a cell.
+      // The normal here points along +x, which is the case that used to fail. Both probes carry a
+      // value, so only the mask can tell the sample that a wall stands between them.
       {
         ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
-        grid.blocked[probeIndex(grid.resolution, 4, 4, 3)] = 1;
 
         std::vector<uint8> visibility(grid.ProbeCount(), 0x3fu);
-        visibility[probeIndex(grid.resolution, 3, 4, 3)] = 0x3fu & (uint8) ~(1u << 1);
+
+        // The segment (3,3,3) -> (4,3,3): cleared from the lower probe's +x bit and, the way the
+        // bake records it, from the upper probe's -x bit as well.
+        visibility[probeIndex(grid.resolution, 3, 3, 3)] = 0x3fu & (uint8) ~(1u << 1);
+        visibility[probeIndex(grid.resolution, 4, 3, 3)] = 0x3fu & (uint8) ~(1u << 0);
 
         ProbeBrickPool pool;
         String error;
@@ -453,11 +456,10 @@ namespace ToolKit
         else
         {
           ProbeBrickSampleParams leak;
-          leak.leakFix    = true;
-          leak.normalTest = false;
+          leak.leakFix = true;
           const Vec3 solid =
-              SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(0, 1, 0), leak);
-          expectClose("solid side covered", solid.x, 3.5f * 0.282095f, 1.0e-4f);
+              SampleProbeBrickPoolCPU(pool, Vec3(4.2f, 3.5f, 3.5f), Vec3(1, 0, 0), leak);
+          expectClose("solid side covered", solid.x, 4.5f * 0.282095f, 1.0e-4f);
         }
       }
 
