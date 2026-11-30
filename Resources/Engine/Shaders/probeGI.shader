@@ -127,6 +127,9 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	int slot = int(texelFetch(s_probeIndirection, brick, 0).r + 0.5);
 	if (slot <= 0)
 	{
+		// No brick here: the pool is sparse, so the pixel falls back to the sky. The weight has to
+		// go to zero with it, or the caller keeps the volume's occlusion while it reads the sky.
+		weight = 0.0;
 		return vec3(0.0);
 	}
 
@@ -155,17 +158,53 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	}
 
 #if PROBE_LEAK_FIX
-	// A zero bit means geometry stands between this probe and the next one along that axis. Blending
-	// across it is the leak: snap the fraction to the pixel's own side so the surface reads the
-	// probe it can see instead of the average of both sides of a wall.
+	// A zero bit means geometry stands between this probe and the next one along that axis. The
+	// mask is read from the probe on the side the normal points to, not from the lower corner: a
+	// probe the bake relocated out of a solid keeps the mask of its buried lattice position, where
+	// every ray hits the solid, and using it would snap the solid's own face onto empty texels and
+	// leave hard patches (Lucy's dummies showed exactly that on their top faces).
 	if (baseCoverage)
 	{
+		ivec3 chosenBit = ivec3(nLocal.x > 0.0 ? 1 : 0,
+		                        nLocal.y > 0.0 ? 1 : 0,
+		                        nLocal.z > 0.0 ? 1 : 0);
+		int chosenIndex = chosenBit.x | (chosenBit.y << 1) | (chosenBit.z << 2);
+
+		uint snapMask = baseMask;
+		if (taps[chosenIndex].a > 0.5)
+		{
+			snapMask = uint(floor((taps[chosenIndex].a - 1.0) * 1024.0 + 0.5));
+		}
+
 		for (int axis = 0; axis < 3; ++axis)
 		{
 			uint axisBit = 1u << (axis * 2 + 1);
-			if ((baseMask & axisBit) == 0u)
+			if ((snapMask & axisBit) == 0u)
 			{
-				frac[axis] = frac[axis] < 0.5 ? 0.0 : 1.0;
+				// The side the surface belongs to is the one in front of the geometric normal. A
+				// face whose normal points down an axis must not be snapped onto the probe behind
+				// it just because the fraction is past half: that probe is inside the solid (it is
+				// a relocated probe the bake left covered), the side test drops it, and every tap
+				// ends up rejected - the dark gap on the dummy's face.
+				ivec3 axisStep = ivec3(axis == 0 ? 1 : 0, axis == 1 ? 1 : 0, axis == 2 ? 1 : 0);
+				ivec3 lowerProbe = clamp(cellIndex, ivec3(0), grid - 1);
+				ivec3 upperProbe = clamp(lowerProbe + axisStep, ivec3(0), grid - 1);
+				vec3 lowerLocal = probeMin.xyz + (vec3(lowerProbe) + 0.5) / res * size;
+				vec3 upperLocal = probeMin.xyz + (vec3(upperProbe) + 0.5) / res * size;
+				bool lowerFront = dot(lowerLocal - local, nLocal) > 0.0;
+				bool upperFront = dot(upperLocal - local, nLocal) > 0.0;
+
+				if (lowerFront != upperFront)
+				{
+					frac[axis] = upperFront ? 1.0 : 0.0;
+				}
+				else
+				{
+					// Both probes are on the same side (a floor next to a wall): snap the fraction to
+					// one side, preferring the side that carries a value.
+					bool upperCovered = taps[1 << axis].a > 0.5;
+					frac[axis] = (upperCovered && frac[axis] >= 0.5) ? 1.0 : 0.0;
+				}
 			}
 		}
 	}

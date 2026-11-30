@@ -1241,7 +1241,9 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   the sum of their weights (`max(sum(w), 1e-3)`), which is the same as dropping the empty probes and
   dividing by the weight that is left. Unreal's volumetric lightmap and Unity's adaptive probe
   volumes do the same, and it is what lets the bake leave a walled-off probe at zero instead of
-  copying a value through a wall. The same channel carries the visibility mask as
+  copying a value through a wall. When nothing is left - an **empty brick** (slot zero) or a sample
+  whose eight taps are all uncovered - the weight goes to zero with the value, so the pixel keeps the
+  sky the bake was made against. The same channel carries the visibility mask as
   `1 + mask / 1024`: FP16 represents 1.0 and every `1/1024` step exactly, and a `texelFetch` is not
   filtered, so the six bits come back lossless with no extra texture, sampler or array layer.
 
@@ -1264,9 +1266,20 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
 
   The second half of the fix is the neighbour mask. The bake casts one deterministic ray from every
   probe to each of its six axis neighbours and clears the bit when geometry stands between them; the
-  shader reads the lower probe's +axis bit and, when it is zero, stops blending along that axis and
-  snaps the fraction to the pixel's own side. A blend across a wall was how a closed room kept a
-  sheen of the light outside it, and it now reads the probe on the side the surface belongs to.
+  rays are cast from the position the probe was actually traced at (the relocated point when the bake
+  pushed it out of a solid), not from the lattice texel it is stored in. The shader reads the mask
+  from the probe **on the side the normal points to** and, when a bit is zero, stops blending along
+  that axis and snaps the fraction to the side **in front of the geometric normal** (lower probe if it
+  is the front one, upper otherwise; when both are on the same side, a floor next to a perpendicular
+  wall, the covered side wins and the fraction decides). A blend across a wall was how a closed room
+  kept a sheen of the light outside it, and it now reads the probe on the side the surface belongs to.
+  Reading the mask from the lower corner was wrong for a probe the bake relocated out of a solid:
+  that probe kept the mask of its buried lattice position, where every ray hits the solid, so the snap
+  sent a flat face onto empty texels and left hard rectangular patches (Lucy's dummies). The bake-side
+  half of that bug was that same stale position - the mask was cast from the lattice point even after
+  the probe was moved, so a relocated probe carried the all-blocked mask of the solid it came from.
+  Even with the right mask, snapping by the fraction alone pointed a negative-facing face at the
+  covered-but-behind probe; the side test then rejected every tap and the cell went dark.
 
   The pool and the indirection are 3D textures, so a grid fits a device when
   `poolGrid * SlabSize` and the brick grid are both within its largest 3D texture side.

@@ -395,12 +395,15 @@ namespace ToolKit
         }
       }
 
-      // 9. Visibility snap: a clear +x bit on the lower probe stops the blend across that axis and
-      // the pixel snaps to its own side.
+      // 9. Visibility snap: a cleared +x bit on the probe the normal points at stops the blend
+      // across that axis and the pixel snaps to the side that carries a value.
       {
         ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
         std::vector<uint8> visibility(grid.ProbeCount(), 0x3fu);
-        visibility[probeIndex(grid.resolution, 3, 3, 3)] = 0x3fu & (uint8) ~(1u << 1);
+
+        // The mask is read from the normal side (bit +y for a +y normal), so that is where the
+        // cleared bit belongs.
+        visibility[probeIndex(grid.resolution, 3, 4, 3)] = 0x3fu & (uint8) ~(1u << 1);
 
         ProbeBrickPool pool;
         String error;
@@ -412,8 +415,9 @@ namespace ToolKit
         else
         {
           ProbeBrickSampleParams leak;
-          leak.leakFix       = true;
-          leak.normalTest    = false;
+          leak.leakFix    = true;
+          leak.normalTest = false;
+
           const Vec3 snapped = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(0, 1, 0), leak);
           expectClose("visibility snap", snapped.x, 4.5f * 0.282095f, 1.0e-4f);
 
@@ -424,7 +428,122 @@ namespace ToolKit
         }
       }
 
-      // 10. The .pbs round trip: every byte of the indirection and the pool has to come back.
+      // 10. A solid leaves the probe across the axis uncovered. The mask says geometry sits between
+      // the pair, and snapping by the fraction alone would pick that empty texel and punch a hole in
+      // the face; the covered side has to win.
+      {
+        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
+        grid.blocked[probeIndex(grid.resolution, 4, 3, 3)] = 1;
+
+        std::vector<uint8> visibility(grid.ProbeCount(), 0x3fu);
+        visibility[probeIndex(grid.resolution, 3, 4, 3)] = 0x3fu & (uint8) ~(1u << 1);
+
+        ProbeBrickPool pool;
+        String error;
+        if (!BuildProbeBrickPool(grid, visibility, pool, error))
+        {
+          printf("[selftest] FAIL: the solid side grid did not pack: %s\n", error.c_str());
+          failures++;
+        }
+        else
+        {
+          ProbeBrickSampleParams leak;
+          leak.leakFix    = true;
+          leak.normalTest = false;
+          const Vec3 solid =
+              SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(0, 1, 0), leak);
+          expectClose("solid side covered", solid.x, 3.5f * 0.282095f, 1.0e-4f);
+        }
+      }
+
+      // 11. The mask has to come from the probe on the normal side. A probe relocated out of a solid
+      // keeps the mask of its buried lattice position, so its bits are all clear; using them would
+      // snap a flat face onto empty texels and leave hard patches. The cleared base bit has to be
+      // ignored when the normal-side probe sees no geometry.
+      {
+        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
+        std::vector<uint8> visibility(grid.ProbeCount(), 0x3fu);
+        visibility[probeIndex(grid.resolution, 3, 3, 3)] = 0x3fu & (uint8) ~(1u << 1);
+
+        ProbeBrickPool pool;
+        String error;
+        if (!BuildProbeBrickPool(grid, visibility, pool, error))
+        {
+          printf("[selftest] FAIL: the visible side grid did not pack: %s\n", error.c_str());
+          failures++;
+        }
+        else
+        {
+          ProbeBrickSampleParams leak;
+          leak.leakFix    = true;
+          leak.normalTest = false;
+          const Vec3 smooth =
+              SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(0, 1, 0), leak);
+          expectClose("visible side mask", smooth.x, 4.0f * 0.282095f, 1.0e-4f);
+        }
+      }
+
+      // 12. An empty brick and a brick whose taps are all uncovered both hand the pixel back to the
+      // sky: the pool has no light to give there, and the caller's own sky is the reference it was
+      // baked against.
+      {
+        ProbeBrickSampleParams params;
+        params.leakFix = false;
+
+        float weight = -1.0f;
+        const Vec3 empty = SampleProbeBrickPoolCPU(sparsePool, Vec3(10.5f, 3.5f, 3.5f), Vec3(0, 1, 0), params, &weight);
+        expectClose("empty brick value", empty.x, 0.0f, 1.0e-6f);
+        expectClose("empty brick weight", weight, 0.0f, 1.0e-6f);
+
+        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
+        for (size_t probe = 0; probe < grid.ProbeCount(); ++probe)
+        {
+          grid.blocked[probe] = 1; // traced, so the brick is slotted, but nothing carries a value
+        }
+
+        ProbeBrickPool pool;
+        String error;
+        if (!BuildProbeBrickPool(grid, std::vector<uint8>(), pool, error))
+        {
+          printf("[selftest] FAIL: the coverage hole grid did not pack: %s\n", error.c_str());
+          failures++;
+        }
+        else
+        {
+          weight = -1.0f;
+          const Vec3 hole =
+              SampleProbeBrickPoolCPU(pool, Vec3(3.5f, 3.5f, 3.5f), Vec3(0, 1, 0), params, &weight);
+          expectClose("coverage hole value", hole.x, 0.0f, 1.0e-6f);
+          expectClose("coverage hole weight", weight, 0.0f, 1.0e-6f);
+        }
+      }
+
+      // 13. The snap has to pick the probe in front of the geometric normal. A face looking down an
+      // axis must not be snapped onto the probe behind it (inside the solid) just because the
+      // fraction is past half: that probe is dropped by the side test and the whole cell goes dark.
+      {
+        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
+        std::vector<uint8> visibility(grid.ProbeCount(), 0x3fu);
+        visibility[probeIndex(grid.resolution, 3, 3, 3)] = 0x3fu & (uint8) ~(1u << 1);
+
+        ProbeBrickPool pool;
+        String error;
+        if (!BuildProbeBrickPool(grid, visibility, pool, error))
+        {
+          printf("[selftest] FAIL: the negative normal grid did not pack: %s\n", error.c_str());
+          failures++;
+        }
+        else
+        {
+          ProbeBrickSampleParams leak;
+          leak.leakFix = true;
+          const Vec3 side =
+              SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(-1, 0, 0), leak);
+          expectClose("negative normal side", side.x, 3.5f * 0.282095f, 1.0e-4f);
+        }
+      }
+
+      // 14. The .pbs round trip: every byte of the indirection and the pool has to come back.
       {
         const std::filesystem::path path =
             std::filesystem::temp_directory_path() / "gdtk_probe_brick_pool_selftest.pbs";
@@ -755,6 +874,12 @@ namespace ToolKit
     if (!toolkitPath.empty())
     {
       g_proxy->SetConfigPath(ConcatPaths({toolkitPath, "Config"}));
+
+      // Engine defaults (shaders, fonts, the fallback textures) live next to the engine checkout,
+      // not inside every project. A project with a MinResources.pak carries them in the pak; one
+      // without it - the acceptance scenes used here - needs this path or the engine fails to
+      // create its default resources before the scene loads.
+      g_proxy->SetDefaultPath(ConcatPaths({toolkitPath, "Resources", "Engine"}));
     }
 
     NormalizePathInplace(resourceRoot);

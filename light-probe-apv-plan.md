@@ -104,18 +104,30 @@ For a world point and geometric normal:
 
 1. Transform to volume local space, compute `uvw`, the edge fade in cells, and the probe-space
    coordinate `q`. Outside the box the weight is zero and the sky keeps the pixel.
-2. Choose the slab of the nearest probe, fetch the indirection slot, return sky if it is zero.
+2. Choose the slab of the nearest probe, fetch the indirection slot. A zero slot means no brick:
+   return the sky and set the weight to zero with it.
 3. Fetch the eight taps with `texelFetch`, addressed relative to the slab origin plus the border.
 4. Recover the six bit mask from tap zero's alpha.
 5. With `PROBE_LEAK_FIX` on:
    - A tap whose probe sits behind the offset-less surface point gets weight zero:
      `side = dot(probeLocal - surfaceLocal, nLocal)`, ramped with
      `smoothstep(0, 0.25 * cell, side)`.
-   - For each axis whose lower probe's +axis bit is zero, snap the fraction to the pixel's own side
-     so no weight crosses the wall.
+   - For each axis whose mask bit is zero, snap the fraction to one side so no weight crosses the
+     wall. The mask is read from the probe **on the side the normal points to**, not from the lower
+     corner: a probe the bake relocated out of a solid keeps the mask of its buried lattice
+     position (every ray from it hits the solid), and using that mask snapped a flat face onto empty
+     texels - the hard rectangular patches on Lucy's dummies. The bake now casts the neighbour mask
+     from the position each probe was actually traced at (the relocated position when it was moved),
+     so the bits describe the probe the shader reads, not a buried ghost of it. The side itself is
+     chosen by the geometric normal: if the lower probe is in front and the upper behind, snap to the
+     lower, and the other way round. Snapping by the fraction alone sent a negative-facing face onto
+     the relocated, covered probe behind it; the side test then dropped every tap and the cell went
+     dark. When both probes are on the same side (a floor next to a perpendicular wall), snap to the
+     side whose probe carries a value, falling back to the fraction.
 6. Weight each tap by `trilinear * coverage * normalWeight` and divide by
    `max(sum(weights), 1e-3)`. The renormalisation is what makes an uncovered tap behave as an
-   absent probe instead of a black one.
+   absent probe instead of a black one. When nothing is left the sample is not covered by the
+   volume and the sky keeps it: the weight goes to zero with it.
 7. Evaluate the DC term (`0.282095 * rgb`) and scale by the volume intensity.
 
 `NormalOffset` is only used when `PROBE_LEAK_FIX` is 0. The two fixes do not compose: the shift moves
@@ -150,11 +162,14 @@ BinRelease\ProbeBake.exe --selftest
 `--selftest` covers, besides the existing sky/SH checks:
 
 - alpha packing: all 64 masks survive the FP16 round trip, uncovered reads as zero
-- empty brick counting and slot allocation
+- empty brick counting and slot allocation, and the sky fallback when no tap is left (empty brick
+  or a brick whose taps are all uncovered)
 - manual tap addressing inside a brick and across a brick face through the slab border
 - coverage renormalisation, including an eight tap weighted mean with one uncovered tap
 - the normal side test versus the legacy blend
-- the visibility snap versus the legacy blend
+- the visibility snap versus the legacy blend, the solid side rule (an uncovered probe across the
+  axis must not win the snap), and the visible-side mask (a relocated probe's buried mask must be
+  ignored)
 - `.pbs` round trip of the indirection and the pool bytes
 
 ### 7.2 Scene bake and sample
@@ -215,6 +230,14 @@ Older `.pbs` files in a project are refused by the version check and must be re-
    presets stay useful, but do not assume the 2D number applies.
 6. **The pool must be uploaded before the indirection.** A table uploaded first can point a frame at
    slab texels that do not exist yet.
+7. **A solid is not a wall, and a relocated probe's mask is not a wall either.** The relocation
+   budget (`maxRelocation` cells with `maxRelocationWorld` as a floor) is bounded on purpose, so a
+   probe deep inside a one metre pillar stays where it is and the pool writes it uncovered. Probes
+   near a face do get pushed out, but their visibility mask was cast from the buried lattice
+   position where every ray hits the solid. Reading that mask snapped the solid's own face onto
+   empty texels: Lucy's dummies showed hard rectangular patches on their top faces at 0.5 m spacing.
+   The shader reads the mask from the normal-side probe instead, which is outside the solid and
+   sees no geometry above it.
 
 ## 9. Open work
 

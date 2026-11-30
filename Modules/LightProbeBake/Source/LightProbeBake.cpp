@@ -568,6 +568,12 @@ namespace ToolKit
       // the cell, and a copy taken through the wall is the leak itself.
       std::vector<uint8> leftInvalid(probeCount, 0);
 
+      // The lattice positions are the grid the runtime interpolates, but a relocated probe measures
+      // light somewhere else. The neighbour visibility has to be cast from the position the probe
+      // was actually traced at, or a probe pushed out of a solid keeps the all-blocked mask of its
+      // buried lattice position and the shader snaps a face onto empty texels again.
+      std::vector<Vec3> tracePositions = positions;
+
       {
         using poolstl::iota_iter;
 
@@ -632,6 +638,8 @@ namespace ToolKit
                         }
                         else
                         {
+                          tracePositions[index] = tracePosition;
+
                           Pcg32 rng = ProbeRng(index, request.seed);
 
                           for (int sample = 0; sample < samples; ++sample)
@@ -702,9 +710,10 @@ namespace ToolKit
              percent(result.stillInvalidProbes));
 
       // The six bit neighbour record is no longer only a denoise aid: the brick pool packs it into
-      // the alpha channel and the shader uses it to refuse a blend across geometry. Cast it once,
-      // before the fill touches the coefficients, and hand the same record to both.
-      std::vector<uint8> neighbourVisible = BuildNeighbourVisibility(scene, positions, resolution);
+      // the alpha channel and the shader uses it to refuse a blend across geometry. Cast it from the
+      // positions the probes were traced at (not the lattice), before the fill touches the
+      // coefficients, and hand the same record to both.
+      std::vector<uint8> neighbourVisible = BuildNeighbourVisibility(scene, tracePositions, resolution);
 
       DenoiseProbes(data, request.denoiseIterations, neighbourVisible);
       if (request.denoiseIterations > 0)

@@ -818,6 +818,12 @@ namespace ToolKit
     const uint slot = brickIndex < pool.indirection.size() ? pool.indirection[brickIndex] : ProbeBrickPool::SlotNone;
     if (slot == ProbeBrickPool::SlotNone)
     {
+      // No brick here: the pixel falls back to the sky, so the volume weight goes with it.
+      if (weightOut != nullptr)
+      {
+        *weightOut = 0.0f;
+      }
+
       return Vec3(0.0f);
     }
 
@@ -847,14 +853,48 @@ namespace ToolKit
 
     if (params.leakFix && baseCoverage)
     {
-      // A zero bit means geometry stands between this probe and the next one along that axis.
-      // Blending across it is the leak: snap the fraction to the pixel's own side so the surface
-      // reads the probe it can see, not the average of both sides of a wall.
+      // The mask is read from the probe on the side the normal points to, not from the lower
+      // corner: a probe relocated out of a solid keeps the mask of its buried lattice position,
+      // where every ray hits the solid, and using it would snap a face onto empty texels and leave
+      // hard patches.
+      const glm::ivec3 chosenBit(nLocal.x > 0.0f ? 1 : 0,
+                                 nLocal.y > 0.0f ? 1 : 0,
+                                 nLocal.z > 0.0f ? 1 : 0);
+      const int chosenIndex = chosenBit.x | (chosenBit.y << 1) | (chosenBit.z << 2);
+
+      uint8 snapMask = baseMask;
+      if (alphas[chosenIndex] > 0x3800u)
+      {
+        UnpackProbeAlpha(alphas[chosenIndex], snapMask);
+      }
+
       for (int axis = 0; axis < 3; ++axis)
       {
-        if ((baseMask & (1u << (axis * 2 + 1))) == 0)
+        if ((snapMask & (1u << (axis * 2 + 1))) == 0)
         {
-          frac[axis] = frac[axis] < 0.5f ? 0.0f : 1.0f;
+          // The side the surface belongs to is the one in front of the geometric normal. A face
+          // whose normal points down an axis must not snap onto the probe behind it just because
+          // the fraction is past half: that probe is inside the solid (covered only because the bake
+          // relocated it), the side test drops it, and every tap ends up rejected.
+          const glm::ivec3 axisStep(axis == 0 ? 1 : 0, axis == 1 ? 1 : 0, axis == 2 ? 1 : 0);
+          const glm::ivec3 lowerProbe = glm::clamp(cellIndex, glm::ivec3(0), baseGrid);
+          const glm::ivec3 upperProbe = glm::clamp(lowerProbe + axisStep, glm::ivec3(0), baseGrid);
+          const Vec3 lowerLocal = pool.boxMin + (Vec3(lowerProbe) + Vec3(0.5f)) / grid * size;
+          const Vec3 upperLocal = pool.boxMin + (Vec3(upperProbe) + Vec3(0.5f)) / grid * size;
+          const bool lowerFront = glm::dot(lowerLocal - local, nLocal) > 0.0f;
+          const bool upperFront = glm::dot(upperLocal - local, nLocal) > 0.0f;
+
+          if (lowerFront != upperFront)
+          {
+            frac[axis] = upperFront ? 1.0f : 0.0f;
+          }
+          else
+          {
+            // Both probes are on the same side (a floor next to a wall): snap the fraction to one
+            // side, preferring the side that carries a value.
+            const bool upperCovered = alphas[1 << axis] > 0x3800u;
+            frac[axis] = (upperCovered && frac[axis] >= 0.5f) ? 1.0f : 0.0f;
+          }
         }
       }
     }
@@ -895,8 +935,16 @@ namespace ToolKit
       weightSum += tapWeight;
     }
 
+    // Dividing by the sum of the weights renormalises what is left, so a probe the pool drops
+    // behaves as an absent probe rather than as a black one. When nothing is left the pixel is not
+    // covered by the volume at all and the sky keeps it.
     if (weightSum <= 1.0e-3f)
     {
+      if (weightOut != nullptr)
+      {
+        *weightOut = 0.0f;
+      }
+
       return Vec3(0.0f);
     }
 
