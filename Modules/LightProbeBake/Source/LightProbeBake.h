@@ -16,6 +16,7 @@
  */
 
 #include "BakeScene.h"
+#include "ProbeBrickPool.h"
 #include "ProbeValidity.h"
 #include "ProbeVolume.h"
 
@@ -30,37 +31,37 @@ namespace ToolKit
     struct BakeRequest
     {
       /** Read synchronously on the calling thread. The snapshot owns nothing afterwards. */
-      Scene* scene = nullptr;
+      Scene* scene               = nullptr;
 
       /** World transform of the volume box. */
-      Mat4 volumeTransform = Mat4(1.0f);
+      Mat4 volumeTransform       = Mat4(1.0f);
 
       /** The box in volume local space. */
-      Vec3 boxMin = Vec3(0.0f);
-      Vec3 boxMax = Vec3(0.0f);
+      Vec3 boxMin                = Vec3(0.0f);
+      Vec3 boxMax                = Vec3(0.0f);
 
-      /** Probes along each axis. */
-      UVec3 resolution = UVec3(8, 4, 8);
+      /** Probes along each axis. Rounded up to a whole number of 8 probe bricks by the trace. */
+      UVec3 resolution           = UVec3(8, 4, 8);
 
       /**
        * Radius, in cells, around the scene in which probes are traced.
        *
        * A probe farther than this from every surface is filled from its nearest traced neighbour,
        * so the grid still interpolates everywhere and only the tracing is saved - in an open scene
-       * that is most of the work, and the written file follows: it stores the traced probes only.
-       * Nothing samples a probe in open air directly; a surface sits within a cell diagonal of the
-       * probes it reads. Zero traces every probe.
+       * that is most of the work. A brick with no traced probe at all earns no pool slot, which is
+       * where the brick pool's sparsity comes from. Nothing samples a probe in open air directly; a
+       * surface sits within a cell diagonal of the probes it reads. Zero traces every probe.
        */
-      float traceRadius = 2.0f;
+      float traceRadius          = 2.0f;
 
       /** Paths traced per probe. */
-      int samples = 512;
+      int samples                = 512;
 
       /** Surface bounces a path may take. */
-      int bounces = 4;
+      int bounces                = 4;
 
       /** Mixed into the per probe sample seed. */
-      uint seed = 0;
+      uint seed                  = 0;
 
       /**
        * Relaxation passes over the grid after tracing, each moving a probe halfway to the mean of
@@ -69,11 +70,11 @@ namespace ToolKit
        * sample of a smooth function, so the noise between neighbours is what the eye reads as
        * clouds on a wall.
        */
-      int denoiseIterations = 2;
+      int denoiseIterations      = 2;
 
       /**
-       * L1 by default. The runtime uploads the four coefficients of the cosine band a diffuse
-       * surface answers to; a quadratic bake is 2.25x the file for a difference that does not show.
+       * L1 by default. The bake projects four coefficients, but only the DC term travels in the
+       * brick pool; the rest are what the fill and the denoise relax together.
        */
       ProbeVolumeQuality quality = ProbeVolumeQuality::L1;
 
@@ -87,7 +88,7 @@ namespace ToolKit
       ProbeLeakParams leak;
 
       /** Polled once per probe. May be null. */
-      std::atomic<bool>* cancel = nullptr;
+      std::atomic<bool>* cancel             = nullptr;
 
       /** Called from a worker thread, roughly every sixteenth probe. May be null. */
       std::function<void(float)> onProgress = nullptr;
@@ -95,17 +96,26 @@ namespace ToolKit
 
     struct BakeResult
     {
+      /** Dense grid the trace produced; the brick pool is packed from it. */
       ProbeVolumeData data;
+
+      /** Sparse pool the runtime uploads, already bordered and visibility masked. */
+      ProbeBrickPool bricks;
+
+      /** Bricks that earned a pool slot, and those left out because nothing was traced in them. */
+      uint slottedBricks = 0;
+      uint emptyBricks   = 0;
+
       String error;
       /** Probes the trace actually sampled. */
-      uint validProbes   = 0;
+      uint validProbes        = 0;
       /** Probes left at zero: the way to the neighbour they would copy crosses geometry, or the
-       *  grid holds no traced probe at all. The file records them so a reload keeps the zeros. */
-      uint invalidProbes = 0;
+       *  grid holds no traced probe at all. The pool records them as uncovered probes. */
+      uint invalidProbes      = 0;
       /** Probes the bake skipped - inside geometry, or too far from any surface - that took the
        *  coefficients of a traced neighbour they can see. They keep a validity mask of zero, the
-       *  mask records what was traced, and the writer leaves their coefficients out of the file. */
-      uint filledProbes  = 0;
+       *  mask records what was traced, and the brick pool keeps them as covered fill probes. */
+      uint filledProbes       = 0;
       /**
        * Probes the validity test rejected at their lattice position: buried in geometry (most of
        * the sphere is the back of a surface) or closer to a front face than minFrontDistance. They
@@ -114,19 +124,19 @@ namespace ToolKit
        *
        * Reported separately from invalidProbes, which counts the ones a bake could not fix.
        */
-      uint badProbes     = 0;
+      uint badProbes          = 0;
       /**
        * Of badProbes, the ones the bake moved to a position light can be measured at. Their
        * coefficients come from that position while they occupy their lattice texel.
        */
-      uint relocatedProbes = 0;
+      uint relocatedProbes    = 0;
       /**
        * Of badProbes, the ones no move within maxRelocation could fix. Nothing is traced for them and
        * they are not copied over either, so they hold zero and are recorded as walled off: the
        * runtime drops them through the coverage layer instead of reading them as black.
        */
       uint stillInvalidProbes = 0;
-      double seconds       = 0.0;
+      double seconds          = 0.0;
     };
 
     /**

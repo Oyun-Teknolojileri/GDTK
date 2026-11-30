@@ -9,9 +9,8 @@
 
 #include "PathTracer.h"
 #include "ProbeValidity.h"
-#include "Sh.h"
-
 #include "Scene.h"
+#include "Sh.h"
 #include "Threads.h"
 
 #include <algorithm>
@@ -25,7 +24,7 @@ namespace ToolKit
   {
     namespace
     {
-      constexpr float Pi = 3.14159265359f;
+      constexpr float Pi              = 3.14159265359f;
 
       /** How often the progress callback fires, in probes. */
       constexpr size_t ProgressStride = 16;
@@ -34,7 +33,7 @@ namespace ToolKit
        * Shortens the fill's line of sight test, so the surface the neighbour sits on does not count
        * as blocking the value that neighbour already carries.
        */
-      constexpr float FillRayShrink = 1.0e-4f;
+      constexpr float FillRayShrink   = 1.0e-4f;
 
       /**
        * True when no surface is within `distance` along any of the six axes.
@@ -52,8 +51,7 @@ namespace ToolKit
           Vec3 direction(0.0f);
           direction[axis] = 1.0f;
 
-          if (scene.bvh.Occluded(position, direction, distance) ||
-              scene.bvh.Occluded(position, -direction, distance))
+          if (scene.bvh.Occluded(position, direction, distance) || scene.bvh.Occluded(position, -direction, distance))
           {
             return false;
           }
@@ -124,9 +122,7 @@ namespace ToolKit
        * The two directions of an axis are averaged together, so a probe against a wall is compared to
        * the probes beside it and not to the ones behind the wall.
        */
-      void ApplyProbeVisibility(ProbeVolumeData& data,
-                                const std::vector<float>& openness,
-                                float strength)
+      void ApplyProbeVisibility(ProbeVolumeData& data, const std::vector<float>& openness, float strength)
       {
         const UVec3 resolution  = data.resolution;
         const size_t probeCount = data.ProbeCount();
@@ -138,7 +134,7 @@ namespace ToolKit
           return;
         }
 
-        const float amount = glm::clamp(strength, 0.0f, 1.0f);
+        const float amount  = glm::clamp(strength, 0.0f, 1.0f);
         float* coefficients = data.coefficients.data();
 
         for (uint z = 0; z < resolution.z; ++z)
@@ -159,8 +155,8 @@ namespace ToolKit
                 return data.valid[index] && openness[index] >= 0.0f;
               };
 
-              float sum   = 0.0f;
-              int counted = 0;
+              float sum      = 0.0f;
+              int counted    = 0;
               const auto add = [&](uint nz, uint ny, uint nx) -> void
               {
                 if (!neighbourOpenness(nz, ny, nx))
@@ -172,12 +168,18 @@ namespace ToolKit
                 ++counted;
               };
 
-              if (x > 0) add(z, y, x - 1);
-              if (x + 1 < resolution.x) add(z, y, x + 1);
-              if (y > 0) add(z, y - 1, x);
-              if (y + 1 < resolution.y) add(z, y + 1, x);
-              if (z > 0) add(z - 1, y, x);
-              if (z + 1 < resolution.z) add(z + 1, y, x);
+              if (x > 0)
+                add(z, y, x - 1);
+              if (x + 1 < resolution.x)
+                add(z, y, x + 1);
+              if (y > 0)
+                add(z, y - 1, x);
+              if (y + 1 < resolution.y)
+                add(z, y + 1, x);
+              if (z > 0)
+                add(z - 1, y, x);
+              if (z + 1 < resolution.z)
+                add(z + 1, y, x);
 
               if (counted == 0)
               {
@@ -195,7 +197,7 @@ namespace ToolKit
               const float relative = glm::clamp(openness[self] / company, 0.0f, 1.0f);
               const float factor   = glm::mix(1.0f, relative, amount);
 
-              float* row = &coefficients[self * stride];
+              float* row           = &coefficients[self * stride];
               for (size_t entry = 0; entry < stride; ++entry)
               {
                 row[entry] *= factor;
@@ -229,7 +231,7 @@ namespace ToolKit
        */
       void DenoiseProbes(ProbeVolumeData& data, int iterations, const std::vector<uint8>& visible)
       {
-        const UVec3 resolution = data.resolution;
+        const UVec3 resolution  = data.resolution;
         const size_t stride     = (size_t) data.CoefficientCount() * 3;
         const size_t probeCount = data.ProbeCount();
 
@@ -241,7 +243,7 @@ namespace ToolKit
 
         // Without a visibility record the pass falls back to the geometry blind behaviour, which is
         // what a caller that has no scene to trace can ask for.
-        const bool sighted = visible.size() == probeCount;
+        const bool sighted         = visible.size() == probeCount;
 
         constexpr float Relaxation = 0.5f;
         std::vector<float> source(data.coefficients.size());
@@ -265,7 +267,7 @@ namespace ToolKit
                 }
 
                 std::fill(mean.begin(), mean.end(), 0.0f);
-                int neighbours = 0;
+                int neighbours        = 0;
 
                 const auto accumulate = [&](uint nz, uint ny, uint nx, int face) -> void
                 {
@@ -288,20 +290,26 @@ namespace ToolKit
                   ++neighbours;
                 };
 
-                if (x > 0) accumulate(z, y, x - 1, 0);
-                if (x + 1 < resolution.x) accumulate(z, y, x + 1, 1);
-                if (y > 0) accumulate(z, y - 1, x, 2);
-                if (y + 1 < resolution.y) accumulate(z, y + 1, x, 3);
-                if (z > 0) accumulate(z - 1, y, x, 4);
-                if (z + 1 < resolution.z) accumulate(z + 1, y, x, 5);
+                if (x > 0)
+                  accumulate(z, y, x - 1, 0);
+                if (x + 1 < resolution.x)
+                  accumulate(z, y, x + 1, 1);
+                if (y > 0)
+                  accumulate(z, y - 1, x, 2);
+                if (y + 1 < resolution.y)
+                  accumulate(z, y + 1, x, 3);
+                if (z > 0)
+                  accumulate(z - 1, y, x, 4);
+                if (z + 1 < resolution.z)
+                  accumulate(z + 1, y, x, 5);
 
                 if (neighbours == 0)
                 {
                   continue;
                 }
 
-                float* target      = &coefficients[self * stride];
-                const float inv    = 1.0f / (float) neighbours;
+                float* target   = &coefficients[self * stride];
+                const float inv = 1.0f / (float) neighbours;
                 for (size_t entry = 0; entry < stride; ++entry)
                 {
                   target[entry] = glm::mix(target[entry], mean[entry] * inv, Relaxation);
@@ -324,8 +332,14 @@ namespace ToolKit
                                                   const UVec3& resolution)
       {
         constexpr float NeighbourShrink = 1.0e-3f;
-        constexpr int Step[6][3]        = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0},
-                                           {0, 1, 0},  {0, 0, -1}, {0, 0, 1}};
+        constexpr int Step[6][3]        = {
+            {-1, 0,  0 },
+            {1,  0,  0 },
+            {0,  -1, 0 },
+            {0,  1,  0 },
+            {0,  0,  -1},
+            {0,  0,  1 }
+        };
 
         std::vector<uint8> visible(positions.size(), 0);
 
@@ -343,14 +357,18 @@ namespace ToolKit
                 const int nx = (int) x + Step[face][0];
                 const int ny = (int) y + Step[face][1];
                 const int nz = (int) z + Step[face][2];
-                if (nx < 0 || ny < 0 || nz < 0 || nx >= (int) resolution.x ||
-                    ny >= (int) resolution.y || nz >= (int) resolution.z)
+                if (nx < 0 || ny < 0 || nz < 0 || nx >= (int) resolution.x || ny >= (int) resolution.y ||
+                    nz >= (int) resolution.z)
                 {
+                  // A neighbour outside the volume is not behind geometry: it does not exist. The
+                  // bit stays set so the shader keeps a smooth blend up to the box edge, where its
+                  // taps clamp to the edge probe anyway.
+                  visible[index] |= (uint8) (1u << face);
                   continue;
                 }
 
-                const size_t other = ((size_t) nz * resolution.y + ny) * resolution.x + nx;
-                const Vec3 delta   = positions[other] - from;
+                const size_t other   = ((size_t) nz * resolution.y + ny) * resolution.x + nx;
+                const Vec3 delta     = positions[other] - from;
                 const float distance = glm::length(delta);
                 if (distance <= NeighbourShrink)
                 {
@@ -397,8 +415,7 @@ namespace ToolKit
       }
 
       const double snapshotSeconds =
-          std::chrono::duration_cast<std::chrono::duration<double>>(std::chrono::steady_clock::now() -
-                                                                    snapshotStart)
+          std::chrono::duration_cast<std::chrono::duration<double>>(std::chrono::steady_clock::now() - snapshotStart)
               .count();
 
       // The snapshot reads engine objects, so it happens on the calling thread. A caller that wants
@@ -418,7 +435,7 @@ namespace ToolKit
     {
       const auto startTime = std::chrono::steady_clock::now();
 
-      result = BakeResult {};
+      result               = BakeResult {};
 
       if (bakeScene.Empty())
       {
@@ -428,7 +445,30 @@ namespace ToolKit
 
       const BakeScene& scene = bakeScene;
 
-      const UVec3 resolution = glm::max(request.resolution, UVec3(1));
+      const uint brickProbes = ProbeBrickPool::BrickProbes;
+
+      // The pool addresses probes through whole bricks, so the traced grid has to be a whole
+      // number of bricks per axis. The box stays the same, which makes the spacing a little finer
+      // than asked for rather than leaving the last cell reaching past the box.
+      UVec3 resolution       = glm::max(request.resolution, UVec3(1));
+      const UVec3 requested  = resolution;
+      resolution.x           = ((resolution.x + brickProbes - 1) / brickProbes) * brickProbes;
+      resolution.y           = ((resolution.y + brickProbes - 1) / brickProbes) * brickProbes;
+      resolution.z           = ((resolution.z + brickProbes - 1) / brickProbes) * brickProbes;
+
+      if (resolution != requested)
+      {
+        TK_LOG("Probe bake: rounded the %ux%ux%u grid up to %ux%ux%u so it divides into %u probe "
+               "bricks.",
+               requested.x,
+               requested.y,
+               requested.z,
+               resolution.x,
+               resolution.y,
+               resolution.z,
+               brickProbes);
+      }
+
       const size_t probeCount = (size_t) resolution.x * resolution.y * resolution.z;
 
       if (probeCount == 0)
@@ -471,7 +511,7 @@ namespace ToolKit
             const Vec3 uvw((x + 0.5f) / (float) resolution.x,
                            (y + 0.5f) / (float) resolution.y,
                            (z + 0.5f) / (float) resolution.z);
-            const Vec3 local = request.boxMin + uvw * boxSize;
+            const Vec3 local   = request.boxMin + uvw * boxSize;
 
             const size_t index = ((size_t) z * resolution.y + y) * resolution.x + x;
             positions[index]   = Vec3(request.volumeTransform * Vec4(local, 1.0f));
@@ -479,15 +519,14 @@ namespace ToolKit
         }
       }
 
-      const float smallestCell = glm::min(glm::min(boxSize.x / (float) resolution.x,
-                                                   boxSize.y / (float) resolution.y),
+      const float smallestCell = glm::min(glm::min(boxSize.x / (float) resolution.x, boxSize.y / (float) resolution.y),
                                           boxSize.z / (float) resolution.z);
 
       // The axis ray test below reports a distance about 1.4 times the true one for a surface seen
       // at an angle, so the radius is stretched to keep the probes a surface interpolates from
       // inside the traced set.
       constexpr float SparseAxisSafety = 1.5f;
-      const float traceDistance = smallestCell * glm::max(request.traceRadius, 0.0f) * SparseAxisSafety;
+      const float traceDistance        = smallestCell * glm::max(request.traceRadius, 0.0f) * SparseAxisSafety;
 
       if (request.traceRadius > 0.0f)
       {
@@ -506,13 +545,12 @@ namespace ToolKit
       // rest of the bake converts from: a quadratic projection is trimmed to the coefficients the
       // quality stores, and each of them is independent of the others, so the stored values are
       // the ones the full set would have given.
-      ProbeVolumeData& data = result.data;
-      data.version          = ProbeVolumeData::CurrentVersion;
-      data.resolution       = resolution;
-      data.transform        = request.volumeTransform;
-      data.boxMin           = request.boxMin;
-      data.boxMax           = request.boxMax;
-      data.quality          = request.quality;
+      ProbeVolumeData& data       = result.data;
+      data.resolution             = resolution;
+      data.transform              = request.volumeTransform;
+      data.boxMin                 = request.boxMin;
+      data.boxMax                 = request.boxMax;
+      data.quality                = request.quality;
       data.coefficients.assign(probeCount * stride, 0.0f);
       data.valid.assign(probeCount, 1);
 
@@ -549,10 +587,9 @@ namespace ToolKit
                         // surface can not be inside anything, so it gets neither the validity rays
                         // nor the trace, and the fill gives it a neighbour's value.
                         const bool farFromGeometry =
-                            traceDistance > 0.0f &&
-                            IsProbeFarFromGeometry(scene, positions[index], traceDistance);
+                            traceDistance > 0.0f && IsProbeFarFromGeometry(scene, positions[index], traceDistance);
 
-                        bool acceptable = !farFromGeometry;
+                        bool acceptable    = !farFromGeometry;
 
                         // Where this probe is traced. A rejected probe is pushed out to a nearby
                         // position light can be measured at and traced there, while its coefficients
@@ -582,7 +619,7 @@ namespace ToolKit
                               // Still buried after every move it was allowed: no position here can be
                               // measured, so the probe holds no value at all. Nothing is traced for
                               // it.
-                              acceptable = false;
+                              acceptable         = false;
                               leftInvalid[index] = 1;
                               unplaceableCount.fetch_add(1);
                               break;
@@ -607,7 +644,7 @@ namespace ToolKit
 
                             for (uint coefficient = 0; coefficient < coefficientCount; ++coefficient)
                             {
-                              const Vec3 weighted = radiance * basis[coefficient];
+                              const Vec3 weighted       = radiance * basis[coefficient];
                               row[coefficient * 3 + 0] += weighted.x;
                               row[coefficient * 3 + 1] += weighted.y;
                               row[coefficient * 3 + 2] += weighted.z;
@@ -619,7 +656,7 @@ namespace ToolKit
                           const float scale = 4.0f * Pi / (float) samples;
                           for (uint coefficient = 0; coefficient < coefficientCount; ++coefficient)
                           {
-                            const float factor = scale * ShBandFactor[coefficient];
+                            const float factor        = scale * ShBandFactor[coefficient];
                             row[coefficient * 3 + 0] *= factor;
                             row[coefficient * 3 + 1] *= factor;
                             row[coefficient * 3 + 2] *= factor;
@@ -627,8 +664,7 @@ namespace ToolKit
                         }
 
                         const size_t done = completed.fetch_add(1) + 1;
-                        if (request.onProgress != nullptr &&
-                            (done % ProgressStride == 0 || done == probeCount))
+                        if (request.onProgress != nullptr && (done % ProgressStride == 0 || done == probeCount))
                         {
                           request.onProgress((float) done / (float) probeCount);
                         }
@@ -645,10 +681,8 @@ namespace ToolKit
       result.stillInvalidProbes = unplaceableCount.load();
       result.badProbes          = result.relocatedProbes + result.stillInvalidProbes;
 
-      const auto percent = [probeCount](uint count) -> double
-      {
-        return probeCount > 0 ? 100.0 * (double) count / (double) probeCount : 0.0;
-      };
+      const auto percent        = [probeCount](uint count) -> double
+      { return probeCount > 0 ? 100.0 * (double) count / (double) probeCount : 0.0; };
 
       TK_LOG("Probe bake: %u of %zu probes (%.1f%%) hold a position light can not be measured at: "
              "%d rays, back face threshold %.2f, front face distance %.2f cells.",
@@ -667,20 +701,15 @@ namespace ToolKit
              result.stillInvalidProbes,
              percent(result.stillInvalidProbes));
 
-      // The relaxation reads the traced probes only, so it runs on its own: nothing has to be
-      // filled before it, and the single fill below is the one the writer leaves out of the file
-      // and the loader repeats. Its neighbour visibility is not needed when it will not run.
-      std::vector<uint8> neighbourVisible;
-      if (request.denoiseIterations > 0)
-      {
-        neighbourVisible = BuildNeighbourVisibility(scene, positions, resolution);
-      }
+      // The six bit neighbour record is no longer only a denoise aid: the brick pool packs it into
+      // the alpha channel and the shader uses it to refuse a blend across geometry. Cast it once,
+      // before the fill touches the coefficients, and hand the same record to both.
+      std::vector<uint8> neighbourVisible = BuildNeighbourVisibility(scene, positions, resolution);
 
       DenoiseProbes(data, request.denoiseIterations, neighbourVisible);
       if (request.denoiseIterations > 0)
       {
-        TK_LOG("Probe bake: denoised the grid with %d passes over the traced probes.",
-               request.denoiseIterations);
+        TK_LOG("Probe bake: denoised the grid with %d passes over the traced probes.", request.denoiseIterations);
       }
 
       ApplyProbeVisibility(data, openness, request.leak.visibilityStrength);
@@ -698,9 +727,8 @@ namespace ToolKit
 
       MarkBlockedFills(scene, positions, nearest, data);
 
-      // A probe the push could not save holds nothing, and the copy the loader would take for it is
-      // the one thing that would undo the whole exercise: it is recorded as walled off so the zero
-      // survives the load.
+      // A probe the push could not save holds nothing; record it as walled off so the pool writes
+      // it uncovered and the shader drops it instead of blending a black value.
       for (size_t probe = 0; probe < probeCount; ++probe)
       {
         if (leftInvalid[probe])
@@ -711,25 +739,44 @@ namespace ToolKit
 
       const ProbeVolumeFill fill = FillUntracedProbes(data, &nearest);
 
-      result.validProbes   = (uint) data.TracedCount();
-      result.filledProbes  = fill.filled;
-      result.invalidProbes = fill.blocked + fill.unfillable;
+      result.validProbes         = (uint) data.TracedCount();
+      result.filledProbes        = fill.filled;
+      result.invalidProbes       = fill.blocked + fill.unfillable;
 
-      const auto endTime = std::chrono::steady_clock::now();
-      result.seconds =
-          std::chrono::duration_cast<std::chrono::duration<double>>(endTime - startTime).count();
+      // Pack the dense grid into the sparse bordered pool the runtime uploads. A brick with no
+      // traced probe is not written at all; that is where the pool's sparsity comes from.
+      String poolError;
+      if (!BuildProbeBrickPool(data, neighbourVisible, result.bricks, poolError))
+      {
+        result.error = poolError;
+        return false;
+      }
+
+      result.slottedBricks = (uint) result.bricks.SlottedBrickCount();
+      result.emptyBricks   = (uint) result.bricks.EmptyBrickCount();
+
+      const auto endTime   = std::chrono::steady_clock::now();
+      result.seconds       = std::chrono::duration_cast<std::chrono::duration<double>>(endTime - startTime).count();
 
       TK_LOG("Probe bake: %u traced, %u filled from a neighbour, %u left zero (%u of them walled "
-             "off from every traced neighbour, %u with nothing to copy from), %.2f seconds, "
-             "%.1f KB dense, %.1f KB stored.",
+             "off from every traced neighbour, %u with nothing to copy from), %.2f seconds.",
              result.validProbes,
              result.filledProbes,
              result.invalidProbes,
              fill.blocked,
              fill.unfillable,
-             result.seconds,
+             result.seconds);
+
+      TK_LOG("Probe bake: packed %u of %zu bricks into a %ux%ux%u pool (%u bricks left empty), "
+             "%.1f KB dense grid, %.1f KB pool.",
+             result.slottedBricks,
+             result.bricks.BrickCount(),
+             result.bricks.poolGrid.x,
+             result.bricks.poolGrid.y,
+             result.bricks.poolGrid.z,
+             result.emptyBricks,
              (double) data.AllocatedBytes() / 1024.0,
-             (double) data.StoredBytes() / 1024.0);
+             (double) result.bricks.StoredBytes() / 1024.0);
 
       return true;
     }

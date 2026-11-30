@@ -15,9 +15,9 @@
 #include "Texture.h"
 #include "ToolKit.h"
 
-#include <DebugNew.h>
-
 #include <filesystem>
+
+#include <DebugNew.h>
 
 namespace ToolKit
 {
@@ -28,21 +28,47 @@ namespace ToolKit
      * The probe grid is derived from the spacing, so these are the only numbers that keep a typo
      * from asking for a billion probes: a 5 km box at 5 cm spacing is 8000^3 cells.
      */
-    constexpr float DefaultProbeSpacing = 8.0f;
-    constexpr float MinProbeSpacing     = 0.05f;
-    constexpr float MaxProbeSpacing     = 1000.0f;
-    constexpr int MaxProbesPerAxis      = 256;
+    constexpr float DefaultProbeSpacing     = 8.0f;
+    constexpr float MinProbeSpacing         = 0.05f;
+    constexpr float MaxProbeSpacing         = 1000.0f;
+    constexpr int MaxProbesPerAxis          = 256;
 
     constexpr float DefaultProbeTraceRadius = 2.0f;
     constexpr float MaxProbeTraceRadius     = 16.0f;
 
-    constexpr int DefaultBakeSamples = 512;
-    constexpr int MinBakeSamples     = 1;
-    constexpr int MaxBakeSamples     = 16384;
-    constexpr int MinBakeBounces     = 1;
-    constexpr int MaxBakeBounces     = 16;
-    constexpr int DefaultBakeBounces = 4;
-    constexpr int MaxBakeSeed        = 1000000;
+    constexpr int DefaultBakeSamples        = 512;
+    constexpr int MinBakeSamples            = 1;
+    constexpr int MaxBakeSamples            = 16384;
+    constexpr int MinBakeBounces            = 1;
+    constexpr int MaxBakeBounces            = 16;
+    constexpr int DefaultBakeBounces        = 4;
+    constexpr int MaxBakeSeed               = 1000000;
+
+    /** Brick grid a probe grid implies, rounded up to whole bricks. */
+    UVec3 BrickGridFor(const UVec3& resolution)
+    {
+      const uint brickProbes = ProbeBrickPool::BrickProbes;
+      return UVec3((resolution.x + brickProbes - 1) / brickProbes,
+                   (resolution.y + brickProbes - 1) / brickProbes,
+                   (resolution.z + brickProbes - 1) / brickProbes);
+    }
+
+    /**
+     * Largest 3D texture side a probe grid needs: the pool is `poolGrid * SlabSize` texels wide,
+     * and the indirection is one texel per brick, so the wider of the two decides.
+     */
+    uint ProbeGridTextureSide(const UVec3& resolution)
+    {
+      const UVec3 brickGrid = BrickGridFor(resolution);
+      const size_t bricks   = (size_t) brickGrid.x * brickGrid.y * brickGrid.z;
+      const UVec3 poolGrid  = PackProbeBrickPoolGrid(bricks);
+      const UVec3 poolSize(poolGrid.x * ProbeBrickPool::SlabSize,
+                           poolGrid.y * ProbeBrickPool::SlabSize,
+                           poolGrid.z * ProbeBrickPool::SlabSize);
+
+      return glm::max(glm::max(poolSize.x, poolSize.y),
+                      glm::max(poolSize.z, glm::max(brickGrid.x, glm::max(brickGrid.y, brickGrid.z))));
+    }
   } // namespace
 
   TKDefineClass(LightProbeVolumeComponent, Component);
@@ -96,14 +122,19 @@ namespace ToolKit
 
   void LightProbeVolumeComponent::UnInit()
   {
-    if (m_shTexture != nullptr)
+    if (m_poolTexture != nullptr)
     {
-      m_shTexture->UnInit();
-      m_shTexture = nullptr;
+      m_poolTexture->UnInit();
+      m_poolTexture = nullptr;
+    }
+
+    if (m_indirectionTexture != nullptr)
+    {
+      m_indirectionTexture->UnInit();
+      m_indirectionTexture = nullptr;
     }
 
     m_texturesValid = false;
-    m_coverageLayer = false;
   }
 
   ComponentPtr LightProbeVolumeComponent::Copy(EntityPtr ntt)
@@ -111,7 +142,8 @@ namespace ToolKit
     LightProbeVolumeComponentPtr copy = MakeNewPtr<LightProbeVolumeComponent>();
     copy->m_localData                 = m_localData;
     copy->m_entity                    = ntt;
-    copy->m_data                      = m_data;
+    copy->m_bricks                    = m_bricks;
+    copy->m_baked                     = m_baked;
     copy->m_spatialCachesInvalidated  = m_spatialCachesInvalidated;
 
     return copy;
@@ -135,11 +167,7 @@ namespace ToolKit
                           true,
                           {false, true, -100000.0f, 100000.0f, 0.1f});
 
-    BakeFile_Define(String(""),
-                    LightProbeVolumeCategory.Name,
-                    LightProbeVolumeCategory.Priority,
-                    true,
-                    true);
+    BakeFile_Define(String(""), LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, true, true);
 
     ProbeSpacing_Define(DefaultProbeSpacing,
                         LightProbeVolumeCategory.Name,
@@ -149,11 +177,11 @@ namespace ToolKit
                         {false, true, MinProbeSpacing, MaxProbeSpacing, 0.5f});
 
     ProbeTraceRadius_Define(DefaultProbeTraceRadius,
-                             LightProbeVolumeCategory.Name,
-                             LightProbeVolumeCategory.Priority,
-                             true,
-                             true,
-                             {false, true, 0.0f, MaxProbeTraceRadius, 0.5f});
+                            LightProbeVolumeCategory.Name,
+                            LightProbeVolumeCategory.Priority,
+                            true,
+                            true,
+                            {false, true, 0.0f, MaxProbeTraceRadius, 0.5f});
 
     MultiChoiceVariant capacity;
     capacity.Choices.push_back(CreateMultiChoiceParameter("2048 (ES 3.0 minimum)", 2048));
@@ -162,11 +190,7 @@ namespace ToolKit
     capacity.Choices.push_back(CreateMultiChoiceParameter("16384 (desktop)", 16384));
     capacity.Choices.push_back(CreateMultiChoiceParameter("32768 (high end desktop)", 32768));
     capacity.CurrentVal.Index = 3;
-    ProbeCapacity_Define(capacity,
-                         LightProbeVolumeCategory.Name,
-                         LightProbeVolumeCategory.Priority,
-                         true,
-                         true);
+    ProbeCapacity_Define(capacity, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, true, true);
 
     BakeSamples_Define(DefaultBakeSamples,
                        LightProbeVolumeCategory.Name,
@@ -245,8 +269,7 @@ namespace ToolKit
 
     ParamSize().m_onValueChangedFn.push_back([this](Value&, Value&) -> void { InvalidateSpatialCaches(); });
 
-    ParamPositionOffset().m_onValueChangedFn.push_back(
-        [this](Value&, Value&) -> void { InvalidateSpatialCaches(); });
+    ParamPositionOffset().m_onValueChangedFn.push_back([this](Value&, Value&) -> void { InvalidateSpatialCaches(); });
 
     ParamBakeFile().m_onValueChangedFn.push_back(
         [this](Value&, Value&) -> void
@@ -288,26 +311,28 @@ namespace ToolKit
       path = ConcatPaths({ResourcePath(), file});
     }
 
-    if (!LoadProbeVolume(path, m_data))
+    if (!LoadProbeBrickPool(path, m_bricks))
     {
       TK_WRN("Light probe volume '%s' could not load its bake '%s'.", StaticClass()->Name.c_str(), path.c_str());
-      m_data = ProbeVolumeData {};
+      m_bricks = ProbeBrickPool {};
+      m_baked  = false;
       return false;
     }
 
     m_texturesValid = false;
+    m_baked         = m_bricks.SlottedBrickCount() > 0;
 
-    // The box belongs to the bake: the coefficients only mean something inside the volume they
-    // were traced in. Adopting the file's box removes the chance of an author sizing the box by
-    // hand and sampling the grid where it has no data.
+    // The box belongs to the bake: the probes only mean something inside the volume they were
+    // traced in. Adopting the file's box removes the chance of an author sizing the box by hand and
+    // sampling the grid where it has no data.
     //
     // The file stores the box in world space, the one the tracer covered, while Size and
     // PositionOffset are the node's local space. Writing the world box into them moved the volume
     // by the node's own transform - the box jumps the moment a bake lands and the probes then
     // sample where the geometry is not.
     BoundingBox fileBox;
-    fileBox.min = m_data.boxMin;
-    fileBox.max = m_data.boxMax;
+    fileBox.min = m_bricks.boxMin;
+    fileBox.max = m_bricks.boxMax;
     if (glm::all(glm::greaterThan(fileBox.max, fileBox.min)))
     {
       const BoundingBox local = WorldBoxToLocal(fileBox);
@@ -316,7 +341,7 @@ namespace ToolKit
       // and re-adopting on every load is what made a rotated node grow its box a little per bake
       // (the traced box is axis aligned, its local image is not). The file's box is only taken
       // when there is none yet, which is the "point a fresh volume at an existing bake" case.
-      const Vec3 currentSize = GetSizeVal();
+      const Vec3 currentSize  = GetSizeVal();
       if (!glm::all(glm::greaterThan(currentSize, Vec3(MinProbeSpacing))))
       {
         SetPositionOffsetVal((local.min + local.max) * 0.5f);
@@ -356,13 +381,17 @@ namespace ToolKit
 
     m_loadedBakeFile = file;
 
-    TK_LOG("Light probe volume: loaded '%s' (%ux%ux%u probes, %zu traced, %s).",
+    TK_LOG("Light probe volume: loaded '%s' (%ux%ux%u probes, %zu of %zu bricks slotted, "
+           "%u x %u x %u pool).",
            path.c_str(),
-           m_data.resolution.x,
-           m_data.resolution.y,
-           m_data.resolution.z,
-           m_data.TracedCount(),
-           m_data.CoefficientCount() == 4 ? "L1" : "L2");
+           m_bricks.probeGrid.x,
+           m_bricks.probeGrid.y,
+           m_bricks.probeGrid.z,
+           m_bricks.SlottedBrickCount(),
+           m_bricks.BrickCount(),
+           m_bricks.PoolTextureSize().x,
+           m_bricks.PoolTextureSize().y,
+           m_bricks.PoolTextureSize().z);
 
     return true;
   }
@@ -370,13 +399,14 @@ namespace ToolKit
   void LightProbeVolumeComponent::UnloadBake()
   {
     UnInit();
-    m_data = ProbeVolumeData {};
+    m_bricks = ProbeBrickPool {};
+    m_baked  = false;
     m_loadedBakeFile.clear();
   }
 
   bool LightProbeVolumeComponent::EnsureShaderTextures()
   {
-    if (m_texturesValid && m_shTexture != nullptr)
+    if (m_texturesValid && m_poolTexture != nullptr && m_indirectionTexture != nullptr)
     {
       return true;
     }
@@ -386,27 +416,14 @@ namespace ToolKit
       return false;
     }
 
-    const UVec3 resolution      = m_data.resolution;
-    const uint coefficientCount = m_data.CoefficientCount();
+    const ProbeBrickPool& bricks = m_bricks;
+    const UVec3 poolSize         = bricks.PoolTextureSize();
+    const UVec3 brickGrid        = bricks.brickGrid;
 
-    // The shader samples the quadratic set truncated to L1: four coefficients, one colour channel
-    // per texture. A quadratic bake still loads - the extra coefficients are simply not read - and
-    // it is not worth the space either way: a 2.25x larger file for a difference that does not show
-    // on a surface, because the cosine convolution has already flattened the band a probe carries.
-    if (coefficientCount < 4 || resolution.x == 0 || resolution.y == 0 || resolution.z == 0)
-    {
-      return false;
-    }
-
-    const uint width  = resolution.x;
-    const uint height = resolution.y * resolution.z;
-    const size_t layerTexels = (size_t) width * height;
-    const size_t layerStride = layerTexels * 4;
-
-    // The z slices are stacked vertically, so the texture is res.y * res.z rows tall. A grid the
-    // device cannot hold would come back as an incomplete texture and sample black, so name the
-    // limit and refuse instead of uploading it.
-    int maxTextureSize = 0;
+    // The pool and the indirection are 3D textures now, so their sides are what has to fit. A pair
+    // the device cannot hold would come back incomplete and sample black, so name the limit and
+    // refuse instead of uploading it.
+    int maxTextureSize           = 0;
     if (RenderSystem* renderSystem = GetRenderSystem())
     {
       if (IGraphicsBackend* backend = renderSystem->GetBackend())
@@ -415,112 +432,106 @@ namespace ToolKit
       }
     }
 
-    if (maxTextureSize > 0 && ((int) width > maxTextureSize || (int) height > maxTextureSize))
+    const uint neededSide = glm::max(glm::max(poolSize.x, poolSize.y),
+                                     glm::max(poolSize.z, glm::max(brickGrid.x, glm::max(brickGrid.y, brickGrid.z))));
+
+    if (maxTextureSize > 0 && neededSide > (uint) maxTextureSize)
     {
       GetLogger()->Log(LogType::Error,
-                       "Light probe volume: the %ux%ux%u grid is %u x %u texels, over this device's "
-                       "limit of %d for a texture side. That is %zu probes, up to %.1f MB of "
-                       "texture. Rebake it with a larger ProbeSpacing, or raise ProbeCapacity to a "
-                       "device class this grid actually fits.",
-                       resolution.x,
-                       resolution.y,
-                       resolution.z,
-                       width,
-                       height,
+                       "Light probe volume: the %ux%ux%u probe grid needs a %u texel 3D texture "
+                       "side for its %ux%ux%u pool, over this device's limit of %d. That is %zu of "
+                       "%zu bricks, up to %.1f MB of pool. Rebake it with a larger ProbeSpacing, or "
+                       "raise ProbeCapacity to a device class this grid actually fits.",
+                       bricks.probeGrid.x,
+                       bricks.probeGrid.y,
+                       bricks.probeGrid.z,
+                       neededSide,
+                       poolSize.x,
+                       poolSize.y,
+                       poolSize.z,
                        maxTextureSize,
-                       m_data.ProbeCount(),
-                       (double) (m_data.ProbeCount() * 32) / (1024.0 * 1024.0));
+                       bricks.SlottedBrickCount(),
+                       bricks.BrickCount(),
+                       (double) bricks.PoolBytes() / (1024.0 * 1024.0));
       return false;
     }
 
-    // The coverage layer is only needed when some probe is walled off from every traced neighbour.
-    // Without one it would be a full layer of ones - eight bytes per probe, three channels of them
-    // never read - feeding a division that cannot change the result. probeParams.w tells the shader
-    // which shape it was given; see probeGI.shader.
-    const bool blockedKnown = m_data.blocked.size() == m_data.ProbeCount();
-    size_t blockedCount     = 0;
-    if (blockedKnown)
+    // Pool first: a frame that reads the indirection must already see the bricks it names. The
+    // alpha channel carries the coverage and the visibility mask, so the sampler is nearest.
+    TextureSettings poolSettings;
+    poolSettings.Target         = GraphicTypes::Target3D;
+    poolSettings.Depth          = (int) poolSize.z;
+    poolSettings.WarpS          = GraphicTypes::UVClampToEdge;
+    poolSettings.WarpT          = GraphicTypes::UVClampToEdge;
+    poolSettings.WarpR          = GraphicTypes::UVClampToEdge;
+    poolSettings.MinFilter      = GraphicTypes::SampleNearest;
+    poolSettings.MagFilter      = GraphicTypes::SampleNearest;
+    poolSettings.InternalFormat = GraphicTypes::FormatRGBA16F;
+    poolSettings.Format         = GraphicTypes::FormatRGBA;
+    poolSettings.Type           = GraphicTypes::TypeHalfFloat;
+
+    DataTexturePtr poolTexture = MakeNewPtr<DataTexture>((int) poolSize.x, (int) poolSize.y, poolSettings, "ProbePool");
+    if (poolTexture == nullptr)
     {
-      for (uint8 blocked : m_data.blocked)
-      {
-        blockedCount += blocked ? 1 : 0;
-      }
+      return false;
     }
 
-    const bool coverageLayer = blockedCount > 0;
-    const uint layerCount    = coverageLayer ? 4u : 3u;
+    // Init takes a mutable pointer because it stages the upload through m_image; it copies the
+    // bytes into the GPU resource and never writes through it.
+    poolTexture->Init((void*) bricks.pool.data());
 
-    TextureSettings settings;
-    settings.Target         = GraphicTypes::Target2DArray;
-    settings.Layers         = layerCount;
-    settings.WarpS          = GraphicTypes::UVClampToEdge;
-    settings.WarpT          = GraphicTypes::UVClampToEdge;
-    settings.MinFilter      = GraphicTypes::SampleLinear;
-    settings.MagFilter      = GraphicTypes::SampleLinear;
-    settings.InternalFormat = GraphicTypes::FormatRGBA16F;
-    settings.Format         = GraphicTypes::FormatRGBA;
-    settings.Type           = GraphicTypes::TypeFloat;
-
-    // Layer major, one layer per colour channel: the shader addresses a channel with the array
-    // layer index, so one sampler carries all three. When a probe is walled off from every traced
-    // neighbour the bake left it at zero, and reading that as black would darken the surfaces that
-    // share its cell, so a fourth layer carries the coverage the shader divides by. When nothing is
-    // walled off the layer is dropped and the shader is told to treat the coverage as one - the
-    // flag rides in probeParams.w, because a texture of its own would need a sixteenth sampler and
-    // GL ES 3.0 only guarantees sixteen units.
-    std::vector<float> pixels(layerStride * layerCount, 0.0f);
-
-    for (uint z = 0; z < resolution.z; ++z)
+    // The indirection is R32F on purpose. A slot above 2048 does not survive a half float - it
+    // rounds to the nearest even integer and the shader reads the neighbouring brick, which shows
+    // up as a checkerboard exactly one brick wide.
+    std::vector<float> slots(bricks.indirection.size());
+    for (size_t index = 0; index < slots.size(); ++index)
     {
-      for (uint y = 0; y < resolution.y; ++y)
-      {
-        for (uint x = 0; x < resolution.x; ++x)
-        {
-          const size_t probe = ((size_t) z * resolution.y + y) * resolution.x + x;
-          const size_t texel = ((size_t) z * resolution.y + y) * width + x;
-
-          for (int channel = 0; channel < 3; ++channel)
-          {
-            for (uint coefficient = 0; coefficient < 4; ++coefficient)
-            {
-              const size_t source = (probe * coefficientCount + coefficient) * 3 + channel;
-              pixels[(size_t) channel * layerStride + texel * 4 + coefficient] = m_data.coefficients[source];
-            }
-          }
-
-          if (coverageLayer)
-          {
-            const bool blocked = blockedKnown && m_data.blocked[probe];
-            pixels[(size_t) 3 * layerStride + texel * 4] = blocked ? 0.0f : 1.0f;
-          }
-        }
-      }
+      slots[index] = (float) bricks.indirection[index];
     }
 
-    DataTexturePtr texture = MakeNewPtr<DataTexture>(width, height, settings, "ProbeSH");
-    texture->Init(pixels.data());
-    m_shTexture     = texture;
-    m_coverageLayer = coverageLayer;
+    TextureSettings slotSettings;
+    slotSettings.Target         = GraphicTypes::Target3D;
+    slotSettings.Depth          = (int) brickGrid.z;
+    slotSettings.WarpS          = GraphicTypes::UVClampToEdge;
+    slotSettings.WarpT          = GraphicTypes::UVClampToEdge;
+    slotSettings.WarpR          = GraphicTypes::UVClampToEdge;
+    slotSettings.MinFilter      = GraphicTypes::SampleNearest;
+    slotSettings.MagFilter      = GraphicTypes::SampleNearest;
+    slotSettings.InternalFormat = GraphicTypes::FormatR32F;
+    slotSettings.Format         = GraphicTypes::FormatRed;
+    slotSettings.Type           = GraphicTypes::TypeFloat;
 
-    m_texturesValid = true;
+    DataTexturePtr slotTexture =
+        MakeNewPtr<DataTexture>((int) brickGrid.x, (int) brickGrid.y, slotSettings, "ProbeIndirection");
+    if (slotTexture == nullptr)
+    {
+      poolTexture->UnInit();
+      return false;
+    }
 
-    // Log() rather than TK_LOG: this line is how a device build proves the array upload happened,
-    // so it has to reach Log.txt and not only the editor console.
+    slotTexture->Init(slots.data());
+
+    m_poolTexture        = poolTexture;
+    m_indirectionTexture = slotTexture;
+    m_texturesValid      = true;
+
+    // Log() rather than TK_LOG: this line is how a device build proves the 3D upload happened, so
+    // it has to reach Log.txt and not only the editor console.
     GetLogger()->Log(LogType::Memo,
-                     "Light probe volume: uploaded the L1 grid as %ux%u x %u layers, %ux%ux%u probes "
-                     "(%zu of them unwalled enough to sample).",
-                     width,
-                     height,
-                     layerCount,
-                     resolution.x,
-                     resolution.y,
-                     resolution.z,
-                     m_data.ProbeCount() - blockedCount);
+                     "Light probe volume: uploaded %zu of %zu bricks as a %ux%ux%u RGBA16F pool with "
+                     "a %ux%ux%u R32F indirection (%.1f MB).",
+                     bricks.SlottedBrickCount(),
+                     bricks.BrickCount(),
+                     poolSize.x,
+                     poolSize.y,
+                     poolSize.z,
+                     brickGrid.x,
+                     brickGrid.y,
+                     brickGrid.z,
+                     (double) (bricks.PoolBytes() + bricks.indirection.size() * sizeof(float)) / (1024.0 * 1024.0));
 
     return true;
   }
-
-  DataTexturePtr LightProbeVolumeComponent::GetShaderTexture() const { return m_shTexture; }
 
   const BoundingBox& LightProbeVolumeComponent::GetBoundingBox()
   {
@@ -538,7 +549,7 @@ namespace ToolKit
   {
     BoundingBox local = worldBox;
 
-    EntityPtr owner = OwnerEntity();
+    EntityPtr owner   = OwnerEntity();
     if (owner == nullptr)
     {
       return local;
@@ -583,21 +594,20 @@ namespace ToolKit
     }
 
     // Same padding the ProbeBake tool fits when it is given no box.
-    const float padding =
-        glm::max(glm::max(extent.x, glm::max(extent.y, extent.z)) * 0.02f, 0.1f);
-    bounds.min -= Vec3(padding);
-    bounds.max += Vec3(padding);
+    const float padding      = glm::max(glm::max(extent.x, glm::max(extent.y, extent.z)) * 0.02f, 0.1f);
+    bounds.min              -= Vec3(padding);
+    bounds.max              += Vec3(padding);
 
     // The scene bound is world space; Size and PositionOffset are the node's local space.
-    const BoundingBox local = WorldBoxToLocal(bounds);
+    const BoundingBox local  = WorldBoxToLocal(bounds);
     SetSizeVal(local.max - local.min);
     SetPositionOffsetVal((local.min + local.max) * 0.5f);
   }
 
   UVec3 LightProbeVolumeComponent::GridForSpacing(float spacing) const
   {
-    const Vec3 size = glm::max(GetSizeVal(), Vec3(MinProbeSpacing));
-    spacing         = glm::clamp(spacing, MinProbeSpacing, MaxProbeSpacing);
+    const Vec3 size    = glm::max(GetSizeVal(), Vec3(MinProbeSpacing));
+    spacing            = glm::clamp(spacing, MinProbeSpacing, MaxProbeSpacing);
 
     // A box that is an exact multiple of the spacing lands a probe on both faces, so the cell
     // count is rounded rather than ceiled; one probe per axis is the floor and MaxProbesPerAxis
@@ -609,7 +619,15 @@ namespace ToolKit
 
   UVec3 LightProbeVolumeComponent::ComputeBakeResolution() const
   {
-    return GridForSpacing(GetProbeSpacingVal());
+    UVec3 resolution       = GridForSpacing(GetProbeSpacingVal());
+
+    // The brick pool addresses probes through whole 8 probe bricks, so the bake rounds its grid up
+    // rather than leaving the last cell reaching past the box.
+    const uint brickProbes = ProbeBrickPool::BrickProbes;
+    resolution.x           = ((resolution.x + brickProbes - 1) / brickProbes) * brickProbes;
+    resolution.y           = ((resolution.y + brickProbes - 1) / brickProbes) * brickProbes;
+    resolution.z           = ((resolution.z + brickProbes - 1) / brickProbes) * brickProbes;
+    return resolution;
   }
 
   float LightProbeVolumeComponent::SmallestFittingSpacing() const
@@ -655,15 +673,13 @@ namespace ToolKit
 
   bool LightProbeVolumeComponent::ProbeGridFits(const UVec3& resolution) const
   {
-    const size_t capacity = (size_t) ProbeCapacityTexels();
-    return (size_t) resolution.x <= capacity && (size_t) resolution.y * resolution.z <= capacity;
+    return (size_t) ProbeGridTextureSide(resolution) <= (size_t) ProbeCapacityTexels();
   }
 
   String LightProbeVolumeComponent::ProbeGridAdvice(const UVec3& resolution) const
   {
     const int capacity  = ProbeCapacityTexels();
-    const size_t height = (size_t) resolution.y * resolution.z;
-    const size_t needed = glm::max((size_t) resolution.x, height);
+    const size_t needed = (size_t) ProbeGridTextureSide(resolution);
     const float current = glm::clamp(GetProbeSpacingVal(), MinProbeSpacing, MaxProbeSpacing);
     const float spacing = SmallestFittingSpacing();
 
@@ -679,8 +695,9 @@ namespace ToolKit
 
       if (spacing > 0.0f)
       {
-        return Format("%ux%ux%u probes need a %zu texel texture side; this volume's capacity is "
-                      "%d. Select the %d capacity, or raise ProbeSpacing from %.2f to %.2f.",
+        return Format("%ux%ux%u probes need a %zu texel 3D texture side for the brick pool and its "
+                      "indirection; this volume's capacity is %d. Select the %d capacity, or raise "
+                      "ProbeSpacing from %.2f to %.2f.",
                       resolution.x,
                       resolution.y,
                       resolution.z,
@@ -691,8 +708,8 @@ namespace ToolKit
                       spacing);
       }
 
-      return Format("%ux%ux%u probes need a %zu texel texture side; this volume's capacity is "
-                    "%d. Select the %d capacity.",
+      return Format("%ux%ux%u probes need a %zu texel 3D texture side for the brick pool and its "
+                    "indirection; this volume's capacity is %d. Select the %d capacity.",
                     resolution.x,
                     resolution.y,
                     resolution.z,
@@ -704,7 +721,7 @@ namespace ToolKit
     // No preset reaches it, so the grid itself has to be coarser.
     if (spacing > 0.0f)
     {
-      return Format("%ux%ux%u probes need a %zu texel texture side, over every capacity preset; "
+      return Format("%ux%ux%u probes need a %zu texel 3D texture side, over every capacity preset; "
                     "this volume's is %d. Raise ProbeSpacing from %.2f to %.2f.",
                     resolution.x,
                     resolution.y,
@@ -715,9 +732,9 @@ namespace ToolKit
                     spacing);
     }
 
-    return Format("%ux%ux%u probes need a %zu texel texture side even at the coarsest ProbeSpacing "
-                  "(%.2f); the box is larger than the per axis limit of %d probes allows. Shrink "
-                  "Size, or raise ProbeCapacity if the target device has room for it.",
+    return Format("%ux%ux%u probes need a %zu texel 3D texture side even at the coarsest "
+                  "ProbeSpacing (%.2f); the box is larger than the per axis limit of %d probes "
+                  "allows. Shrink Size, or raise ProbeCapacity if the target device has room for it.",
                   resolution.x,
                   resolution.y,
                   resolution.z,
@@ -750,7 +767,7 @@ namespace ToolKit
       }
     }
 
-    return ConcatPaths({"LightProbes", sceneName + ".pgi"});
+    return ConcatPaths({"LightProbes", sceneName + ".pbs"});
   }
 
   void LightProbeVolumeComponent::UpdateBoundingBoxCache()

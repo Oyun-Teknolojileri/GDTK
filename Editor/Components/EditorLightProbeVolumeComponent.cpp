@@ -13,11 +13,11 @@
 #include <Threads.h>
 #include <ToolKit.h>
 
-#include <DebugNew.h>
-
 #include <cstdarg>
 #include <cstdio>
 #include <filesystem>
+
+#include <DebugNew.h>
 
 namespace ToolKit
 {
@@ -58,8 +58,7 @@ namespace ToolKit
     {
       Super::ParameterConstructor();
 
-      std::weak_ptr<EditorLightProbeVolumeComponent> weakSelf =
-          Self<EditorLightProbeVolumeComponent>();
+      std::weak_ptr<EditorLightProbeVolumeComponent> weakSelf = Self<EditorLightProbeVolumeComponent>();
 
       Bake_Define(
           [weakSelf]() -> void
@@ -76,11 +75,7 @@ namespace ToolKit
 
       // The volume's own parameter group stays hidden, so EntityView draws these two by hand
       // inside the entity's Light Probe block.
-      VisualiseProbe_Define(false,
-                            LightProbeVolumeCategory.Name,
-                            LightProbeVolumeCategory.Priority,
-                            false,
-                            true);
+      VisualiseProbe_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
 
       VisualiseProbeSize_Define(0.05f,
                                 LightProbeVolumeCategory.Name,
@@ -89,11 +84,7 @@ namespace ToolKit
                                 true,
                                 {false, true, 0.001f, 10.0f, 0.01f});
 
-      VisualiseProbeStatus_Define(false,
-                                  LightProbeVolumeCategory.Name,
-                                  LightProbeVolumeCategory.Priority,
-                                  false,
-                                  true);
+      VisualiseProbeStatus_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
     }
 
     void EditorLightProbeVolumeComponent::RequestBake()
@@ -136,32 +127,31 @@ namespace ToolKit
 
       const String relativeFile   = ResolveBakeFile();
       const bool absoluteBakeFile = std::filesystem::path(relativeFile).is_absolute();
-      const String absoluteFile =
-          absoluteBakeFile ? relativeFile : ConcatPaths({ResourcePath(), relativeFile});
+      const String absoluteFile   = absoluteBakeFile ? relativeFile : ConcatPaths({ResourcePath(), relativeFile});
 
       LightProbeBake::BakeRequest request;
-      request.scene      = scene.get();
-      request.boxMin     = Vec3(box.min);
-      request.boxMax     = Vec3(box.max);
-      request.resolution = resolution;
-      request.samples    = GetBakeSamplesVal();
-      request.bounces    = GetBakeBouncesVal();
-      request.seed       = (uint) glm::max(GetBakeSeedVal(), 0);
-      request.denoiseIterations = glm::max(GetBakeDenoiseVal(), 0);
+      request.scene                   = scene.get();
+      request.boxMin                  = Vec3(box.min);
+      request.boxMax                  = Vec3(box.max);
+      request.resolution              = resolution;
+      request.samples                 = GetBakeSamplesVal();
+      request.bounces                 = GetBakeBouncesVal();
+      request.seed                    = (uint) glm::max(GetBakeSeedVal(), 0);
+      request.denoiseIterations       = glm::max(GetBakeDenoiseVal(), 0);
       request.leak.visibilityStrength = glm::clamp(GetBakeVisibilityVal(), 0.0f, 1.0f);
-      request.traceRadius      = glm::max(GetProbeTraceRadiusVal(), 0.0f);
+      request.traceRadius             = glm::max(GetProbeTraceRadiusVal(), 0.0f);
 
       // L1: the runtime reads four coefficients, and a quadratic bake measured no visible
       // difference on top of them for a 2.25x larger file.
-      request.quality    = ProbeVolumeQuality::L1;
-      request.cancel     = &m_cancel;
-      request.onProgress = [this](float progress) -> void { m_progress = progress; };
+      request.quality                 = ProbeVolumeQuality::L1;
+      request.cancel                  = &m_cancel;
+      request.onProgress              = [this](float progress) -> void { m_progress = progress; };
 
       // The snapshot is taken here, on the frame thread: BuildBakeScene reads engine objects, and
       // doing that from the bake thread raced the frame loop - the coefficients came back as NaN,
       // which the shader interpolates across the whole volume and the GI disappears. Only the
       // tracing runs on the thread.
-      auto snapshot = std::make_shared<LightProbeBake::BakeScene>();
+      auto snapshot                   = std::make_shared<LightProbeBake::BakeScene>();
       String snapshotError;
       if (!LightProbeBake::BuildBakeScene(scene.get(), *snapshot, snapshotError))
       {
@@ -173,16 +163,16 @@ namespace ToolKit
       {
         std::lock_guard<std::mutex> lock(m_statusMutex);
         m_status = Format("Baking %ux%ux%u probes, %d samples, %d bounces...",
-                                resolution.x,
-                                resolution.y,
-                                resolution.z,
-                                request.samples,
-                                request.bounces);
+                          resolution.x,
+                          resolution.y,
+                          resolution.z,
+                          request.samples,
+                          request.bounces);
       }
 
-      m_progress = 0.0f;
-      m_cancel   = false;
-      m_baking   = true;
+      m_progress   = 0.0f;
+      m_cancel     = false;
+      m_baking     = true;
 
       // Joined by Update on the main thread, or by the destructor when the component dies first.
       m_bakeThread = std::thread(
@@ -191,10 +181,10 @@ namespace ToolKit
             LightProbeBake::BakeResult result;
             const bool baked = LightProbeBake::TraceBakeScene(*snapshot, request, result);
 
-            bool saved = false;
+            bool saved       = false;
             if (baked)
             {
-              saved = SaveProbeVolume(absoluteFile, result.data);
+              saved = SaveProbeBrickPool(absoluteFile, result.bricks);
             }
 
             std::lock_guard<std::mutex> lock(m_statusMutex);
@@ -213,19 +203,21 @@ namespace ToolKit
             }
             else
             {
-              m_status = Format("Baked %ux%ux%u probes in %.1f s (%u traced, %u filled).",
-                                      resolution.x,
-                                      resolution.y,
-                                      resolution.z,
-                                      result.seconds,
-                                      result.validProbes,
-                                      result.filledProbes);
+              m_status = Format("Baked %ux%ux%u probes in %.1f s (%u traced, %u filled, %u of %zu "
+                                "bricks slotted).",
+                                resolution.x,
+                                resolution.y,
+                                resolution.z,
+                                result.seconds,
+                                result.validProbes,
+                                result.filledProbes,
+                                result.slottedBricks,
+                                result.bricks.BrickCount());
             }
 
             m_bakeSucceeded = baked && saved;
             m_baking        = false;
           });
-
     }
 
     void EditorLightProbeVolumeComponent::RequestCancelBake()

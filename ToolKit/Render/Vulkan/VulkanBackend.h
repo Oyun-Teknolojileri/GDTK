@@ -262,6 +262,7 @@ namespace ToolKit
     std::shared_ptr<struct VulkanTexture> m_dummyTexture;
     std::shared_ptr<struct VulkanTexture> m_dummyCubeTexture;
     std::shared_ptr<struct VulkanTexture> m_dummy2DArrayTexture;
+    std::shared_ptr<struct VulkanTexture> m_dummy3DTexture;
     void CreateDummyTexture();
 
     /** dynamicOffsets[0] for the next Draw's vkCmdBindDescriptorSets. Set by SubmitPerDrawData;

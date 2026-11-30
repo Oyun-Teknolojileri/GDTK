@@ -649,39 +649,35 @@ namespace ToolKit
       const Vec3 UnbakedProbeColor(0.5f);
 
       /**
-       * The three states the point view can tell apart, so a bake can be read off the frame.
+       * The two states the point view can tell apart, so a bake can be read off the frame.
        *
-       * Traced is green, a probe the bake filled from a neighbour is blue, and one it could not
-       * place or reach at all is red: the red dots are exactly the cell corners the shader drops, so
-       * a red cluster is where the volume has a hole and a red line along a wall is where the grid
-       * straddles it.
+       * A probe that carries a value is green (the pool does not keep the traced/filled distinction:
+       * both are light the shader samples), and one the pool leaves uncovered is red. The red dots
+       * are exactly the probes the shader drops, so a red cluster is where the volume has a hole and
+       * a red line along a wall is where the grid straddles it.
        */
       const Vec3 TracedProbeColor(0.10f, 0.85f, 0.20f);
-      const Vec3 FilledProbeColor(0.20f, 0.45f, 1.00f);
       const Vec3 InvalidProbeColor(0.95f, 0.15f, 0.15f);
 
       /**
-       * Colour of a baked probe: the DC term of its spherical harmonics.
+       * Colour of a baked probe: the DC term of its spherical harmonics, read back out of the pool.
        *
        * The coefficients are stored already convolved with the clamped cosine and divided by pi, so
-       * the first one is the omnidirectional irradiance at that point. 0.282095 is the Y00 basis
+       * the DC term is the omnidirectional irradiance at that point. 0.282095 is the Y00 basis
        * value, the constant probeGI.shader applies for the same term, and the volume's intensity
        * scales it the way the forward pass scales the ambient it contributes. This is the default
        * colour the point view draws with: the light the probe holds, not where it came from.
        */
-      Vec3 ProbeSampleColor(const ProbeVolumeData& data, size_t index, float intensity)
+      Vec3 ProbeSampleColor(const ProbeBrickPool& pool,
+                            const UVec3& probe,
+                            float intensity)
       {
-        const size_t stride = (size_t) data.CoefficientCount() * 3;
-        if ((index + 1) * stride > data.coefficients.size())
-        {
-          return Vec3(0.0f);
-        }
+        Vec3 dc(0.0f);
+        bool coverage = false;
+        uint8 mask    = 0;
+        ReadProbeBrickPoolProbe(pool, probe, dc, coverage, mask);
 
-        const float* coefficient = data.coefficients.data() + index * stride;
-        const Vec3 color =
-            Vec3(coefficient[0], coefficient[1], coefficient[2]) * (0.282095f * intensity);
-
-        return glm::clamp(color, Vec3(0.0f), Vec3(1.0f));
+        return glm::clamp(dc * (0.282095f * intensity), Vec3(0.0f), Vec3(1.0f));
       }
 
     } // namespace
@@ -718,15 +714,15 @@ namespace ToolKit
           continue;
         }
 
-        const ProbeVolumeData& data = volume->GetProbeData();
-        const bool baked            = volume->IsBaked();
+        const ProbeBrickPool& bricks = volume->GetBrickPool();
+        const bool baked             = volume->IsBaked();
 
-        // A baked volume keeps the resolution it was baked at while the box follows the entity,
+        // A baked volume keeps the grid the pool was packed from while the box follows the entity,
         // which is the pairing the forward pass interpolates. Before a bake the grid is the one the
         // volume would bake, so the point layout can be inspected ahead of it. A grid the capacity
         // refuses is not drawn: it cannot be baked, and a preview of millions of points that will
         // never exist is worse than none.
-        const UVec3 resolution  = baked ? data.resolution : volume->ComputeBakeResolution();
+        const UVec3 resolution  = baked ? bricks.probeGrid : volume->ComputeBakeResolution();
         const size_t probeCount = (size_t) resolution.x * resolution.y * resolution.z;
         if (probeCount == 0 || !volume->ProbeGridFits(resolution))
         {
@@ -749,38 +745,36 @@ namespace ToolKit
           {
             for (uint x = 0; x < resolution.x; ++x)
             {
-              const size_t index = ((size_t) z * resolution.y + y) * resolution.x + x;
-
               // The colour is the light the probe holds - that is what the view is for. The status
-              // palette is opt in, and it answers a different question: which probes carry a value of
-              // their own, which carry a neighbour's, and which the shader drops entirely.
+              // palette is opt in, and it answers a different question: which probes the pool keeps
+              // covered, and which the shader drops entirely.
               Vec3 color = Vec3(UnbakedProbeColor);
               if (baked)
               {
-                const bool holdsOwnValue =
-                    index >= data.valid.size() || data.valid[index] != 0;
-                const bool walledOff =
-                    index < data.blocked.size() && data.blocked[index] != 0;
+                const UVec3 probe(x, y, z);
+                Vec3 dc(0.0f);
+                bool coverage = false;
+                uint8 mask    = 0;
+                ReadProbeBrickPoolProbe(bricks, probe, dc, coverage, mask);
 
-                if (!showStatus)
+                if (!coverage)
                 {
-                  // The light view draws what the bake measured, nothing else: a probe filled from a
-                  // neighbour carries a copy rather than a value of its own, and one left without a
-                  // value carries nothing at all. Both are what the status palette is for.
-                  if (!holdsOwnValue)
+                  // The pool left the texel uncovered, so the shader drops it. The status view shows
+                  // that as a hole; the light view simply does not draw it.
+                  if (!showStatus)
                   {
                     continue;
                   }
 
-                  color = ProbeSampleColor(data, index, intensity);
+                  color = InvalidProbeColor;
                 }
-                else if (holdsOwnValue)
+                else if (showStatus)
                 {
                   color = TracedProbeColor;
                 }
                 else
                 {
-                  color = walledOff ? InvalidProbeColor : FilledProbeColor;
+                  color = ProbeSampleColor(bricks, probe, intensity);
                 }
               }
 

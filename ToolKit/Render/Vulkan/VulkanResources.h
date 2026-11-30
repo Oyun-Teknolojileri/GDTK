@@ -45,6 +45,9 @@ namespace ToolKit
     VkFormat format               = VK_FORMAT_UNDEFINED;
     VkImageAspectFlags aspect     = 0;
     VkExtent2D extent             = {0, 0};
+
+    /** Slices of a 3D image. One for every other target. */
+    uint32_t depth                = 1;
     uint32_t arrayLayers          = 1; //!< 6 for cubemaps, >1 for 2D arrays.
     uint32_t mipLevels            = 1;
 

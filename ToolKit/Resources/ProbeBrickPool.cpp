@@ -1,0 +1,908 @@
+/*
+ * Copyright (c) 2019-2026 OtSoftware
+ * This code is licensed under the GNU Lesser General Public License v3.0 (LGPL-3.0).
+ * For more information, including options for a more permissive commercial license,
+ * please visit [otsoftware.tr] or contact us at [info@otsoftare.tr].
+ */
+
+#include "ProbeBrickPool.h"
+
+#include "FileManager.h"
+#include "Logger.h"
+#include "ToolKit.h"
+#include "Util.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+
+namespace ToolKit
+{
+  namespace
+  {
+    constexpr char ProbeBrickPoolMagic[4] = {'P', 'B', 'S', '1'};
+
+    /** A corrupt file must not be able to ask for a multi gigabyte allocation. */
+    constexpr size_t MaxPoolTexels        = (size_t) 1 << 27;
+
+    template <typename T>
+    void WritePod(std::ofstream& stream, const T& value)
+    {
+      stream.write(reinterpret_cast<const char*>(&value), sizeof(T));
+    }
+
+    /**
+     * Cursor over the bytes of a `.pbs` file. The file is read whole, because the same bytes have
+     * to come out of the resource pak and out of a loose file.
+     */
+    struct ByteReader
+    {
+      const ubyte* data = nullptr;
+      size_t size       = 0;
+      size_t offset     = 0;
+
+      bool Read(void* out, size_t bytes)
+      {
+        if (data == nullptr || offset + bytes > size)
+        {
+          return false;
+        }
+
+        std::memcpy(out, data + offset, bytes);
+        offset += bytes;
+        return true;
+      }
+
+      template <typename T>
+      bool Pod(T& value)
+      {
+        return Read(&value, sizeof(T));
+      }
+    };
+
+    /** Packs pool bricks into a cube rounded 3D grid; the last row may stay partly unused. */
+    UVec3 PackPoolGrid(size_t brickCount)
+    {
+      brickCount      = glm::max<size_t>(brickCount, 1);
+
+      const uint side = (uint) std::ceil(std::cbrt((double) brickCount));
+      const uint x    = (uint) glm::min<size_t>(brickCount, side);
+      const uint y    = (uint) glm::min<size_t>(side, (brickCount + x - 1) / x);
+      const uint z    = (uint) ((brickCount + (size_t) x * y - 1) / ((size_t) x * y));
+
+      return UVec3(glm::max(x, 1u), glm::max(y, 1u), glm::max(z, 1u));
+    }
+
+    size_t BrickIndex(const UVec3& brickGrid, uint x, uint y, uint z)
+    {
+      return ((size_t) z * brickGrid.y + y) * brickGrid.x + x;
+    }
+
+    size_t TexelIndex(const UVec3& poolTextureSize, const glm::ivec3& texel)
+    {
+      return (((size_t) texel.z * poolTextureSize.y) + (size_t) texel.y) * poolTextureSize.x + (size_t) texel.x;
+    }
+
+    void WritePoolTexel(std::vector<uint16>& pool,
+                        const UVec3& poolTextureSize,
+                        const glm::ivec3& texel,
+                        const Vec3& dc,
+                        bool coverage,
+                        uint8 mask)
+    {
+      const size_t index = TexelIndex(poolTextureSize, texel) * 4;
+      pool[index + 0]    = ProbeHalfFromFloat(dc.x);
+      pool[index + 1]    = ProbeHalfFromFloat(dc.y);
+      pool[index + 2]    = ProbeHalfFromFloat(dc.z);
+      pool[index + 3]    = PackProbeAlpha(coverage, mask);
+    }
+
+    void ReadPoolTexel(const std::vector<uint16>& pool,
+                       const UVec3& poolTextureSize,
+                       const glm::ivec3& texel,
+                       Vec3& dc,
+                       uint16& alpha)
+    {
+      const size_t index = TexelIndex(poolTextureSize, texel) * 4;
+      dc                 = Vec3(ProbeFloatFromHalf(pool[index + 0]),
+                ProbeFloatFromHalf(pool[index + 1]),
+                ProbeFloatFromHalf(pool[index + 2]));
+      alpha              = pool[index + 3];
+    }
+
+    /** Mirror of the shader's ProbeAxisReach. */
+    float ProbeAxisReach(float normalAxis, float fraction, float cap)
+    {
+      if (std::abs(normalAxis) < 1.0e-4f)
+      {
+        return cap;
+      }
+
+      const float corner = normalAxis > 0.0f ? 1.0f : 0.0f;
+      return glm::min(cap, glm::max((corner - fraction) / normalAxis, 0.0f));
+    }
+
+    /** Mirror of GLSL smoothstep. */
+    float SmoothStep(float edge0, float edge1, float x)
+    {
+      const float t = glm::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+      return t * t * (3.0f - 2.0f * t);
+    }
+  } // namespace
+
+  UVec3 PackProbeBrickPoolGrid(size_t brickCount) { return PackPoolGrid(brickCount); }
+
+  uint16 ProbeHalfFromFloat(float value)
+  {
+    uint bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+
+    const uint sign     = (bits >> 16) & 0x8000u;
+    const uint exponent = (bits >> 23) & 0xffu;
+    const uint mantissa = bits & 0x7fffffu;
+
+    if (exponent == 0xffu)
+    {
+      // Inf stays inf, a NaN keeps enough of its mantissa to stay a NaN.
+      return (uint16) (sign | 0x7c00u | (mantissa != 0 ? 0x200u : 0u));
+    }
+
+    const int halfExponent = (int) exponent - 127 + 15;
+    if (halfExponent >= 31)
+    {
+      return (uint16) (sign | 0x7c00u);
+    }
+
+    if (halfExponent <= 0)
+    {
+      // Subnormal half, or a float small enough to round to zero.
+      if (halfExponent < -10)
+      {
+        return (uint16) sign;
+      }
+
+      const uint shifted   = (mantissa | 0x800000u) >> (uint) (1 - halfExponent);
+      uint half            = sign | (shifted >> 13);
+      const uint remainder = shifted & 0x1fffu;
+      if (remainder > 0x1000u || (remainder == 0x1000u && (half & 1u) != 0))
+      {
+        ++half;
+      }
+      return (uint16) half;
+    }
+
+    uint half            = sign | ((uint) halfExponent << 10) | (mantissa >> 13);
+    const uint remainder = mantissa & 0x1fffu;
+    if (remainder > 0x1000u || (remainder == 0x1000u && (half & 1u) != 0))
+    {
+      ++half;
+    }
+
+    return (uint16) half;
+  }
+
+  float ProbeFloatFromHalf(uint16 value)
+  {
+    const uint sign = (uint) (value & 0x8000u) << 16;
+    uint exponent   = (uint) (value >> 10) & 0x1fu;
+    uint mantissa   = (uint) value & 0x3ffu;
+    uint bits       = 0;
+
+    if (exponent == 0)
+    {
+      if (mantissa == 0)
+      {
+        bits = sign;
+      }
+      else
+      {
+        // Normalise the subnormal into a float with an implicit leading one.
+        exponent = 127 - 15 + 1;
+        while ((mantissa & 0x400u) == 0)
+        {
+          mantissa <<= 1;
+          --exponent;
+        }
+
+        mantissa &= 0x3ffu;
+        bits      = sign | (exponent << 23) | (mantissa << 13);
+      }
+    }
+    else if (exponent == 31)
+    {
+      bits = sign | 0x7f800000u | (mantissa << 13);
+    }
+    else
+    {
+      bits = sign | ((exponent - 15 + 127) << 23) | (mantissa << 13);
+    }
+
+    float result = 0.0f;
+    std::memcpy(&result, &bits, sizeof(result));
+    return result;
+  }
+
+  uint16 PackProbeAlpha(bool coverage, uint8 visibilityMask)
+  {
+    if (!coverage)
+    {
+      return 0; // Positive zero half: "no probe here".
+    }
+
+    const uint mask = (uint) visibilityMask & 0x3fu;
+    return ProbeHalfFromFloat(1.0f + (float) mask / 1024.0f);
+  }
+
+  bool UnpackProbeAlpha(uint16 alpha, uint8& visibilityMask)
+  {
+    const float value = ProbeFloatFromHalf(alpha);
+    if (value <= 0.5f)
+    {
+      visibilityMask = 0;
+      return false;
+    }
+
+    const int mask = (int) std::lround((value - 1.0f) * 1024.0f);
+    visibilityMask = (uint8) glm::clamp(mask, 0, 63);
+    return true;
+  }
+
+  bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool,
+                               const UVec3& probe,
+                               Vec3& dc,
+                               bool& coverage,
+                               uint8& visibilityMask)
+  {
+    dc             = Vec3(0.0f);
+    coverage       = false;
+    visibilityMask = 0;
+
+    if (probe.x >= pool.probeGrid.x || probe.y >= pool.probeGrid.y || probe.z >= pool.probeGrid.z)
+    {
+      return false;
+    }
+
+    const glm::ivec3 brick = glm::ivec3(probe) / glm::ivec3((int) ProbeBrickPool::BrickProbes);
+    if (brick.x >= (int) pool.brickGrid.x || brick.y >= (int) pool.brickGrid.y || brick.z >= (int) pool.brickGrid.z)
+    {
+      return false;
+    }
+
+    const size_t brickIndex = BrickIndex(pool.brickGrid, (uint) brick.x, (uint) brick.y, (uint) brick.z);
+    if (brickIndex >= pool.indirection.size())
+    {
+      return false;
+    }
+
+    const uint slot = pool.indirection[brickIndex];
+    if (slot == ProbeBrickPool::SlotNone)
+    {
+      return false;
+    }
+
+    const size_t slotIndex  = (size_t) slot - 1;
+    const size_t poolBricks = (size_t) pool.poolGrid.x * pool.poolGrid.y * pool.poolGrid.z;
+    if (slotIndex >= poolBricks)
+    {
+      return false;
+    }
+
+    const glm::ivec3 local = glm::ivec3(probe) - brick * (int) ProbeBrickPool::BrickProbes;
+    const glm::ivec3 poolBrick((int) (slotIndex % pool.poolGrid.x),
+                               (int) ((slotIndex / pool.poolGrid.x) % pool.poolGrid.y),
+                               (int) (slotIndex / ((size_t) pool.poolGrid.x * pool.poolGrid.y)));
+    const glm::ivec3 texel = poolBrick * (int) ProbeBrickPool::SlabSize + local + (int) ProbeBrickPool::BrickBorder;
+
+    uint16 alpha           = 0;
+    ReadPoolTexel(pool.pool, pool.PoolTextureSize(), texel, dc, alpha);
+    coverage = UnpackProbeAlpha(alpha, visibilityMask);
+    return coverage;
+  }
+
+  size_t ProbeBrickPool::SlottedBrickCount() const
+  {
+    size_t count = 0;
+    for (uint slot : indirection)
+    {
+      count += slot != SlotNone ? 1 : 0;
+    }
+
+    return count;
+  }
+
+  size_t CountEmptyProbeBricks(const ProbeVolumeData& data)
+  {
+    const UVec3 resolution  = data.resolution;
+    const size_t probeCount = data.ProbeCount();
+
+    if (resolution.x == 0 || resolution.y == 0 || resolution.z == 0 ||
+        resolution.x % ProbeBrickPool::BrickProbes != 0 || resolution.y % ProbeBrickPool::BrickProbes != 0 ||
+        resolution.z % ProbeBrickPool::BrickProbes != 0 || data.valid.size() != probeCount)
+    {
+      return 0;
+    }
+
+    const UVec3 brickGrid = resolution / ProbeBrickPool::BrickProbes;
+    size_t empty          = 0;
+
+    for (uint bz = 0; bz < brickGrid.z; ++bz)
+    {
+      for (uint by = 0; by < brickGrid.y; ++by)
+      {
+        for (uint bx = 0; bx < brickGrid.x; ++bx)
+        {
+          bool traced = false;
+          for (uint pz = 0; pz < ProbeBrickPool::BrickProbes && !traced; ++pz)
+          {
+            for (uint py = 0; py < ProbeBrickPool::BrickProbes && !traced; ++py)
+            {
+              for (uint px = 0; px < ProbeBrickPool::BrickProbes && !traced; ++px)
+              {
+                const uint x   = bx * ProbeBrickPool::BrickProbes + px;
+                const uint y   = by * ProbeBrickPool::BrickProbes + py;
+                const uint z   = bz * ProbeBrickPool::BrickProbes + pz;
+                const size_t p = ((size_t) z * resolution.y + y) * resolution.x + x;
+                traced         = data.valid[p] != 0;
+              }
+            }
+          }
+
+          empty += traced ? 0 : 1;
+        }
+      }
+    }
+
+    return empty;
+  }
+
+  bool BuildProbeBrickPool(const ProbeVolumeData& data,
+                           const std::vector<uint8>& visibility,
+                           ProbeBrickPool& out,
+                           String& error)
+  {
+    out = ProbeBrickPool {};
+    error.clear();
+
+    const UVec3 resolution = data.resolution;
+    if (resolution.x == 0 || resolution.y == 0 || resolution.z == 0)
+    {
+      error = "The bake has an empty probe grid.";
+      return false;
+    }
+
+    const uint brickProbes = ProbeBrickPool::BrickProbes;
+    if (resolution.x % brickProbes != 0 || resolution.y % brickProbes != 0 || resolution.z % brickProbes != 0)
+    {
+      error = Format("The %ux%ux%u probe grid does not divide into %u probe bricks.",
+                     resolution.x,
+                     resolution.y,
+                     resolution.z,
+                     brickProbes);
+      return false;
+    }
+
+    const Vec3 boxSize = data.boxMax - data.boxMin;
+    if (glm::any(glm::lessThanEqual(boxSize, Vec3(0.0f))))
+    {
+      error = "The bake has an empty volume box.";
+      return false;
+    }
+
+    const size_t probeCount = data.ProbeCount();
+    const size_t stride     = (size_t) data.CoefficientCount() * 3;
+    if (data.coefficients.size() != probeCount * stride || data.valid.size() != probeCount)
+    {
+      error = "The bake grid and its validity mask disagree on the probe count.";
+      return false;
+    }
+
+    const bool blockedKnown = data.blocked.size() == probeCount;
+
+    out.transform           = data.transform;
+    out.boxMin              = data.boxMin;
+    out.boxMax              = data.boxMax;
+    out.probeGrid           = resolution;
+    out.brickGrid           = resolution / brickProbes;
+
+    const size_t brickCount = out.BrickCount();
+    out.indirection.assign(brickCount, ProbeBrickPool::SlotNone);
+
+    // A slot is spent on a brick only when the bake actually measured a probe in it. A brick whose
+    // probes were all filled from a neighbour carries light that another brick already owns; its
+    // values still reach the neighbouring slabs through their borders, so no seam opens, but the
+    // brick itself costs no VRAM.
+    uint nextSlot = 1;
+    for (uint bz = 0; bz < out.brickGrid.z; ++bz)
+    {
+      for (uint by = 0; by < out.brickGrid.y; ++by)
+      {
+        for (uint bx = 0; bx < out.brickGrid.x; ++bx)
+        {
+          bool traced = false;
+          for (uint pz = 0; pz < brickProbes && !traced; ++pz)
+          {
+            for (uint py = 0; py < brickProbes && !traced; ++py)
+            {
+              for (uint px = 0; px < brickProbes && !traced; ++px)
+              {
+                const uint x   = bx * brickProbes + px;
+                const uint y   = by * brickProbes + py;
+                const uint z   = bz * brickProbes + pz;
+                const size_t p = ((size_t) z * resolution.y + y) * resolution.x + x;
+                traced         = data.valid[p] != 0;
+              }
+            }
+          }
+
+          if (traced)
+          {
+            out.indirection[BrickIndex(out.brickGrid, bx, by, bz)] = nextSlot++;
+          }
+        }
+      }
+    }
+
+    const size_t slotted = (size_t) nextSlot - 1;
+    out.poolGrid         = PackProbeBrickPoolGrid(slotted);
+    out.pool.assign(out.PoolTexels() * 4, 0);
+
+    const UVec3 poolTextureSize = out.PoolTextureSize();
+    const glm::ivec3 probeGrid((int) resolution.x, (int) resolution.y, (int) resolution.z);
+    const bool hasVisibility = visibility.size() == probeCount;
+
+    for (uint bz = 0; bz < out.brickGrid.z; ++bz)
+    {
+      for (uint by = 0; by < out.brickGrid.y; ++by)
+      {
+        for (uint bx = 0; bx < out.brickGrid.x; ++bx)
+        {
+          const size_t brickIndex = BrickIndex(out.brickGrid, bx, by, bz);
+          const uint slot         = out.indirection[brickIndex];
+          if (slot == ProbeBrickPool::SlotNone)
+          {
+            continue;
+          }
+
+          const size_t slotIndex = (size_t) slot - 1;
+          const glm::ivec3 poolBrick((int) (slotIndex % out.poolGrid.x),
+                                     (int) ((slotIndex / out.poolGrid.x) % out.poolGrid.y),
+                                     (int) (slotIndex / ((size_t) out.poolGrid.x * out.poolGrid.y)));
+          const glm::ivec3 origin = poolBrick * (int) ProbeBrickPool::SlabSize;
+
+          // The border is the neighbouring brick's real edge probe, clamped to the volume edge so
+          // a boundary slab repeats its own edge. -1..SlabSize-2 walks the slab, and the offset
+          // back into the grid is what makes the border belong to the neighbour.
+          for (uint sz = 0; sz < ProbeBrickPool::SlabSize; ++sz)
+          {
+            for (uint sy = 0; sy < ProbeBrickPool::SlabSize; ++sy)
+            {
+              for (uint sx = 0; sx < ProbeBrickPool::SlabSize; ++sx)
+              {
+                const glm::ivec3 slabProbe = glm::ivec3((int) (bx * brickProbes + sx),
+                                                        (int) (by * brickProbes + sy),
+                                                        (int) (bz * brickProbes + sz)) -
+                                             glm::ivec3((int) ProbeBrickPool::BrickBorder);
+                const glm::ivec3 clamped = glm::clamp(slabProbe, glm::ivec3(0), probeGrid - glm::ivec3(1));
+
+                const size_t probe =
+                    ((size_t) clamped.z * resolution.y + (uint) clamped.y) * resolution.x + (uint) clamped.x;
+
+                const Vec3 dc(data.coefficients[probe * stride + 0],
+                              data.coefficients[probe * stride + 1],
+                              data.coefficients[probe * stride + 2]);
+
+                const bool coverage    = !blockedKnown || data.blocked[probe] == 0;
+                const uint8 mask       = hasVisibility ? (uint8) (visibility[probe] & 0x3fu) : 0x3fu;
+
+                const glm::ivec3 texel = origin + glm::ivec3((int) sx, (int) sy, (int) sz);
+                WritePoolTexel(out.pool, poolTextureSize, texel, dc, coverage, mask);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return true;
+  }
+
+  bool SaveProbeBrickPool(const String& path, const ProbeBrickPool& pool)
+  {
+    if (pool.probeGrid.x == 0 || pool.brickGrid.x == 0 || pool.PoolTexels() == 0 ||
+        pool.indirection.size() != pool.BrickCount() || pool.pool.size() != pool.PoolTexels() * 4)
+    {
+      TK_ERR("Probe brick pool: refusing to write '%s', the pool is inconsistent.", path.c_str());
+      return false;
+    }
+
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream.is_open())
+    {
+      std::error_code error;
+      const std::filesystem::path parent = std::filesystem::path(path).parent_path();
+      if (!parent.empty())
+      {
+        std::filesystem::create_directories(parent, error);
+        stream.open(path, std::ios::binary | std::ios::trunc);
+      }
+    }
+
+    if (!stream.is_open())
+    {
+      TK_ERR("Probe brick pool '%s' can not be opened for writing.", path.c_str());
+      return false;
+    }
+
+    stream.write(ProbeBrickPoolMagic, sizeof(ProbeBrickPoolMagic));
+
+    WritePod(stream, ProbeBrickPool::CurrentVersion);
+    WritePod(stream, ProbeBrickPool::BrickProbes);
+    WritePod(stream, ProbeBrickPool::SlabSize);
+
+    const uint grid[6] =
+        {pool.probeGrid.x, pool.probeGrid.y, pool.probeGrid.z, pool.brickGrid.x, pool.brickGrid.y, pool.brickGrid.z};
+    stream.write(reinterpret_cast<const char*>(grid), sizeof(grid));
+
+    const uint poolDims[3] = {pool.poolGrid.x, pool.poolGrid.y, pool.poolGrid.z};
+    stream.write(reinterpret_cast<const char*>(poolDims), sizeof(poolDims));
+
+    stream.write(reinterpret_cast<const char*>(glm::value_ptr(pool.transform)), sizeof(float) * 16);
+    stream.write(reinterpret_cast<const char*>(glm::value_ptr(pool.boxMin)), sizeof(float) * 3);
+    stream.write(reinterpret_cast<const char*>(glm::value_ptr(pool.boxMax)), sizeof(float) * 3);
+
+    const uint64 brickCount = (uint64) pool.indirection.size();
+    WritePod(stream, brickCount);
+    stream.write(reinterpret_cast<const char*>(pool.indirection.data()),
+                 (std::streamsize)(pool.indirection.size() * sizeof(uint)));
+
+    const uint64 poolTexels = (uint64) pool.PoolTexels();
+    WritePod(stream, poolTexels);
+    stream.write(reinterpret_cast<const char*>(pool.pool.data()), (std::streamsize)(pool.pool.size() * sizeof(uint16)));
+
+    if (!stream.good())
+    {
+      TK_ERR("Probe brick pool '%s' failed while writing.", path.c_str());
+      return false;
+    }
+
+    return true;
+  }
+
+  bool LoadProbeBrickPool(const String& path, ProbeBrickPool& pool)
+  {
+    pool = ProbeBrickPool {};
+
+    std::vector<ubyte> bytes;
+    {
+      // Through the FileManager when the engine is up, because a published build carries its .pbs
+      // inside the resource pak and an ifstream would never find it.
+      bool read = false;
+      if (Main::GetInstance_noexcep() != nullptr)
+      {
+        read = GetFileManager()->ReadFileBuffer(path, bytes);
+      }
+
+      if (!read)
+      {
+        std::ifstream stream(path, std::ios::binary | std::ios::ate);
+        if (!stream.is_open())
+        {
+          TK_ERR("Probe brick pool '%s' does not exist.", path.c_str());
+          return false;
+        }
+
+        const std::streamoff size = stream.tellg();
+        if (size <= 0)
+        {
+          TK_ERR("Probe brick pool '%s' is empty.", path.c_str());
+          return false;
+        }
+
+        bytes.resize((size_t) size);
+        stream.seekg(0, std::ios::beg);
+        stream.read(reinterpret_cast<char*>(bytes.data()), (std::streamsize) size);
+        if (!stream.good())
+        {
+          TK_ERR("Probe brick pool '%s' failed while reading.", path.c_str());
+          return false;
+        }
+      }
+    }
+
+    ByteReader reader {bytes.data(), bytes.size(), 0};
+
+    char magic[sizeof(ProbeBrickPoolMagic)] = {0};
+    if (!reader.Read(magic, sizeof(magic)) || std::memcmp(magic, ProbeBrickPoolMagic, sizeof(magic)) != 0)
+    {
+      TK_ERR("Probe brick pool '%s' is not a .pbs file.", path.c_str());
+      return false;
+    }
+
+    uint version     = 0;
+    uint brickProbes = 0;
+    uint slabSize    = 0;
+    if (!reader.Pod(version) || !reader.Pod(brickProbes) || !reader.Pod(slabSize))
+    {
+      TK_ERR("Probe brick pool '%s' ended in its header.", path.c_str());
+      return false;
+    }
+
+    if (version != ProbeBrickPool::CurrentVersion || brickProbes != ProbeBrickPool::BrickProbes ||
+        slabSize != ProbeBrickPool::SlabSize)
+    {
+      TK_ERR("Probe brick pool '%s' is version %u with %u probe bricks and %u texel slabs; this "
+             "build reads version %u with %u and %u.",
+             path.c_str(),
+             version,
+             brickProbes,
+             slabSize,
+             ProbeBrickPool::CurrentVersion,
+             ProbeBrickPool::BrickProbes,
+             ProbeBrickPool::SlabSize);
+      return false;
+    }
+
+    uint grid[6] = {};
+    if (!reader.Read(grid, sizeof(grid)))
+    {
+      TK_ERR("Probe brick pool '%s' ended in its grid.", path.c_str());
+      return false;
+    }
+
+    uint poolDims[3] = {};
+    if (!reader.Read(poolDims, sizeof(poolDims)))
+    {
+      TK_ERR("Probe brick pool '%s' ended in its pool size.", path.c_str());
+      return false;
+    }
+
+    pool.version   = version;
+    pool.probeGrid = UVec3(grid[0], grid[1], grid[2]);
+    pool.brickGrid = UVec3(grid[3], grid[4], grid[5]);
+    pool.poolGrid  = UVec3(poolDims[0], poolDims[1], poolDims[2]);
+
+    if (!reader.Read(glm::value_ptr(pool.transform), sizeof(float) * 16) ||
+        !reader.Read(glm::value_ptr(pool.boxMin), sizeof(float) * 3) ||
+        !reader.Read(glm::value_ptr(pool.boxMax), sizeof(float) * 3))
+    {
+      TK_ERR("Probe brick pool '%s' ended in its transform.", path.c_str());
+      return false;
+    }
+
+    if (pool.probeGrid.x == 0 || pool.probeGrid.y == 0 || pool.probeGrid.z == 0 ||
+        pool.probeGrid != pool.brickGrid * brickProbes)
+    {
+      TK_ERR("Probe brick pool '%s' has a %ux%ux%u grid over a %ux%ux%u brick grid.",
+             path.c_str(),
+             pool.probeGrid.x,
+             pool.probeGrid.y,
+             pool.probeGrid.z,
+             pool.brickGrid.x,
+             pool.brickGrid.y,
+             pool.brickGrid.z);
+      return false;
+    }
+
+    if (pool.poolGrid.x == 0 || pool.poolGrid.y == 0 || pool.poolGrid.z == 0 || pool.PoolTexels() > MaxPoolTexels)
+    {
+      TK_ERR("Probe brick pool '%s' has an unusable %ux%ux%u pool grid.",
+             path.c_str(),
+             pool.poolGrid.x,
+             pool.poolGrid.y,
+             pool.poolGrid.z);
+      return false;
+    }
+
+    uint64 brickCount = 0;
+    if (!reader.Pod(brickCount) || brickCount != (uint64) pool.BrickCount())
+    {
+      TK_ERR("Probe brick pool '%s' declares %llu bricks for a %ux%ux%u brick grid.",
+             path.c_str(),
+             (unsigned long long) brickCount,
+             pool.brickGrid.x,
+             pool.brickGrid.y,
+             pool.brickGrid.z);
+      return false;
+    }
+
+    pool.indirection.resize((size_t) brickCount);
+    if (!reader.Read(pool.indirection.data(), (size_t) brickCount * sizeof(uint)))
+    {
+      TK_ERR("Probe brick pool '%s' ended in its indirection table.", path.c_str());
+      return false;
+    }
+
+    const size_t poolBricks = (size_t) pool.poolGrid.x * pool.poolGrid.y * pool.poolGrid.z;
+    for (uint slot : pool.indirection)
+    {
+      if (slot != ProbeBrickPool::SlotNone && (size_t) slot > poolBricks)
+      {
+        TK_ERR("Probe brick pool '%s' points at slot %u of a %zu brick pool.", path.c_str(), slot, poolBricks);
+        return false;
+      }
+    }
+
+    uint64 poolTexels = 0;
+    if (!reader.Pod(poolTexels) || poolTexels != (uint64) pool.PoolTexels())
+    {
+      TK_ERR("Probe brick pool '%s' declares %llu pool texels, expected %zu.",
+             path.c_str(),
+             (unsigned long long) poolTexels,
+             pool.PoolTexels());
+      return false;
+    }
+
+    pool.pool.resize(pool.PoolTexels() * 4);
+    if (!reader.Read(pool.pool.data(), pool.pool.size() * sizeof(uint16)))
+    {
+      TK_ERR("Probe brick pool '%s' ended in its pool.", path.c_str());
+      return false;
+    }
+
+    return true;
+  }
+
+  Vec3 SampleProbeBrickPoolCPU(const ProbeBrickPool& pool,
+                               const Vec3& worldPos,
+                               const Vec3& geoNormal,
+                               const ProbeBrickSampleParams& params,
+                               float* weightOut)
+  {
+    if (weightOut != nullptr)
+    {
+      *weightOut = 0.0f;
+    }
+
+    if (pool.Empty() || pool.indirection.size() != pool.BrickCount())
+    {
+      return Vec3(0.0f);
+    }
+
+    const Vec3 size = pool.boxMax - pool.boxMin;
+    if (glm::any(glm::lessThanEqual(size, Vec3(0.0f))))
+    {
+      return Vec3(0.0f);
+    }
+
+    const Vec3 grid(pool.probeGrid);
+    const Mat4 invTransform = glm::inverse(pool.transform);
+    const Vec3 local        = Vec3(invTransform * Vec4(worldPos, 1.0f));
+    const Vec3 uvw          = (local - pool.boxMin) / size;
+
+    // The hand off to the sky fades over half a cell at the volume boundary, in cells of the axis
+    // it belongs to. This is also the weight the forward shader blends the probe against the sky
+    // with, so zero outside the box.
+    const Vec3 edgeCells    = glm::min(uvw, Vec3(1.0f) - uvw) * grid;
+    const float weight      = glm::clamp(2.0f * glm::min(edgeCells.x, glm::min(edgeCells.y, edgeCells.z)), 0.0f, 1.0f);
+
+    if (weightOut != nullptr)
+    {
+      *weightOut = weight;
+    }
+
+    if (weight <= 0.0f)
+    {
+      return Vec3(0.0f);
+    }
+
+    const Vec3 nLocal   = glm::normalize(Vec3(invTransform * Vec4(geoNormal, 0.0f)));
+    const Vec3 cellSize = size / grid;
+    const float cell    = glm::min(cellSize.x, glm::min(cellSize.y, cellSize.z));
+
+    // The unshifted lookup is what the normal side test below is defined against, so the offset is
+    // only ever a pre-fix fallback. With PROBE_LEAK_FIX the shader drops it for the same reason.
+    Vec3 uvwSample      = uvw;
+    if (!params.leakFix && params.normalOffset > 0.0f)
+    {
+      const Vec3 reachFrac  = glm::fract(uvw * grid - Vec3(0.5f));
+      float reach           = ProbeAxisReach(nLocal.x, reachFrac.x, params.normalOffset);
+      reach                 = ProbeAxisReach(nLocal.y, reachFrac.y, reach);
+      reach                 = ProbeAxisReach(nLocal.z, reachFrac.z, reach);
+      uvwSample            += nLocal * (reach * glm::dot(cellSize, glm::abs(nLocal))) / size;
+    }
+
+    const Vec3 clamped = glm::clamp(uvwSample, Vec3(0.0f), Vec3(1.0f));
+    glm::ivec3 baseGrid(glm::ivec3(pool.probeGrid) - 1);
+    const Vec3 q = glm::clamp(clamped * grid - Vec3(0.5f), Vec3(0.0f), Vec3(baseGrid));
+    const glm::ivec3 cellIndex(std::floor(q.x), std::floor(q.y), std::floor(q.z));
+    Vec3 frac                = q - Vec3(cellIndex);
+
+    // The slab is chosen by the nearest probe, so a two tap block that straddles a brick face is
+    // read entirely from the slab that owns the near side; the far tap is the slab's border.
+    const glm::ivec3 nearest = glm::clamp(glm::ivec3(glm::round(q)), glm::ivec3(0), baseGrid);
+    const glm::ivec3 brick   = nearest / glm::ivec3((int) ProbeBrickPool::BrickProbes);
+
+    const size_t brickIndex  = BrickIndex(pool.brickGrid, (uint) brick.x, (uint) brick.y, (uint) brick.z);
+    const uint slot = brickIndex < pool.indirection.size() ? pool.indirection[brickIndex] : ProbeBrickPool::SlotNone;
+    if (slot == ProbeBrickPool::SlotNone)
+    {
+      return Vec3(0.0f);
+    }
+
+    const size_t slotIndex = (size_t) slot - 1;
+    const glm::ivec3 poolBrick((int) (slotIndex % pool.poolGrid.x),
+                               (int) ((slotIndex / pool.poolGrid.x) % pool.poolGrid.y),
+                               (int) (slotIndex / ((size_t) pool.poolGrid.x * pool.poolGrid.y)));
+    const glm::ivec3 origin      = poolBrick * (int) ProbeBrickPool::SlabSize;
+    const glm::ivec3 brickOrigin = brick * (int) ProbeBrickPool::BrickProbes;
+    const UVec3 poolTextureSize  = pool.PoolTextureSize();
+
+    Vec3 taps[8];
+    uint16 alphas[8] = {};
+
+    for (int i = 0; i < 8; ++i)
+    {
+      const glm::ivec3 bit(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+      const glm::ivec3 probe = glm::clamp(cellIndex + bit, glm::ivec3(0), baseGrid);
+      const glm::ivec3 rel   = probe - brickOrigin;
+      const glm::ivec3 texel = origin + rel + (int) ProbeBrickPool::BrickBorder;
+
+      ReadPoolTexel(pool.pool, poolTextureSize, texel, taps[i], alphas[i]);
+    }
+
+    uint8 baseMask          = 0;
+    const bool baseCoverage = UnpackProbeAlpha(alphas[0], baseMask);
+
+    if (params.leakFix && baseCoverage)
+    {
+      // A zero bit means geometry stands between this probe and the next one along that axis.
+      // Blending across it is the leak: snap the fraction to the pixel's own side so the surface
+      // reads the probe it can see, not the average of both sides of a wall.
+      for (int axis = 0; axis < 3; ++axis)
+      {
+        if ((baseMask & (1u << (axis * 2 + 1))) == 0)
+        {
+          frac[axis] = frac[axis] < 0.5f ? 0.0f : 1.0f;
+        }
+      }
+    }
+
+    Vec3 sum(0.0f);
+    float weightSum = 0.0f;
+
+    for (int i = 0; i < 8; ++i)
+    {
+      const glm::ivec3 bit(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+      const float trilinear =
+          (bit.x ? frac.x : 1.0f - frac.x) * (bit.y ? frac.y : 1.0f - frac.y) * (bit.z ? frac.z : 1.0f - frac.z);
+
+      uint8 mask          = 0;
+      const bool coverage = UnpackProbeAlpha(alphas[i], mask);
+      if (!coverage || trilinear <= 0.0f)
+      {
+        continue;
+      }
+
+      const glm::ivec3 probe = glm::clamp(cellIndex + bit, glm::ivec3(0), baseGrid);
+      float normalWeight     = 1.0f;
+      if (params.leakFix && params.normalTest)
+      {
+        // In volume local space, against the offset-less surface point and the geometric normal.
+        const Vec3 probeLocal = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
+        const float side      = glm::dot(probeLocal - local, nLocal);
+        normalWeight          = side <= 0.0f ? 0.0f : SmoothStep(0.0f, 0.25f * cell, side);
+      }
+
+      const float tapWeight = trilinear * normalWeight;
+      if (tapWeight <= 0.0f)
+      {
+        continue;
+      }
+
+      sum       += taps[i] * tapWeight;
+      weightSum += tapWeight;
+    }
+
+    if (weightSum <= 1.0e-3f)
+    {
+      return Vec3(0.0f);
+    }
+
+    // Only the DC term travels in the pool; 0.282095 is Y00, the same constant the dense shader
+    // applied to its first coefficient.
+    return (sum / weightSum) * 0.282095f;
+  }
+
+} // namespace ToolKit

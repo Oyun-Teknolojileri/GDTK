@@ -385,7 +385,8 @@ namespace ToolKit
     TypeHalfFloat,
     Target2D,
     TargetCubeMap,
-    Target2DArray
+    Target2DArray,
+    Target3D
   };
 
   /** MSAA sample count. Values represent actual sample counts used by the GPU. */

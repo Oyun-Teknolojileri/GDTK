@@ -1,0 +1,229 @@
+# Light probes: the sparse brick pool
+
+> Working plan for the probe path of the baked diffuse GI. Target branch: `feature/probe-brick-pool`,
+> started from `develop` at `1e2ea11`. The dense `.pgi` probe path is retired; the brick pool is the
+> only probe path in the engine. The old `feature/light-probe-apv` attempt is not merged and not used
+> as a reference.
+
+---
+
+## 0. Where the work stands
+
+| Piece | State | Proof |
+|---|---|---|
+| 3D texture target (`Target3D`, `TextureSettings::Depth`, GL and Vulkan) | done | builds; probe pool capture |
+| `DataTexture` 3D upload and `sampler3D` / `viewType = "3d"` | done | RenderDoc shows `ProbePool` 10x10x10 and `ProbeIndirection` |
+| `.pbs` brick pool format (bordered slab, indirection, packed alpha) | done | `--selftest` round trip |
+| Sparse slot allocation (untraced brick gets no slot) | done | `--selftest` empty brick |
+| Manual eight tap sampling with coverage renormalisation | done | `--selftest` tap addressing / eight taps |
+| Geometric normal side test | done | `--selftest` normal test; acceptance sample below |
+| Six bit visibility mask, packed in alpha, `PROBE_LEAK_FIX` | done | `--selftest` mask / snap |
+| Bake packs the pool brick by brick | done | `ProbeBake` writes `probeladder.pbs` |
+| Editor load/upload/visualise through the pool | done | editor renders and the pool is bound |
+| `.pgi` reader/writer and the dense upload | removed | `ProbeVolume.h` keeps only the bake's dense grid |
+| `--selftest` coverage of the new pieces | done | `ProbeBake.exe --selftest` all pass |
+| Vulkan runtime path | written, not exercised | this tree is configured with `TK_VULKAN=OFF` |
+
+---
+
+## 1. Why a brick pool
+
+The dense path paid 32 bytes per probe: four `RGBA16F` array layers (three colour channels plus a
+coverage layer) for an L1 grid, and the texture was dense even where the bake had nothing worth
+sampling. The pool pays 8 bytes per texel over a bordered 10x10x10 slab per brick, which is about
+15.6 bytes per probe, and a brick with no traced probe pays nothing at all. That is at least a 2x
+saving on any volume and around 4x where the geometry is sparse, which is the case the open-world
+path needs.
+
+The fetch changed shape with it. A hardware trilinear fetch reads eight texels with one filtered
+`texture()` call; the pool reads eight texels with `texelFetch` plus one indirection fetch and does
+the weights by hand. The instruction count is comparable, the bandwidth is lower, and - the reason
+the manual path exists - the weight can carry the coverage, the normal side test and the visibility
+mask, none of which a hardware filter can see.
+
+## 2. The brick and the slab
+
+- A **brick** is 8x8x8 probes. The bake rounds its probe grid up to a whole number of bricks per
+  axis, so a brick is always full and the volume box maps exactly onto the grid.
+- The pool stores a brick as a **10x10x10 bordered slab**. The border holds the neighbouring brick's
+  real edge probe; at the volume boundary it holds the brick's own edge probe (clamped). The
+  eight taps of a trilinear sample therefore never leave one slab.
+- The **indirection** is one `R32F` texel per brick cell, slot zero meaning "no brick". A slot is
+  not packed into a half float: above 2048 an `R16F` rounds the integer to the nearest even number,
+  the shader reads the neighbouring brick, and the artefact is a checkerboard exactly one brick wide.
+- The slab chosen for a sample is the one that owns the probe nearest the sample point, so a two tap
+  block that straddles a brick face reads the far tap from the near slab's border.
+
+## 3. Sparseness
+
+A brick earns a slot only when at least one of its probes was **traced**. A brick whose probes were
+all filled from a neighbour is not stored: its values still reach the neighbouring slabs through
+their borders, so dropping it opens no seam, but the brick itself costs no VRAM. The shader reads a
+zero indirection entry and falls back to the sky there.
+
+Coverage and sparsity are different questions and are encoded separately:
+
+- **Sparsity** is decided from `ProbeVolumeData::valid` (what the bake actually traced).
+- **Coverage** is decided from `ProbeVolumeData::blocked` (what carries a value). A filled probe is
+  covered, because it holds a usable copy; a walled-off probe is not, because reading it as black
+  would darken the cell.
+
+This is what lets a sealed room read as absent rather than black while an open-air brick still
+disappears from VRAM.
+
+## 4. The `.pbs` format
+
+Little endian POD, magic `PBS1`:
+
+```
+magic[4], version, brickProbes, slabSize
+probeGrid.x/y/z, brickGrid.x/y/z
+poolGrid.x/y/z
+transform[16], boxMin[3], boxMax[3]
+uint64 brickCount, uint32 indirection[brickCount]
+uint64 poolTexelCount, uint16 pool[poolTexelCount * 4]
+```
+
+`poolGrid` is the cube rounded packing of the slotted brick count
+(`PackProbeBrickPoolGrid`), so the pool texture is `poolGrid * SlabSize` on each axis. The file is
+read through `FileManager::ReadFileBuffer` when the engine is up, so it travels inside the resource
+pak.
+
+A pool texel is `RGBA16F`:
+
+- **rgb**: the DC spherical harmonic of the probe, already convolved with the clamped cosine and
+  divided by pi - the same quantity the dense path stored in its first coefficient.
+- **a**: `1 + mask / 1024` for a covered probe, zero otherwise. `mask` is six bits, one per axis
+  neighbour, cleared when geometry stands between the probe and that neighbour. FP16 represents 1.0
+  and every `1/1024` step exactly, and `texelFetch` is unfiltered, so the mask round trips lossless
+  with no extra texture, sampler or layer.
+
+## 5. Sampling (`probeGI.shader`)
+
+For a world point and geometric normal:
+
+1. Transform to volume local space, compute `uvw`, the edge fade in cells, and the probe-space
+   coordinate `q`. Outside the box the weight is zero and the sky keeps the pixel.
+2. Choose the slab of the nearest probe, fetch the indirection slot, return sky if it is zero.
+3. Fetch the eight taps with `texelFetch`, addressed relative to the slab origin plus the border.
+4. Recover the six bit mask from tap zero's alpha.
+5. With `PROBE_LEAK_FIX` on:
+   - A tap whose probe sits behind the offset-less surface point gets weight zero:
+     `side = dot(probeLocal - surfaceLocal, nLocal)`, ramped with
+     `smoothstep(0, 0.25 * cell, side)`.
+   - For each axis whose lower probe's +axis bit is zero, snap the fraction to the pixel's own side
+     so no weight crosses the wall.
+6. Weight each tap by `trilinear * coverage * normalWeight` and divide by
+   `max(sum(weights), 1e-3)`. The renormalisation is what makes an uncovered tap behave as an
+   absent probe instead of a black one.
+7. Evaluate the DC term (`0.282095 * rgb`) and scale by the volume intensity.
+
+`NormalOffset` is only used when `PROBE_LEAK_FIX` is 0. The two fixes do not compose: the shift moves
+the whole cell while the side test drops individual probes behind the surface.
+
+`PROBE_LEAK_FIX` is declared in `defaultFragment.shader` as `0,1` and set to 1 by
+`ForwardRenderPass`. Setting it to 0 restores the dense lookup for an A/B.
+
+## 6. Bake
+
+`TraceBakeScene` keeps the existing CPU path tracer, validity/relocation, denoise and fill. It now:
+
+- rounds the requested probe grid up to whole bricks,
+- builds the six bit neighbour visibility once (`BuildNeighbourVisibility`, one ray per probe per
+  axis, boundary bits set because there is no geometry outside the box),
+- fills the untraced probes and marks the blocked ones,
+- packs the dense grid into `ProbeBrickPool` (`BuildProbeBrickPool`), writing the slab borders from
+  the dense grid even when the neighbour brick has no slot.
+
+The bake result carries both the dense grid (bake-side only) and the pool. Only the pool is written
+and uploaded.
+
+## 7. Verification
+
+### 7.1 Build and selftest
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File BuildScripts\build_fast.ps1 -Config Release
+BinRelease\ProbeBake.exe --selftest
+```
+
+`--selftest` covers, besides the existing sky/SH checks:
+
+- alpha packing: all 64 masks survive the FP16 round trip, uncovered reads as zero
+- empty brick counting and slot allocation
+- manual tap addressing inside a brick and across a brick face through the slab border
+- coverage renormalisation, including an eight tap weighted mean with one uncovered tap
+- the normal side test versus the legacy blend
+- the visibility snap versus the legacy blend
+- `.pbs` round trip of the indirection and the pool bytes
+
+### 7.2 Scene bake and sample
+
+```powershell
+$res = C:\Users\Cihan\Documents\TKMyWorkSpace\MultiverseGo\Resources
+BinRelease\ProbeBake.exe --root $res --scene Scenes\probeladder.scene `
+  --out LightProbes\brickpool_test.pbs
+```
+
+`--out` resolves relative to `--root`, the same way the component's `BakeFile` does. A `--sample
+x,y,z,nx,ny,nz` option loads the written `.pbs` back and prints the leak fix and legacy values from
+the CPU mirror, which is how the acceptance can be checked headless:
+
+```
+# The dark side of the 5 cm divider in probeladder, at 0.4 m spacing (box 3.2 m, 8^3 probes).
+--sample 0.83,2.775,-9.2,1,0,0
+  leak fix 0.0000 0.0000 0.0000, legacy 0.0081 0.0064 0.0048
+# The lit side of the same divider.
+--sample 0.77,2.775,-9.2,-1,0,0
+  leak fix 0.0189 0.0152 0.0114, legacy 0.0109 0.0087 0.0065
+```
+
+The dark face darkens and the lit face stops averaging in the dark side: the light stays on the side
+the surface belongs to.
+
+### 7.3 Editor
+
+Open the editor and check `BinRelease\Log.txt` and the console for `Shader compile failed`. The
+editor run through RenderDoc reports the two pool textures as resources of the frame
+(`ProbePool` 10x10x10 `R16G16B16A16_FLOAT`, `ProbeIndirection` 1x1x1 `R32_FLOAT`) and the forward
+pixel stage samples both. Note: on this machine a RenderDoc capture currently crashes the editor
+about a second after the capture is written (a dump lands in `%LOCALAPPDATA%\CrashDumps`); a normal
+editor run is stable, so the capture itself is usable.
+
+Older `.pbs` files in a project are refused by the version check and must be re-baked. The
+`probeladder.scene` used for the checks was re-baked with `LightProbes/probeladder.pbs`.
+
+---
+
+## 8. Things that cost time and are worth not rediscovering
+
+1. **GLSL `clamp` does not take a mixed scalar/vector bound set.** `clamp(vec3, 0.0, vec3)` fails to
+   compile; the min side has to be `vec3(0.0)`. One missing conversion took every PBR material to
+   black, because the whole forward program failed to link.
+2. **`TextureSettings` is initialized positionally in several places.** Inserting `Depth` after
+   `Layers` shifted every trailing `GenerateMipMap` flag by one field. The default `Texture` settings
+   and the prefiltered cubemap both had to gain an explicit `0` for the new field; missing that
+   silently disabled mipmap generation.
+3. **The bake tool's relative `--out` used to resolve against the process working directory.** The
+   scene names its bake relative to `Resources`, so the file written next to the executable was never
+   the one the scene loaded. It now resolves against `--root` and prints the absolute path.
+4. **An old file of the same name is worse than no file.** The version check refuses it, the
+   component logs the failure, and the volume contributes nothing; the scene then looks like the
+   feature was never built. Re-bake before opening.
+5. **A 3D texture's side is not the 2D limit.** The device reports the 2D maximum; GL ES 3.0 only
+   guarantees 2048 for 3D. The pool sides are small (a 32 brick cube is 320 texels), so the capacity
+   presets stay useful, but do not assume the 2D number applies.
+6. **The pool must be uploaded before the indirection.** A table uploaded first can point a frame at
+   slab texels that do not exist yet.
+
+## 9. Open work
+
+- Vulkan was not exercised in this tree (`TK_VULKAN=OFF`); the code paths are written but need a
+  device run.
+- The directional L1 terms are dropped by design: the pool stores the DC term only. If a surface
+  needs directional ambient, the pool needs another texture or a wider texel, which is a different
+  budget decision.
+- The 0.4 m spacing acceptance was checked through the CPU mirror and the bake; the visual
+  acceptance in the editor is still to be walked through on the scene at that spacing.
+- The `feature/light-probe-apv` ladder (levels, budget, streaming) is not part of this slice and was
+  not merged. If it returns, it has to be rebuilt on top of this pool, not beside it.

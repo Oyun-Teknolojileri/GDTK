@@ -487,8 +487,8 @@ namespace ToolKit
     // Layers
     GetAllPaths(LayerPath(""));
 
-    // Light probe bakes. A .pgi is not a Resource: a component names it in a string parameter and
-    // ProbeVolume.cpp loads it, so none of the managers above reports it. Without this walk a
+    // Light probe bakes. A .pbs is not a Resource: a component names it in a string parameter and
+    // ProbeBrickPool.cpp loads it, so none of the managers above reports it. Without this walk a
     // published build keeps its scenes and silently loses its global illumination, because the
     // file they reference never enters the pak.
     for (auto& sceneEntry : GetSceneManager()->m_storage)

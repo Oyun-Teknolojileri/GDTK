@@ -42,7 +42,7 @@ GDTK/
 │   │   └── Scripts/             # Report tooling: .rdc -> json / markdown / PNGs
 │   ├── LightProbeBake/          # CPU path traced diffuse GI bake (static library + ProbeBake CLI)
 │   │   ├── Source/              # Snapshot, triangle BVH, path tracer, SH projection
-│   │   └── Tools/               # ProbeBake.exe, headless bake of one scene to one .pgi
+│   │   └── Tools/               # ProbeBake.exe, headless bake of one scene to one .pbs
 │   ├── CollideAndSlide/         # Convex collision and kinematic movement (compiled INTO the engine)
 │   │   └── Source/              # Hull, shapes, GJK / EPA, solver, body component, character controller
 ├── Templates/
@@ -257,7 +257,7 @@ driver. That is enough for albedo and not for anything else this engine samples 
 out of the instance table lands the object a fraction of a unit from its transform, two instances that stand
 close together round onto each other and fight for the depth, and the occlusion grid's depths come back
 quantized to 1/2048 of the window range, which near the far plane is metres. `Shader::Load` therefore writes
-`precision highp sampler2D / sampler2DArray / samplerCube;` directly after the `#version` line, which is the
+`precision highp sampler2D / sampler2DArray / samplerCube / sampler3D;` directly after the `#version` line, which is the
 one place that sees every shader whole - `HandleShaderIncludes` strips `precision` statements out of included
 files, so a default declared in an include would be lost, and one declared in a shader would not reach the
 samplers its includes declare. `precision highp int` matters for the same reason: a `lowp` int is only
@@ -1096,27 +1096,38 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   Version is the wrong discriminator here: a `m_version == TKV049` check sent every v0.5.0 file into the
   flat reader, which met the `<Object>` element, warned `Unknown material param: Object` and dropped the
   whole param block -- a freshly imported material loaded with nothing but its id and name.
-- **Shader** (Shader.h): supports `VertexShader`, `FragmentShader`, `IncludeShader`. Has `ShaderDefine` + `ShaderDefineArray` for variants. Master vs include shader concept: master defines the entry + variant defines; include has no entry. Each shader has `ShaderResourceArray m_resources` declaring texture/UBO bindings with `ViewType` (`Tex2D`, `Tex2DArray`, `TexCube`) — used by Vulkan to pick the right dummy texture for unbound slots.
+- **Shader** (Shader.h): supports `VertexShader`, `FragmentShader`, `IncludeShader`. Has `ShaderDefine` + `ShaderDefineArray` for variants. Master vs include shader concept: master defines the entry + variant defines; include has no entry. Each shader has `ShaderResourceArray m_resources` declaring texture/UBO bindings with `ViewType` (`Tex2D`, `Tex2DArray`, `TexCube`, `Tex3D`) - used by Vulkan to pick the right dummy texture for unbound slots.
 - **Texture** (Texture.h), **CubeMap** (Texture.h subclass), **RenderTarget** (offscreen target), **Audio**, **Animation** (`Animation.h` + `AnimationControllerComponent`), **Skeleton** (`Skeleton.h` + `SkeletonComponent`), **SpriteSheet**, **Prefab**, **Plugin**.
-- **ProbeVolume** (`ProbeVolume.h`): not an `Object`, a plain struct plus a `.pgi` reader / writer, because
-  the bake lives in `Modules/LightProbeBake` and the runtime lives in the engine. Holds a dense grid
-  (`resolution`), the volume box (`transform`, `boxMin`, `boxMax`), the quality (L1 = 4 or L2 = 9
-  coefficients), the coefficients (`probeCount * coefficientCount * 3` floats, probe major) and a per
-  probe validity mask. The coefficients are the irradiance divided by pi and already convolved with the
-  clamped cosine, i.e. the same quantity `Hdri::m_diffuseEnvMap` holds, which is what lets the shader
-  multiply albedo with either. `ProbeBake.exe` (`--selftest` for the analytic checks) writes it.
+- **ProbeVolume** (`ProbeVolume.h`): not an `Object`, a plain struct that is the bake's dense working set,
+  because the bake lives in `Modules/LightProbeBake` and needs a regular grid to fill, denoise and
+  cast its axis rays on. Holds a dense grid (`resolution`), the volume box (`transform`, `boxMin`,
+  `boxMax`), the quality (L1 = 4 or L2 = 9 coefficients), the coefficients
+  (`probeCount * coefficientCount * 3` floats, probe major) and a per probe validity mask. The
+  coefficients are the irradiance divided by pi and already convolved with the clamped cosine, i.e.
+  the same quantity `Hdri::m_diffuseEnvMap` holds, which is what lets the shader multiply albedo with
+  either. `ProbeBake.exe` (`--selftest` for the analytic checks) runs the bake.
+
+  **`ProbeBrickPool` (`ProbeBrickPool.h`)** is the only probe representation the GPU sees, and the
+  `.pbs` format it travels in. A brick is 8x8x8 probes and the pool stores it as a bordered
+  10x10x10 RGBA16F slab: the border holds the neighbouring brick's real edge probe (the brick's own
+  edge at the volume boundary), so the eight taps of a trilinear sample never leave one slab. rgb is
+  the DC harmonic, alpha is `1 + mask / 1024` (the six bit neighbour visibility mask) or zero for a
+  probe that carries no value. The indirection is a separate R32F 3D texture, one texel per brick
+  cell, slot zero meaning "no brick". The bake packs a `ProbeBrickPool` from its dense grid and the
+  runtime never builds the dense grid again; the `.pgi` reader and writer are retired.
 
   The grid is dense but not every probe is traced. `ProbeTraceRadius` (entity, component and
   `BakeRequest`, in cells, `--sparse` on the CLI) keeps the bake to the probes within that distance
   of some surface: nothing samples a probe in open air directly, the shader interpolates for
   surfaces, and a surface sits within a cell diagonal of the probes it reads, so a probe farther out
   is filled from its nearest traced neighbour instead. The mask is the record of what was traced -
-  a filled probe keeps a zero in it - which is also what the editor's point view draws, so the
-  points that appear are the ones the bake actually sampled, coloured by the irradiance they hold.
-  `VisualiseProbeStatus` colours the same grid by what the bake did with each probe instead: green
-  for one that carries its own value, blue for a neighbour's copy, red for one the shader drops.
-  That is how a bake's holes and the walls it straddles read off the frame, and it is the difference
-  between drawing what was measured and drawing the grid. Zero traces every probe.
+  a filled probe keeps a zero in it - and the brick pool decides its sparsity from it: a brick with
+  no traced probe at all earns no pool slot. The editor's point view reads the same pool back, so
+  the points that appear are the ones a slotted brick actually holds. `VisualiseProbeStatus` colours
+  them by coverage instead: green for a probe that carries a value (traced or filled, the pool does
+  not keep the difference) and red for one the shader drops. That is how a bake's holes and the
+  walls it straddles read off the frame, and it is the difference between drawing what was measured
+  and drawing the grid. Zero traces every probe.
 
   Being far from a surface is not the only reason a probe is not worth tracing. The cells are laid
   out without looking at the geometry, so a probe can land inside a wall, and light measured there is
@@ -1144,11 +1155,11 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   side.
 
   What is left - 12047 probes there, 18% of the buried ones - has no position light can be measured
-  at, and that is where the validity mask does its work. The probe is not traced, the mask records it
-  as walled off, and the file keeps its zero; the shader then drops it through the coverage layer and
-  renormalises onto the probes around it that do hold a value (probeGI.shader), so the cell reads as
-  absent rather than as black. Nothing is invented for it: an average of its neighbours would have to
-  come from one side of the wall or the other, and that is the leak this stage removes.
+  at, and that is where the coverage does its work. The probe is not traced, the mask records it as
+  walled off, and the pool writes its alpha as zero; the shader then drops it and renormalises onto
+  the probes around it that do hold a value (probeGI.shader), so the cell reads as absent rather
+  than as black. Nothing is invented for it: an average of its neighbours would have to come from
+  one side of the wall or the other, and that is the leak this stage removes.
 
   Openness is the last thing the bake measures and the first thing a grid this coarse can not
   express: a probe sees its own surroundings from its cell centre, while the surface next to it sees
@@ -1163,9 +1174,10 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   coefficients, so it costs nothing at runtime and no format changed; changing the strength is a
   re-bake.
 
-  The runtime half is `NormalOffset`, which shifts the lookup along the surface normal so the
-  trilinear footprint stays on the side the pixel belongs to. It is what keeps a thin wall from
-  blending its two sides at the surfaces that straddle them, and it needs no rebuild of the bake.
+  The runtime half used to be `NormalOffset`, which shifted the lookup along the surface normal so
+  the trilinear footprint stayed on the side the pixel belonged to. It is retired as the primary fix
+  (see the geometric side test below) but kept as the pre-fix A/B path: with `PROBE_LEAK_FIX` at 0
+  the shift still runs, and setting it to 0 is what reproduces the dense lookup.
 
   Filling is for the shader, not for the view. It interpolates the grid trilinearly and has no
   notion of a probe being valid, so a skipped probe left at zero would pull every surface that
@@ -1191,17 +1203,16 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   in the same open space, so the blur is doing its job. `closedbox` reads 0.000000 across its
   interior with eight passes either way.
 
-  The sparsity is in the file and not only in the bake. A filled probe is a copy of a traced one, so
-  `.pgi` version 3 stores the mask (a bit per probe), the blocked mask, and the traced coefficient
-  rows only; `LoadProbeVolume` puts the copies back with `FillUntracedProbes`, which is the same pass
-  - and the same values - the bake ran before it wrote. The fill reads the two masks and the traced
-  rows, never another filled probe, so it is idempotent and the reloaded grid is bit identical to
-  the one the bake held. `ms-box` at 16x8x16 with `--sparse 2` is 98 KB of coefficients down to 37 KB
-  of file; a bake that traces every probe still saves the seven eighths of the mask that a byte per
-  probe spent. A file from an older layout is refused with a message rather than migrated: the bake
-  is the migration. The texture stays dense either way: the shader addresses the grid
-  arithmetically and has no structure to look a probe up in, so the VRAM a volume costs is unchanged
-  by any of this.
+  The sparsity is in the file and in the VRAM. The bake packs its dense grid into `ProbeBrickPool`
+  and a brick with no traced probe gets no slot: its indirection entry stays zero and `probeGI.shader`
+  falls back to the sky there. The bricks that do get a slot pay 8 bytes per texel for a bordered
+  10x10x10 slab, i.e. about 15.6 bytes per probe against the dense path's 32 (four RGBA16F layers),
+  and an empty brick is free - at least a 2x saving everywhere, around 4x in sparse geometry. The
+  border still carries the untraced neighbour's filled value, so dropping an air brick opens no seam;
+  it only stops paying for light nothing samples. The running time cost is comparable: eight
+  `texelFetch` taps and one indirection read instead of roughly eight filtered `texture()` calls, with
+  less bandwidth. A file from an older layout is refused with a message rather than migrated: the bake
+  is the migration.
 
   Each material's albedo and emissive come from its maps when it carries them -- the mean of the
   texture, linearized, because a probe only sees the radiance a surface carries per unit area -- and
@@ -1215,66 +1226,61 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   Bvh occlusion test walks past it through `BakeScene::materialsPassingLight`, so a glass facade
   stops being a wall. Transmittance is not modelled: a blended surface passes light whole.
 
-  The runtime half is `LightProbeVolumeComponent` (`ToolKit/Components/`), which loads the file, keeps
-  the L1 grid in one four layer `RGBA16F` `DataTexture` (one array layer per colour channel plus a
-  coverage layer, see `probeGI.shader`) and registers itself in `Scene::m_probeVolumeCache`.
+  The runtime half is `LightProbeVolumeComponent` (`ToolKit/Components/`), which loads the `.pbs`
+  brick pool, uploads two 3D textures and registers itself in `Scene::m_probeVolumeCache`.
   `RenderJobProcessor::AssignEnvironment` gives each job the smallest baked volume containing it, the
-  job carries it as `RenderJob::ProbeVolume`, and `Renderer::SetDataTextures` binds the array texture at
-  slot 6 and fills the `probe*` block of the `PerDrawData` UBO. `probeGI.shader` evaluates the four L1
-  coefficients and `IBLPBR` (`ibl.shader`) reports the sky's diffuse through an out parameter, which
-  `defaultFragment.shader` swaps for the probe where the volume is active; the specular term keeps
-  coming from the sky and the local volume cubemaps.
+  job carries it as `RenderJob::ProbeVolume`, and `Renderer::FeedUniforms` binds the pool and the
+  indirection at slots 6 and 15 and fills the `probe*` block of the `PerDrawData` UBO. The pool is
+  uploaded first, then the indirection: a frame that reads the table must already see the bricks it
+  names. `probeGI.shader` evaluates the DC term and `IBLPBR` (`ibl.shader`) reports the sky's diffuse
+  through an out parameter, which `defaultFragment.shader` swaps for the probe where the volume is
+  active; the specular term keeps coming from the sky and the local volume cubemaps.
 
-  The coverage layer is what makes a blocked probe harmless instead of black. Its red channel is one
-  where the probe holds a value and zero where the bake left it at zero, and the sampled irradiance is
-  divided by the sampled coverage at the same address with the same filter - the trilinear weight of
-  the probes that carry something, which is the same as dropping the empty ones and renormalising the
-  rest. Unreal's volumetric lightmap and Unity's adaptive probe volumes do the same, and it is what
-  lets the bake leave a walled-off probe at zero instead of copying a value through a wall. It rides
-  in the array rather than in a texture of its own because the forward program already declares
-  samplers up to slot 14 and GL ES 3.0 only guarantees sixteen units: eight more bytes per probe is
-  the cheaper of the two, and a brick structure takes them back.
+  Coverage rides in the pool alpha instead of a fourth array layer. Alpha is zero where the bake
+  left a probe without a value, so the shader drops that tap; the surviving taps are renormalised by
+  the sum of their weights (`max(sum(w), 1e-3)`), which is the same as dropping the empty probes and
+  dividing by the weight that is left. Unreal's volumetric lightmap and Unity's adaptive probe
+  volumes do the same, and it is what lets the bake leave a walled-off probe at zero instead of
+  copying a value through a wall. The same channel carries the visibility mask as
+  `1 + mask / 1024`: FP16 represents 1.0 and every `1/1024` step exactly, and a `texelFetch` is not
+  filtered, so the six bits come back lossless with no extra texture, sampler or array layer.
 
-  That layer is only uploaded when the volume needs it. A bake with no walled-off probe uploads three
-  layers instead of four, which is a quarter of the texture, and sets `probeParams.w` to zero;
-  `probeGI.shader` then reads the coverage as one and never samples the layer that is not there. The
-  flag fits in `probeParams.w`, which was unused, so the saving costs no sampler and no unit.
+  The sampler is nearest and the trilinear weights are computed by hand from eight `texelFetch` taps.
+  A hardware filter could not see the coverage, the side test or the mask, and the packed alpha needs
+  the unfiltered fetch to stay exact. The slab is chosen by the probe nearest the sample, so a two
+  tap block that straddles a brick face stays in one slab: the tap across the face is that slab's
+  border texel, which already holds the neighbour's real edge probe. The taps are clamped at the
+  volume boundary, and the edge fade is still measured from the unshifted position in cells of each
+  axis.
 
-  The lookup is offset along the surface normal before it is sampled, which is what keeps a surface
-  next to a wall from reading the probes on the far side of it. The filter reaches one cell past the
-  sample point, so the share of the far side a wall of thickness `t` over a spacing `s` contributes is
-  about `max(0, 1 - t / s - offset)`: with no offset a paper thin wall carries half the outside light
-  and a wall a full cell thick carries none. `NormalOffset` (per volume, in cells, 0 to 2 by 0.25,
-  default 0.25) caps that term. The cap is in cells because the cost of a large offset is cell
-  relative - one cell is ten centimetres on a 0.1 m volume and four metres on a 4 m one - so a far
-  field volume stays at half a cell while an interior one needs a full cell to clear a thin wall. It
-  is a shading time value, so changing it needs no re-bake, and it rides in `probeRes.w`, which was
-  free.
+  The primary leak fix is now geometric and per tap, behind `PROBE_LEAK_FIX` (declared in
+  `defaultFragment.shader`, set to 1 by `ForwardRenderPass`; 0 is the retired lookup for an A/B).
+  For each of the eight taps the shader computes `side = dot(probeLocal - surfaceLocal, nLocal)` in
+  volume local space, against the offset-less surface point and the normalised geometric normal. A
+  probe behind the surface gets weight zero; the weight ramps in over a quarter cell
+  (`smoothstep(0, 0.25 * cell, side)`) so the cut does not facet. With the define on the
+  `NormalOffset` shift is left off - the two do not compose, one moves the whole cell and the other
+  drops probes behind the surface - and `NormalOffset` remains as the pre-fix path.
 
-  How far the lookup actually moves inside that cap is the cell's business, not the pixel's: the
-  offset that changes which of the eight probes the filter reads is the distance to the corner of the
-  cell on the side the normal points at, which `ProbeAxisReach` computes per axis as `gap / normal`
-  and the smallest of the three wins. A flat offset overshot that corner - past it the lookup reads
-  the next cell, so a pixel near the far corner was handed light from further away than the pixel is.
-  With the reach measured per cell, half a cell clears a wall for a pixel in the middle of a cell and
-  a quarter is already enough for one near its edge. The offset is built in the volume's local space
-  from the interpolated surface normal (`v_worldNormal`, never the normal mapped one: a bump would
-  push the lookup into the geometry it was meant to leave). The edge fade keeps using the unshifted
-  position, so a volume's coverage does not shrink with the offset and its border does not fall back
-  to the sky.
+  The second half of the fix is the neighbour mask. The bake casts one deterministic ray from every
+  probe to each of its six axis neighbours and clears the bit when geometry stands between them; the
+  shader reads the lower probe's +axis bit and, when it is zero, stops blending along that axis and
+  snaps the fraction to the pixel's own side. A blend across a wall was how a closed room kept a
+  sheen of the light outside it, and it now reads the probe on the side the surface belongs to.
 
-  A volume uploads as a 2D array of `res.x` by `res.y * res.z` texels, so a grid only fits a device
-  whose largest texture side covers both. `ProbeCapacity` picks that side by device class - 2048 is
-  the GL ES 3.0 minimum, 4096 a typical phone, 8192 a high end one, 16384 a desktop GPU, 32768 the
-  largest current desktop parts report - and is mirrored on the `LightProbe` entity with the rest of
-  the bake settings. A grid over it is **refused**, not scaled down: `ProbeGridAdvice` names the
-  smallest capacity that would hold it and, when a spacing also does, the `ProbeSpacing` that
-  shrinks the grid into the selected one - the spacing is found by bisecting the same rounding and
-  per axis clamp the bake uses, so the number it prints is the number that works. A bake that
-  quietly covers a coarser grid than the settings say is wrong in a way the inspector cannot show,
-  and bisecting the spacing by hand is what the advice exists to save. `ProbeBake` carries the same
-  check as `--capacity` and refuses with the numbers. The load-time device limit check stays as the
-  backstop for a file baked for a machine with a larger texture side.
+  The pool and the indirection are 3D textures, so a grid fits a device when
+  `poolGrid * SlabSize` and the brick grid are both within its largest 3D texture side.
+  `ProbeCapacity` picks that side by device class - 2048 is the GL ES 3.0 minimum, 4096 a typical
+  phone, 8192 a high end one, 16384 a desktop GPU, 32768 the largest current desktop parts report -
+  and is mirrored on the `LightProbe` entity with the rest of the bake settings. A grid over it is
+  **refused**, not scaled down: `ProbeGridAdvice` names the smallest capacity that would hold it
+  and, when a spacing also does, the `ProbeSpacing` that shrinks the grid into the selected one -
+  the spacing is found by bisecting the same rounding and per axis clamp the bake uses, so the
+  number it prints is the number that works. A bake that quietly covers a coarser grid than the
+  settings say is wrong in a way the inspector cannot show, and bisecting the spacing by hand is
+  what the advice exists to save. `ProbeBake` carries the same check as `--capacity` and refuses
+  with the numbers. The load-time device limit check stays as the backstop for a file baked for a
+  machine with a larger texture side.
 
   **The authoring half.** A `LightProbe` entity (`ToolKit/Entities/LightProbe.h`) owns a volume the
   way a primitive owns its mesh: it creates the component through the object factory, so an editor
@@ -1287,7 +1293,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   local space.
 
   The bake itself is editor side: `EditorLightProbeVolumeComponent` runs `LightProbeBake::Bake` on a
-  thread of its own with a progress callback and a cancel token, writes the `.pgi` and reloads it.
+  thread of its own with a progress callback and a cancel token, writes the `.pbs` and reloads it.
   The per frame tick that joins that thread comes from `LightProbeVolumeComponent::Update`, which
   `Scene::Update` calls next to the `Init` it already ran - deliberately not from the main thread
   task queue, because a poll that re-schedules itself from inside a task extends the frame's task
@@ -1354,6 +1360,14 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   internal format comes from `TextureSettings::InternalFormat`, so the same blocks upload as
   `GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM` for an albedo and `GL_COMPRESSED_RGBA_BPTC_UNORM` for a
   normal or metallic-roughness map after `Material::MakeSureItsDataTexture` flips it to linear.
+
+  A third target shape is **`Target3D`**. `TextureSettings::Depth` carries the slice count,
+  `Texture::GetGpuDataSize` and the VRAM accounting multiply by it, GL creates a `GL_TEXTURE_3D` and
+  uploads the volume in one `glTexSubImage3D`, Vulkan allocates a `VK_IMAGE_TYPE_3D` image with a 3D
+  view and copies the volume in one region, and a shader declares the sampler as
+  `viewType = "3d"` so an unbound slot falls back to the 3D dummy. The probe pool and its indirection
+  are the two users, and the sampler is nearest there because both hold packed indices, not filtered
+  colour.
 
   The other direction, writing a container, is `TextureCompression.h`: Import and the pack step encode
   through it. It compiles on desktop only - Web and Android link `TextureCompressionStub.cpp` instead,
@@ -2318,8 +2332,8 @@ written. `GenerateOffsetTableForPakFiles` no longer caches a missing pak, and `C
 
 **Not everything a scene references is a `Resource`.** The path set comes from the resource managers
 (`GetAllUsedResourcePaths`) plus `ExtraFiles.txt`, and a light probe volume is neither: a
-`LightProbeVolumeComponent` names its `.pgi` in a string parameter. The pack step walks the loaded
-scenes for those components and adds the file, and `LoadProbeVolume` reads through
+`LightProbeVolumeComponent` names its `.pbs` in a string parameter. The pack step walks the loaded
+scenes for those components and adds the file, and `LoadProbeBrickPool` reads through
 `FileManager::ReadFileBuffer` instead of an `ifstream`, so the bake travels inside the pak like every
 other resource. The editor is not the host that proves this - it sets `m_ignorePakFile` and reads
 loose files (`Editor/Source/main.cpp`, and the Launcher does the same), while the game template
@@ -2690,7 +2704,7 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Editor API for modules (console commands, console output) | `Editor/Source/EditorApi.h` |
 | Frame capture request hook (game code) | `ToolKit/Source/FrameCapture.h` |
 | Capture and its report tool (capture -> .rdc -> json / markdown / PNGs) | `Modules/RenderDoc/README.md` |
-| Baked probe volume data + `.pgi` file format | `ToolKit/Resources/ProbeVolume.h` |
+| Baked probe data (dense bake grid + `.pbs` brick pool format) | `ToolKit/Resources/ProbeVolume.h`, `ToolKit/Resources/ProbeBrickPool.h` |
 | Probe bake entry point (snapshot, BVH, path tracer) | `Modules/LightProbeBake/Source/LightProbeBake.h` |
 | Open work collected from the retired plan docs | `gdtk-overview.md` 16 |
 | Host / platform glue (exec paths, shortcuts, app icon) | `ToolKit/Common/PlatformHelper.h` |
@@ -2741,14 +2755,16 @@ diamond. A parameter track on a material that several entities share has no warn
 menu has no `Show in Dope Sheet`. Optional: per channel parameter rows in the curve view, and parameter
 tracks that follow a clip fade (`ApplyParamTracks` gets no blend factor today).
 
-**Diffuse GI / probe volume.** The push out of geometry is bounded by `maxRelocationWorld`, so a probe
-buried deeper than the reach keeps the value it measured inside the wall, and one that lands on the
-wrong side of a thin wall leaks a little. Denoising lifts some probes sealed in a closed room and
-`ProbeBake` has no `--verify`. The bakes on disk (`MultiverseGo/Resources/LightProbes`) were written by
-an interim build as version 4, which the current loader refuses - they need a re-bake. A bake carries
-no settings hash, so an out of date bake looks current. No quality setting reaches the
-published Web build, there is no fit to selection or probe budget, and Phase 5 (dynamic probes) is
-untouched. The brick / APV path lives on `feature/light-probe-apv` with its own plan.
+**Diffuse GI / probe volume.** The sparse brick pool replaced the dense `.pgi` path: the bake packs
+`ProbeBrickPool` and the forward pass samples the bordered slabs through the indirection (see 6.3 and
+`light-probe-apv-plan.md`). The push out of geometry is still bounded by `maxRelocationWorld`, so a
+probe buried deeper than the reach keeps the value it measured inside the wall, and denoising can lift
+some probes sealed in a closed room. All bakes on disk from before this change are refused by the
+version check and need a re-bake; the `MultiverseGo` probes used for the checks were re-baked. A bake
+still carries no settings hash, so an out of date bake looks current, and there is no fit to selection
+or probe budget. The Vulkan pool path is written but this tree is configured with `TK_VULKAN=OFF`, so
+it has not been run on a device; the pool carries the DC term only, which is a deliberate budget
+decision. Phase 5 (dynamic probes) is untouched.
 
 **Texture compression.** Phases 0-4 shipped (see 5.2, 6.3 and 11). Open: the forced RGBA32 fallback was
 never exercised on desktop GL, there is no visual matrix for checker / arrow / normal / alpha cutout

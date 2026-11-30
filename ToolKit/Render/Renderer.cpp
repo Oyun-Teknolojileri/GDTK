@@ -1206,39 +1206,46 @@ namespace ToolKit
     m_drawCommand.SetProbeVolumeEnabled(false);
     m_drawCommand.SetProbeVolumeIntensity(0.0f);
     m_drawCommand.SetProbeVolumeAmbientOcclusion(1.0f);
-    m_drawCommand.SetProbeVolumeCoverage(false);
 
     LightProbeVolumeComponent* probeComp = job.ProbeVolume;
     if (probeComp != nullptr && probeComp->EnsureShaderTextures())
     {
-      const int slot     = m_currentProgram->GetTextureSlot("s_probeSH");
-      DataTexturePtr tex = probeComp->GetShaderTexture();
+      const int poolSlot             = m_currentProgram->GetTextureSlot("s_probePool");
+      const int indirectionSlot      = m_currentProgram->GetTextureSlot("s_probeIndirection");
+      DataTexturePtr poolTexture     = probeComp->GetPoolTexture();
+      DataTexturePtr indirectionTex  = probeComp->GetIndirectionTexture();
 
-      if (slot != -1 && tex != nullptr)
+      if (poolSlot != -1 && indirectionSlot != -1 && poolTexture != nullptr &&
+          indirectionTex != nullptr)
       {
-        SetTexture((ubyte) slot, tex);
+        // Pool first, then the table that addresses it: a frame that reads the indirection with a
+        // new slot list must already have the bricks those slots name.
+        SetTexture((ubyte) poolSlot, poolTexture);
+        SetTexture((ubyte) indirectionSlot, indirectionTex);
 
-        const ProbeVolumeData& data = probeComp->GetProbeData();
-        const Vec3 half             = probeComp->GetSizeVal() * 0.5f;
+        const ProbeBrickPool& bricks = probeComp->GetBrickPool();
+        const Vec3 half              = probeComp->GetSizeVal() * 0.5f;
 
         if (!m_loggedProbeBinding)
         {
           m_loggedProbeBinding = true;
           GetLogger()->Log(LogType::Memo,
-                           "Light probe volume: bound %ux%ux%u probes to slot %d.",
-                           data.resolution.x,
-                           data.resolution.y,
-                           data.resolution.z,
-                           slot);
+                           "Light probe volume: bound %ux%ux%u probes as %zu bricks to slots %d and "
+                           "%d.",
+                           bricks.probeGrid.x,
+                           bricks.probeGrid.y,
+                           bricks.probeGrid.z,
+                           bricks.SlottedBrickCount(),
+                           poolSlot,
+                           indirectionSlot);
         }
 
         m_drawCommand.SetProbeVolumeEnabled(true);
         m_drawCommand.SetProbeVolumeIntensity(probeComp->GetIntensityVal());
         m_drawCommand.SetProbeVolumeAmbientOcclusion(probeComp->GetAmbientOcclusionStrengthVal());
-        m_drawCommand.SetProbeVolumeCoverage(probeComp->HasCoverageLayer());
         m_drawCommand.SetProbeVolumeMin(probeComp->GetPositionOffsetVal() - half);
         m_drawCommand.SetProbeVolumeMax(probeComp->GetPositionOffsetVal() + half);
-        m_drawCommand.SetProbeVolumeResolution(Vec3(data.resolution), probeComp->GetNormalOffsetVal());
+        m_drawCommand.SetProbeVolumeResolution(Vec3(bricks.probeGrid), probeComp->GetNormalOffsetVal());
 
         // The bakes were traced in world space, so the box is the only thing that needs the
         // volume transform: the coefficients are already oriented.
@@ -1376,8 +1383,9 @@ namespace ToolKit
       return nullptr;
     }
 
+    const bool is3D    = viewType == ShaderResource::ViewType::Tex3D;
     const bool isArray = viewType == ShaderResource::ViewType::Tex2DArray;
-    TexturePtr& target = isArray ? m_defaultTexArray : m_defaultTex2D;
+    TexturePtr& target = is3D ? m_defaultTex3D : (isArray ? m_defaultTexArray : m_defaultTex2D);
     if (target == nullptr)
     {
       // Black opaque is what a sampler reads with nothing bound; matching that value keeps the
@@ -1385,7 +1393,8 @@ namespace ToolKit
       uint8 pixel[4] = {0, 0, 0, 255};
 
       TextureSettings settings;
-      settings.Target         = isArray ? GraphicTypes::Target2DArray : GraphicTypes::Target2D;
+      settings.Target = is3D ? GraphicTypes::Target3D
+                              : (isArray ? GraphicTypes::Target2DArray : GraphicTypes::Target2D);
       settings.WarpS          = GraphicTypes::UVClampToEdge;
       settings.WarpT          = GraphicTypes::UVClampToEdge;
       settings.WarpR          = GraphicTypes::UVClampToEdge;
@@ -1395,9 +1404,10 @@ namespace ToolKit
       settings.Format         = GraphicTypes::FormatRGBA;
       settings.Type           = GraphicTypes::TypeUnsignedByte;
       settings.Layers         = isArray ? 1 : 0;
+      settings.Depth          = is3D ? 1 : 0;
 
       DataTexturePtr tex = MakeNewPtr<DataTexture>();
-      tex->NativeConstruct(1, 1, settings, isArray ? "DefaultBlackArray" : "DefaultBlack");
+      tex->NativeConstruct(1, 1, settings, is3D ? "DefaultBlack3D" : (isArray ? "DefaultBlackArray" : "DefaultBlack"));
       tex->Init(pixel);
       target = tex;
     }
@@ -1522,8 +1532,10 @@ namespace ToolKit
                            GraphicTypes::FormatRGBA,
                            GraphicTypes::TypeFloat,
                            MsaaSampleCount::x0,
-                           0,
-                           true};
+                           0,    // Layers
+                           0,    // Depth (3D only)
+                           true  // GenerateMipMap: the prefilter samples every level
+    };
 
     // Assigning minFilter inside the brace list above would land it on WarpS: both are GraphicTypes,
     // so the mistake compiles. It left MinFilter at its UVRepeat default, i.e. GL_REPEAT on GL, which

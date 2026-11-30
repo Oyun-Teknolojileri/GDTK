@@ -10,24 +10,23 @@
  *
  * Headless front end for the light probe baker.
  *
- * Boots ToolKit with the null backend, loads one scene and writes one `.pgi`. This is the path
- * a CI box takes; the editor calls the library directly instead.
+ * Boots ToolKit with the null backend, loads one scene and writes one `.pbs` brick pool. This is the
+ * path a CI box takes; the editor calls the library directly instead.
  */
-
-#include "LightProbeBake.h"
-
-#include "PathTracer.h"
-#include "Sh.h"
 
 #include "Common/PlatformHelper.h"
 #include "FileManager.h"
+#include "LightProbeBake.h"
 #include "Logger.h"
+#include "PathTracer.h"
 #include "RenderSystem.h"
 #include "Scene.h"
+#include "Sh.h"
 #include "ToolKit.h"
 
 #include <SDL.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -87,17 +86,13 @@ namespace ToolKit
         scene.sky.top = scene.sky.middle = scene.sky.bottom = Vec3(1.0f);
 
         const TraceContext context {&scene, 0};
-        const Sh9 sh = project(scene, context, 8192, 11);
+        const Sh9 sh          = project(scene, context, 8192, 11);
 
         const Vec3 normals[3] = {Vec3(0, 1, 0), Vec3(1, 0, 0), glm::normalize(Vec3(1, 1, 1))};
         for (const Vec3& normal : normals)
         {
           const Vec3 value = ShEvaluate(sh, normal);
-          printf("[selftest] uniform sky, n=(%.2f %.2f %.2f) -> %.4f\n",
-                 normal.x,
-                 normal.y,
-                 normal.z,
-                 value.x);
+          printf("[selftest] uniform sky, n=(%.2f %.2f %.2f) -> %.4f\n", normal.x, normal.y, normal.z, value.x);
 
           if (std::abs(value.x - 1.0f) > 0.05f)
           {
@@ -121,18 +116,18 @@ namespace ToolKit
         quad.p0 = Vec3(-10.0f, 2.0f, -10.0f);
         quad.p1 = Vec3(10.0f, 2.0f, -10.0f);
         quad.p2 = Vec3(10.0f, 2.0f, 10.0f);
-        quad.n0 = quad.n1 = quad.n2 = Vec3(0.0f, -1.0f, 0.0f);
-        quad.material = 0;
+        quad.n0 = quad.n1 = quad.n2     = Vec3(0.0f, -1.0f, 0.0f);
+        quad.material                   = 0;
 
-        Triangle quad2 = quad;
-        quad2.p0       = Vec3(10.0f, 2.0f, 10.0f);
-        quad2.p2       = Vec3(-10.0f, 2.0f, -10.0f);
+        Triangle quad2                  = quad;
+        quad2.p0                        = Vec3(10.0f, 2.0f, 10.0f);
+        quad2.p2                        = Vec3(-10.0f, 2.0f, -10.0f);
 
         std::vector<Triangle> triangles = {quad, quad2};
         scene.bvh.Build(std::move(triangles));
 
         const TraceContext context {&scene, 1};
-        const Sh9 sh = project(scene, context, 8192, 23);
+        const Sh9 sh    = project(scene, context, 8192, 23);
 
         const Vec3 up   = ShEvaluate(sh, Vec3(0.0f, 1.0f, 0.0f));
         const Vec3 down = ShEvaluate(sh, Vec3(0.0f, -1.0f, 0.0f));
@@ -188,31 +183,299 @@ namespace ToolKit
         }
       }
 
+      // 4. The packed pool alpha. Every one of the 64 visibility masks has to survive the FP16
+      // round trip exactly, and an uncovered probe has to read back as zero.
+      {
+        int maskFailures = 0;
+        for (uint mask = 0; mask < 64; ++mask)
+        {
+          const uint16 packed = PackProbeAlpha(true, (uint8) mask);
+          uint8 back          = 255;
+          const bool coverage = UnpackProbeAlpha(packed, back);
+          if (!coverage || back != mask)
+          {
+            maskFailures++;
+          }
+        }
+
+        uint8 emptyMask    = 123;
+        const uint16 empty = PackProbeAlpha(false, 63);
+        if (UnpackProbeAlpha(empty, emptyMask) || ProbeFloatFromHalf(empty) != 0.0f)
+        {
+          maskFailures++;
+        }
+
+        printf("[selftest] probe alpha packing: %s\n", maskFailures == 0 ? "passed" : "FAILED");
+        if (maskFailures != 0)
+        {
+          printf("[selftest] FAIL: %d masks did not survive the FP16 pack.\n", maskFailures);
+          failures++;
+        }
+      }
+
+      // A synthetic grid whose DC term is the probe's lattice position, so a sample's expected value
+      // is written out by hand: half floats hold these integers exactly.
+      const auto makeGrid = [](const UVec3& resolution) -> ProbeVolumeData
+      {
+        ProbeVolumeData data;
+        data.resolution    = resolution;
+        data.quality       = ProbeVolumeQuality::L1;
+        data.boxMin        = Vec3(0.0f);
+        data.boxMax        = Vec3((float) resolution.x, (float) resolution.y, (float) resolution.z);
+
+        const size_t count = data.ProbeCount();
+        data.coefficients.assign(count * 12, 0.0f);
+        data.valid.assign(count, 1);
+        data.blocked.assign(count, 0);
+
+        for (uint z = 0; z < resolution.z; ++z)
+        {
+          for (uint y = 0; y < resolution.y; ++y)
+          {
+            for (uint x = 0; x < resolution.x; ++x)
+            {
+              const size_t probe                = ((size_t) z * resolution.y + y) * resolution.x + x;
+              data.coefficients[probe * 12 + 0] = (float) x + 0.5f;
+              data.coefficients[probe * 12 + 1] = (float) y + 0.5f;
+              data.coefficients[probe * 12 + 2] = (float) z + 0.5f;
+            }
+          }
+        }
+
+        return data;
+      };
+
+      const auto probeIndex = [](const UVec3& resolution, uint x, uint y, uint z) -> size_t
+      { return ((size_t) z * resolution.y + y) * resolution.x + x; };
+
+      const auto expectClose = [&](const char* name, float value, float expected, float tolerance) -> void
+      {
+        if (std::abs(value - expected) > tolerance)
+        {
+          printf("[selftest] FAIL: %s is %.4f, expected %.4f.\n", name, value, expected);
+          failures++;
+        }
+      };
+
+      // 5. Sparseness: a brick with no traced probe earns no slot, and its probes still reach a
+      // neighbour's slab through the border.
+      ProbeVolumeData sparseGrid = makeGrid(UVec3(16, 8, 8));
+      for (size_t probe = 0; probe < sparseGrid.ProbeCount(); ++probe)
+      {
+        const uint x            = (uint) (probe % sparseGrid.resolution.x);
+        sparseGrid.valid[probe] = x < 8 ? 1 : 0;
+      }
+
+      ProbeBrickPool sparsePool;
+      String sparseError;
+      {
+        const size_t empty = CountEmptyProbeBricks(sparseGrid);
+        const bool built   = BuildProbeBrickPool(sparseGrid, std::vector<uint8>(), sparsePool, sparseError);
+
+        printf("[selftest] empty bricks: %zu, build %s, %zu of %zu slotted, pool grid %ux%ux%u\n",
+               empty,
+               built ? "ok" : sparseError.c_str(),
+               sparsePool.SlottedBrickCount(),
+               sparsePool.BrickCount(),
+               sparsePool.poolGrid.x,
+               sparsePool.poolGrid.y,
+               sparsePool.poolGrid.z);
+
+        if (empty != 1 || !built || sparsePool.SlottedBrickCount() != 1 || sparsePool.BrickCount() != 2 ||
+            sparsePool.indirection[1] != ProbeBrickPool::SlotNone || sparsePool.poolGrid != UVec3(1, 1, 1))
+        {
+          printf("[selftest] FAIL: a fully untraced brick must not own a pool slot.\n");
+          failures++;
+        }
+      }
+
+      // 6. Manual tap addressing: a sample at a probe centre reads that probe, and a sample between
+      // two probes on a brick face reads the near slab's border, not a second slab.
+      {
+        ProbeBrickSampleParams params;
+        params.leakFix    = false;
+
+        float weight      = 0.0f;
+        const Vec3 center = SampleProbeBrickPoolCPU(sparsePool, Vec3(4.5f, 3.5f, 3.5f), Vec3(0, 1, 0), params, &weight);
+        expectClose("probe centre tap", center.x, 4.5f * 0.282095f, 1.0e-4f);
+        expectClose("probe centre tap y", center.y, 3.5f * 0.282095f, 1.0e-4f);
+        if (weight <= 0.0f)
+        {
+          printf("[selftest] FAIL: a sample inside the box has to keep a volume weight.\n");
+          failures++;
+        }
+
+        // World 7.9 is 0.4 of the way from probe 7 to probe 8, which is the first probe of the
+        // untraced brick. The right border of brick 0 has to carry probe 8's value.
+        const Vec3 across = SampleProbeBrickPoolCPU(sparsePool, Vec3(7.9f, 3.5f, 3.5f), Vec3(0, 1, 0), params);
+        expectClose("brick border tap", across.x, (0.6f * 7.5f + 0.4f * 8.5f) * 0.282095f, 1.0e-4f);
+      }
+
+      // 7. Coverage renormalisation: an uncovered tap contributes nothing and the rest divide by
+      // the weight that is left, not by the full trilinear weight.
+      {
+        ProbeVolumeData grid                               = makeGrid(UVec3(8, 8, 8));
+        grid.blocked[probeIndex(grid.resolution, 3, 3, 3)] = 1;
+
+        ProbeBrickPool pool;
+        String error;
+        if (!BuildProbeBrickPool(grid, std::vector<uint8>(), pool, error))
+        {
+          printf("[selftest] FAIL: the renormalisation grid did not pack: %s\n", error.c_str());
+          failures++;
+        }
+        else
+        {
+          ProbeBrickSampleParams params;
+          params.leakFix   = false;
+
+          // World 3.9 is 0.4 from probe 3 to probe 4; probe 3 is uncovered.
+          const Vec3 value = SampleProbeBrickPoolCPU(pool, Vec3(3.9f, 3.5f, 3.5f), Vec3(0, 1, 0), params);
+          expectClose("coverage renormalisation", value.x, 4.5f * 0.282095f, 1.0e-4f);
+
+          // Eight taps, one of them uncovered: the expected value is the weighted mean of the
+          // remaining seven, written out here rather than read back from the sampler.
+          ProbeVolumeData full                               = makeGrid(UVec3(8, 8, 8));
+          full.blocked[probeIndex(full.resolution, 3, 3, 3)] = 1;
+
+          ProbeBrickPool fullPool;
+          if (BuildProbeBrickPool(full, std::vector<uint8>(), fullPool, error))
+          {
+            const Vec3 p = SampleProbeBrickPoolCPU(fullPool, Vec3(3.75f, 3.75f, 3.75f), Vec3(0, 1, 0), params);
+
+            Vec3 sum(0.0f);
+            float weightSum = 0.0f;
+            for (int tap = 0; tap < 8; ++tap)
+            {
+              const int bx = tap & 1;
+              const int by = (tap >> 1) & 1;
+              const int bz = (tap >> 2) & 1;
+              if (bx == 0 && by == 0 && bz == 0)
+              {
+                continue; // The probed texel at (3, 3, 3) is uncovered.
+              }
+
+              const float w  = (bx ? 0.25f : 0.75f) * (by ? 0.25f : 0.75f) * (bz ? 0.25f : 0.75f);
+              sum.x         += ((float) (3 + bx) + 0.5f) * w;
+              weightSum     += w;
+            }
+
+            expectClose("eight tap renormalisation", p.x, (sum.x / weightSum) * 0.282095f, 1.0e-4f);
+          }
+          else
+          {
+            printf("[selftest] FAIL: the eight tap grid did not pack: %s\n", error.c_str());
+            failures++;
+          }
+        }
+      }
+
+      // 8. Normal side test: a probe behind the geometric normal is dropped, and the visible one is
+      // renormalised to full weight.
+      {
+        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
+        ProbeBrickPool pool;
+        String error;
+        if (!BuildProbeBrickPool(grid, std::vector<uint8>(), pool, error))
+        {
+          printf("[selftest] FAIL: the normal test grid did not pack: %s\n", error.c_str());
+          failures++;
+        }
+        else
+        {
+          ProbeBrickSampleParams leak;
+          leak.leakFix   = true;
+          const Vec3 lit = SampleProbeBrickPoolCPU(pool, Vec3(4.2f, 3.5f, 3.5f), Vec3(1, 0, 0), leak);
+          expectClose("normal side test", lit.x, 4.5f * 0.282095f, 1.0e-4f);
+
+          ProbeBrickSampleParams legacy;
+          legacy.leakFix = false;
+          const Vec3 old = SampleProbeBrickPoolCPU(pool, Vec3(4.2f, 3.5f, 3.5f), Vec3(1, 0, 0), legacy);
+          expectClose("normal test off blends", old.x, (0.3f * 3.5f + 0.7f * 4.5f) * 0.282095f, 1.0e-4f);
+        }
+      }
+
+      // 9. Visibility snap: a clear +x bit on the lower probe stops the blend across that axis and
+      // the pixel snaps to its own side.
+      {
+        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
+        std::vector<uint8> visibility(grid.ProbeCount(), 0x3fu);
+        visibility[probeIndex(grid.resolution, 3, 3, 3)] = 0x3fu & (uint8) ~(1u << 1);
+
+        ProbeBrickPool pool;
+        String error;
+        if (!BuildProbeBrickPool(grid, visibility, pool, error))
+        {
+          printf("[selftest] FAIL: the visibility grid did not pack: %s\n", error.c_str());
+          failures++;
+        }
+        else
+        {
+          ProbeBrickSampleParams leak;
+          leak.leakFix       = true;
+          leak.normalTest    = false;
+          const Vec3 snapped = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(0, 1, 0), leak);
+          expectClose("visibility snap", snapped.x, 4.5f * 0.282095f, 1.0e-4f);
+
+          ProbeBrickSampleParams legacy;
+          legacy.leakFix = false;
+          const Vec3 old = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(0, 1, 0), legacy);
+          expectClose("visibility snap off blends", old.x, (0.5f * 3.5f + 0.5f * 4.5f) * 0.282095f, 1.0e-4f);
+        }
+      }
+
+      // 10. The .pbs round trip: every byte of the indirection and the pool has to come back.
+      {
+        const std::filesystem::path path =
+            std::filesystem::temp_directory_path() / "gdtk_probe_brick_pool_selftest.pbs";
+
+        ProbeBrickPool reloaded;
+        const bool saved  = SaveProbeBrickPool(path.string(), sparsePool);
+        const bool loaded = saved && LoadProbeBrickPool(path.string(), reloaded);
+
+        std::error_code removeError;
+        std::filesystem::remove(path, removeError);
+
+        const bool same = loaded && reloaded.probeGrid == sparsePool.probeGrid &&
+                          reloaded.brickGrid == sparsePool.brickGrid && reloaded.poolGrid == sparsePool.poolGrid &&
+                          reloaded.indirection == sparsePool.indirection && reloaded.pool == sparsePool.pool;
+
+        printf("[selftest] .pbs round trip: %s\n", same ? "passed" : "FAILED");
+        if (!same)
+        {
+          printf("[selftest] FAIL: the brick pool did not round trip through '%s'.\n", path.string().c_str());
+          failures++;
+        }
+      }
+
       printf("[selftest] %s\n", failures == 0 ? "passed" : "FAILED");
       return failures == 0 ? 0 : 1;
     }
 
     void PrintUsage()
     {
-      printf("Usage: ProbeBake --root <resources> --scene <file> --out <file.pgi> [options]\n");
+      printf("Usage: ProbeBake --root <resources> --scene <file> --out <file.pbs> [options]\n");
       printf("\n");
       printf("  --root <dir>       Resource root of the project (its Resources folder).\n");
       printf("  --scene <path>     Scene file, relative to the resource root.\n");
-      printf("  --out <path>       Output .pgi path.\n");
-      printf("  --res <x,y,z>      Probes per axis. Default 8,4,8.\n");
+      printf("  --out <path>       Output .pbs brick pool path, relative to the resource root.\n");
+      printf("  --res <x,y,z>      Probes per axis, rounded up to whole 8 probe bricks. Default 8,4,8.\n");
       printf("  --samples <n>      Paths per probe. Default 512.\n");
       printf("  --bounces <n>      Surface bounces per path. Default 4.\n");
       printf("  --box <minx,miny,minz,maxx,maxy,maxz>\n");
       printf("                     World space volume box. Default: the scene bounds, padded.\n");
-      printf("  --quality <l1|l2>  Coefficients stored per probe. Default l1.\n");
+      printf("  --sample <x,y,z,nx,ny,nz>\n");
+      printf("                     After the round trip, sample the loaded pool at that point and\n");
+      printf("                     print the leak fix and legacy values side by side.\n");
+      printf("  --quality <l1|l2>  Coefficients the bake projects. The pool uploads DC only. Default l1.\n");
       printf("  --seed <n>         Sampling seed. Default 0.\n");
       printf("  --denoise <n>      Grid relaxation passes after tracing. Default 2, 0 keeps raw.\n");
       printf("  --sparse <cells>   Trace only the probes within this many cells of a surface and\n");
       printf("                     fill the rest from a neighbour. Default 2, 0 traces them all.\n");
       printf("  --visibility <n>   Dim a probe that sees less than its neighbours do, 0 to 1.\n");
       printf("                     Default 0 keeps what the trace measured.\n");
-      printf("  --capacity <n>     Largest texture side the target device allows, in texels. The\n");
-      printf("                     grid is refused if it does not fit. Default 16384.\n");
+      printf("  --capacity <n>     Largest 3D texture side the target device allows, in texels. The\n");
+      printf("                     pool is refused if it does not fit. Default 16384.\n");
     }
 
     bool ParseFloat3(const char* text, Vec3& out)
@@ -244,8 +507,8 @@ namespace ToolKit
     bool ParseFloat6(const char* text, Vec3& min, Vec3& max)
     {
       float values[6] = {};
-      if (sscanf(text, "%f,%f,%f,%f,%f,%f", &values[0], &values[1], &values[2], &values[3],
-                 &values[4], &values[5]) != 6)
+      if (sscanf(text, "%f,%f,%f,%f,%f,%f", &values[0], &values[1], &values[2], &values[3], &values[4], &values[5]) !=
+          6)
       {
         return false;
       }
@@ -265,8 +528,12 @@ namespace ToolKit
     LightProbeBake::BakeRequest request;
     bool boxGiven = false;
 
+    Vec3 samplePosition(0.0f);
+    Vec3 sampleNormal(0.0f, 1.0f, 0.0f);
+    bool sampleGiven = false;
+
     /** Texture side the bake's grid has to fit; the editor carries this per volume as ProbeCapacity. */
-    int capacity = 16384;
+    int capacity     = 16384;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -408,6 +675,16 @@ namespace ToolKit
         }
         boxGiven = true;
       }
+      else if (flag == "--sample")
+      {
+        const char* value = next("--sample");
+        if (value == nullptr || !ParseFloat6(value, samplePosition, sampleNormal))
+        {
+          printf("--sample expects x,y,z,nx,ny,nz.\n");
+          return 1;
+        }
+        sampleGiven = true;
+      }
       else
       {
         printf("Unknown argument '%s'.\n", flag.c_str());
@@ -422,23 +699,30 @@ namespace ToolKit
       return 1;
     }
 
-    // The volume uploads as a 2D array of res.x by res.y * res.z texels, so the grid has to fit the
-    // texture side the target device allows. Refused rather than scaled: the caller asked for these
-    // numbers, and a bake of a grid it did not ask for is the kind of surprise that costs a day.
+    // The grid is rounded up to whole bricks by the trace, so the capacity check runs on the
+    // rounded grid: the pool texture is poolGrid * SlabSize texels wide and the indirection is one
+    // texel per brick, so the wider of the two is what has to fit the device's 3D texture side.
     {
-      const size_t height = (size_t) request.resolution.y * request.resolution.z;
-      const size_t needed = std::max((size_t) request.resolution.x, height);
+      const uint brickProbes = ProbeBrickPool::BrickProbes;
+      const UVec3 resolution(((request.resolution.x + brickProbes - 1) / brickProbes) * brickProbes,
+                             ((request.resolution.y + brickProbes - 1) / brickProbes) * brickProbes,
+                             ((request.resolution.z + brickProbes - 1) / brickProbes) * brickProbes);
+      const UVec3 brickGrid = resolution / brickProbes;
+      const size_t bricks =
+          (size_t) resolution.x * resolution.y * resolution.z / ((size_t) brickProbes * brickProbes * brickProbes);
+      const UVec3 poolGrid = PackProbeBrickPoolGrid(bricks);
+      const uint needed    = glm::max(glm::max(poolGrid.x, glm::max(poolGrid.y, poolGrid.z)) * ProbeBrickPool::SlabSize,
+                                   glm::max(brickGrid.x, glm::max(brickGrid.y, brickGrid.z)));
+
       if (needed > (size_t) capacity)
       {
-        printf("--res %ux%ux%u needs a %zu texel texture side, capacity is %d.\n",
+        printf("--res %ux%ux%u needs a %u texel 3D texture side for its brick pool, capacity is %d.\n",
                request.resolution.x,
                request.resolution.y,
                request.resolution.z,
                needed,
                capacity);
-        printf("A cubic grid fits %d probes per axis at this capacity; pass a coarser --res, or a "
-               "larger --capacity for the device you bake for.\n",
-               (int) std::sqrt((double) capacity));
+        printf("Pass a coarser --res, or a larger --capacity for the device you bake for.\n");
         return 1;
       }
     }
@@ -514,11 +798,10 @@ namespace ToolKit
     {
       const BoundingBox& bounds = scene->GetSceneBoundary();
       const Vec3 extent         = bounds.max - bounds.min;
-      const float padding       = glm::max(glm::max(extent.x, glm::max(extent.y, extent.z)) * 0.02f,
-                                     0.1f);
+      const float padding       = glm::max(glm::max(extent.x, glm::max(extent.y, extent.z)) * 0.02f, 0.1f);
 
-      request.boxMin = Vec3(bounds.min) - Vec3(padding);
-      request.boxMax = Vec3(bounds.max) + Vec3(padding);
+      request.boxMin            = Vec3(bounds.min) - Vec3(padding);
+      request.boxMax            = Vec3(bounds.max) + Vec3(padding);
 
       TK_LOG("Probe bake: fitted the volume to the scene bounds, %.2f x %.2f x %.2f.",
              request.boxMax.x - request.boxMin.x,
@@ -535,65 +818,114 @@ namespace ToolKit
       return 1;
     }
 
+    // A relative output path is relative to the resource root, the same folder the scene was named
+    // against and the folder the component's BakeFile resolves to. Left relative to the process
+    // working directory it would land outside the project and the scene would never find it.
+    if (!std::filesystem::path(outFile).is_absolute())
+    {
+      outFile = ConcatPaths({resourceRoot, outFile});
+    }
     NormalizePathInplace(outFile);
-    if (!SaveProbeVolume(outFile, result.data))
+
+    if (!SaveProbeBrickPool(outFile, result.bricks))
     {
       printf("Could not write '%s'.\n", outFile.c_str());
       return 1;
     }
 
-    // The file size rather than the grid's: the writer stores the traced probes only, and the
-    // number a project actually carries around is the one on disk.
+    // The file size rather than the pool's: the writer stores one indirection table and the slabs
+    // of the bricks that earned a slot, and the number a project actually carries is the one on disk.
     std::error_code sizeError;
     const auto fileBytes = std::filesystem::file_size(outFile, sizeError);
 
-    printf("Wrote %s: %ux%ux%u probes, %u traced, %u filled, %u left zero, %.2f s, %.1f KB.\n",
+    printf("Wrote %s: %ux%ux%u probes, %u bricks (%u slotted, %u empty), %u traced, %u filled, "
+           "%u left zero, %.2f s, %.1f KB.\n",
            outFile.c_str(),
-           result.data.resolution.x,
-           result.data.resolution.y,
-           result.data.resolution.z,
+           result.bricks.probeGrid.x,
+           result.bricks.probeGrid.y,
+           result.bricks.probeGrid.z,
+           (uint) result.bricks.BrickCount(),
+           result.slottedBricks,
+           result.emptyBricks,
            result.validProbes,
            result.filledProbes,
            result.invalidProbes,
            result.seconds,
            sizeError ? 0.0 : (double) fileBytes / 1024.0);
 
-    // Round trip check: the runtime reads what this writes, so a file that does not load back
-    // is a failure worth catching here and not in the editor. The coefficients are compared and
-    // not only the extents: the fill that puts the skipped probes back runs on both sides, and it
-    // is the only reason this file can leave them out.
-    ProbeVolumeData reloaded;
-    if (!LoadProbeVolume(outFile, reloaded))
+    // Round trip check: the runtime reads what this writes, so a file that does not load back is a
+    // failure worth catching here and not in the editor. The payload is compared byte for byte,
+    // not only the extents: the pool is half floats and the indirection decides which slab a
+    // brick reads, so a single wrong entry is exactly the kind of bug the shader would hide.
+    ProbeBrickPool reloaded;
+    if (!LoadProbeBrickPool(outFile, reloaded))
     {
       printf("The written file does not load back.\n");
       return 1;
     }
 
-    const bool sameGrid = reloaded.resolution == result.data.resolution &&
-                          reloaded.quality == result.data.quality &&
-                          reloaded.coefficients.size() == result.data.coefficients.size() &&
-                          reloaded.valid.size() == result.data.valid.size();
+    const bool sameGrid = reloaded.probeGrid == result.bricks.probeGrid &&
+                          reloaded.brickGrid == result.bricks.brickGrid && reloaded.poolGrid == result.bricks.poolGrid;
     if (!sameGrid)
     {
       printf("The written file loads back with a different grid.\n");
       return 1;
     }
 
-    if (reloaded.valid != result.data.valid)
+    if (reloaded.indirection != result.bricks.indirection)
     {
-      printf("The written file loads back with a different trace mask.\n");
+      printf("The written file loads back with a different indirection table.\n");
       return 1;
     }
 
-    if (std::memcmp(reloaded.coefficients.data(),
-                    result.data.coefficients.data(),
-                    reloaded.coefficients.size() * sizeof(float)) != 0)
+    if (reloaded.pool != result.bricks.pool)
     {
-      printf("The written file loads back with different coefficients.\n");
+      printf("The written file loads back with different pool bytes.\n");
+      return 1;
+    }
+
+    if (std::memcmp(glm::value_ptr(reloaded.transform), glm::value_ptr(result.bricks.transform), sizeof(float) * 16) !=
+            0 ||
+        std::memcmp(glm::value_ptr(reloaded.boxMin), glm::value_ptr(result.bricks.boxMin), sizeof(float) * 3) != 0 ||
+        std::memcmp(glm::value_ptr(reloaded.boxMax), glm::value_ptr(result.bricks.boxMax), sizeof(float) * 3) != 0)
+    {
+      printf("The written file loads back with a different box.\n");
       return 1;
     }
 
     printf("Round trip check passed.\n");
+
+    // Sample the file that was just read back, not the in-memory bake: this is the end to end
+    // check that the .pbs bytes, the indirection, the slab borders and the CPU mirror of the
+    // shader agree. The leak fix and the retired lookup are printed side by side for an A/B.
+    if (sampleGiven)
+    {
+      ProbeBrickSampleParams leak;
+      leak.leakFix = true;
+
+      ProbeBrickSampleParams legacy;
+      legacy.leakFix = false;
+
+      float weight   = 0.0f;
+      const Vec3 lit = SampleProbeBrickPoolCPU(reloaded, samplePosition, sampleNormal, leak, &weight);
+      const Vec3 old = SampleProbeBrickPoolCPU(reloaded, samplePosition, sampleNormal, legacy);
+
+      printf("Sample (%.3f %.3f %.3f) n (%.2f %.2f %.2f): leak fix %.4f %.4f %.4f (weight %.3f), "
+             "legacy %.4f %.4f %.4f.\n",
+             samplePosition.x,
+             samplePosition.y,
+             samplePosition.z,
+             sampleNormal.x,
+             sampleNormal.y,
+             sampleNormal.z,
+             lit.x,
+             lit.y,
+             lit.z,
+             weight,
+             old.x,
+             old.y,
+             old.z);
+    }
 
     return 0;
   }

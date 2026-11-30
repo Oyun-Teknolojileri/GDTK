@@ -85,8 +85,10 @@ namespace ToolKit
                   GraphicTypes::FormatRGBA,
                   GraphicTypes::TypeUnsignedByte,
                   MsaaSampleCount::x0,
-                  -1,
-                  true};
+                  -1,   // Layers
+                  0,    // Depth (3D only)
+                  true  // GenerateMipMap
+    };
   }
 
   Texture::Texture(const String& file) : Texture() { SetFile(file); }
@@ -281,6 +283,11 @@ namespace ToolKit
       assert(m_settings.Layers > 0 && "Layer count must be greater than 0");
       Stats::RemoveVRAMUsageInBytes(gpuBytes * m_settings.Layers);
     }
+    else if (m_settings.Target == GraphicTypes::Target3D)
+    {
+      assert(m_settings.Depth > 0 && "Depth must be greater than 0");
+      Stats::RemoveVRAMUsageInBytes(gpuBytes * m_settings.Depth);
+    }
     else if (m_settings.Target == GraphicTypes::TargetCubeMap)
     {
       Stats::RemoveVRAMUsageInBytes(gpuBytes * 6);
@@ -472,6 +479,10 @@ namespace ToolKit
     {
       gpuBytes *= (uint64) m_settings.Layers;
     }
+    else if (m_settings.Target == GraphicTypes::Target3D && m_settings.Depth > 0)
+    {
+      gpuBytes *= (uint64) m_settings.Depth;
+    }
     Stats::AddVRAMUsageInBytes(gpuBytes);
 
     m_loaded    = true;
@@ -503,6 +514,10 @@ namespace ToolKit
     if (m_settings.Target == GraphicTypes::Target2DArray && m_settings.Layers > 0)
     {
       gpuBytes *= (uint64) m_settings.Layers;
+    }
+    else if (m_settings.Target == GraphicTypes::Target3D && m_settings.Depth > 0)
+    {
+      gpuBytes *= (uint64) m_settings.Depth;
     }
     Stats::RemoveVRAMUsageInBytes(gpuBytes);
 
@@ -1083,6 +1098,12 @@ namespace ToolKit
       assert(m_settings.Layers > 0 && "Layer count must be at least 1");
       backend->ApplyTextureSettings(this);
       Stats::AddVRAMUsageInBytes(pixelCount * BytesOfFormat(m_settings.InternalFormat) * m_settings.Layers);
+    }
+    else if (m_settings.Target == GraphicTypes::Target3D)
+    {
+      assert(m_settings.Depth > 0 && "Depth must be at least 1");
+      backend->ApplyTextureSettings(this);
+      Stats::AddVRAMUsageInBytes(pixelCount * BytesOfFormat(m_settings.InternalFormat) * m_settings.Depth);
     }
 
     m_initiated = true;

@@ -10,15 +10,18 @@
 /**
  * @file LightProbeVolumeComponent.h
  *
- * Owns one baked probe volume and the textures the forward pass samples.
+ * Owns one baked probe brick pool and the two 3D textures the forward pass samples.
  *
  * The component is data and upload only: the bake itself lives in `Modules/LightProbeBake`, and
  * a component that has never been baked (no file, or a file that fails to load) contributes
  * nothing, so a scene without a bake renders exactly as it did before the feature existed.
+ *
+ * The probe path is a sparse brick pool and nothing else. The dense `.pgi` array the engine used
+ * to upload is retired; `ProbeBrickPool` is the only representation the GPU ever sees.
  */
 
 #include "Component.h"
-#include "ProbeVolume.h"
+#include "ProbeBrickPool.h"
 
 namespace ToolKit
 {
@@ -53,27 +56,32 @@ namespace ToolKit
     const BoundingBox& GetBoundingBox();
     void InvalidateSpatialCaches();
 
-    /** Reads `BakeFile` into m_data. Safe to call repeatedly; a missing file clears the bake. */
+    /** Reads `BakeFile` into m_bricks. Safe to call repeatedly; a missing file clears the bake. */
     bool LoadBake();
     void UnloadBake();
 
-    /** True when the component holds coefficient data that can be uploaded. */
-    bool IsBaked() const { return !m_data.coefficients.empty(); }
+    /** True when the component holds a brick pool with at least one slotted brick. */
+    bool IsBaked() const { return m_baked; }
 
     /**
-     * Creates or refreshes the shader texture from the L1 subset of the bake.
-     * Has to run on the render thread, because it creates GPU textures.
+     * Creates or refreshes the pool and indirection 3D textures from the loaded brick pool.
+     * Has to run on the render thread, because it creates GPU textures. The pool is uploaded
+     * before the indirection table: a frame that reads the table must already have the bricks it
+     * names.
      * @return False when there is nothing to upload.
      */
     bool EnsureShaderTextures();
 
-    const ProbeVolumeData& GetProbeData() const { return m_data; }
+    const ProbeBrickPool& GetBrickPool() const { return m_bricks; }
 
-    /** The slice stacked coefficient array, or null before EnsureShaderTextures. */
-    DataTexturePtr GetShaderTexture() const;
+    /** The RGBA16F brick pool texture, or null before EnsureShaderTextures. */
+    DataTexturePtr GetPoolTexture() const { return m_poolTexture; }
+
+    /** The R32F brick indirection texture, or null before EnsureShaderTextures. */
+    DataTexturePtr GetIndirectionTexture() const { return m_indirectionTexture; }
 
     /**
-     * Probe grid a bake would produce for the current box and spacing, capped per axis only.
+     * Probe grid a bake would produce for the current box and spacing, rounded up to whole bricks.
      *
      * Whether it fits the chosen ProbeCapacity is a separate question, answered by ProbeGridFits:
      * the bake refuses a grid that does not, instead of silently covering a smaller one.
@@ -83,7 +91,10 @@ namespace ToolKit
     /** Largest texture side the selected ProbeCapacity allows, in texels. */
     int ProbeCapacityTexels() const;
 
-    /** True when the grid needs no more than the selected capacity on either texture side. */
+    /**
+     * True when the pool and indirection textures this grid needs are within the selected
+     * capacity on every axis.
+     */
     bool ProbeGridFits(const UVec3& resolution) const;
 
     /** Grid a spacing produces: the box divided by it, rounded and clamped per axis. */
@@ -107,13 +118,9 @@ namespace ToolKit
      */
     String ProbeGridAdvice(const UVec3& resolution) const;
 
-    /** True when the uploaded texture carries the coverage layer; false means every probe has a
-     *  value and the shader treats the coverage as one. */
-    bool HasCoverageLayer() const { return m_coverageLayer; }
-
     /**
      * Bake file relative to the resource root, including the default it would be baked to.
-     * an empty BakeFile resolves to `LightProbes/<scene name>.pgi`, which is what the editor's
+     * An empty BakeFile resolves to `LightProbes/<scene name>.pbs`, which is what the editor's
      * Bake button writes and the pack step then finds.
      */
     String ResolveBakeFile();
@@ -241,10 +248,10 @@ namespace ToolKit
 
    private:
     BoundingBox m_boundingBoxCache;
-    ProbeVolumeData m_data;
+    ProbeBrickPool m_bricks;
 
     /**
-     * The BakeFile value the coefficients in m_data were read from.
+     * The BakeFile value the brick pool in m_bricks was read from.
      *
      * A parameter setter fires its callbacks whether or not the value changed, and a LightProbe
      * entity mirrors every one of its parameters into this component on any edit - so the BakeFile
@@ -253,12 +260,11 @@ namespace ToolKit
      */
     String m_loadedBakeFile;
 
-    /** Channel major L1 storage: array layer k holds component k of coefficients 0..3. */
-    DataTexturePtr m_shTexture;
+    /** Pool first, then the indirection that addresses it; see EnsureShaderTextures. */
+    DataTexturePtr m_poolTexture;
+    DataTexturePtr m_indirectionTexture;
     bool m_texturesValid = false;
-
-    /** True when the uploaded texture has the fourth, coverage, layer; see HasCoverageLayer. */
-    bool m_coverageLayer = false;
+    bool m_baked         = false;
     bool m_initialized   = false;
   };
 

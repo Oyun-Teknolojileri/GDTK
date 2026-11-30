@@ -2,51 +2,45 @@
 	<type name = "includeShader" />
 	<include name = "vulkanCompatInc.shader" />
 	<include name = "perDrawDataInc.shader" />
-	<texture slot = "6" name = "s_probeSH" viewType = "2darray" />
+	<texture slot = "6" name = "s_probePool" viewType = "3d" />
+	<texture slot = "15" name = "s_probeIndirection" viewType = "3d" />
 	<source>
 	<!--
 
 #ifndef PROBE_GI_SHADER
 #define PROBE_GI_SHADER
 
-// Baked diffuse global illumination from a light probe volume.
+// Baked diffuse global illumination from a sparse light probe brick pool.
 //
-// The bake stores, per probe, the irradiance arriving there divided by pi and expanded in
-// spherical harmonics (see ToolKit/Resources/ProbeVolume.h). The runtime keeps the four L1
-// coefficients, which is the low frequency part a diffuse surface can respond to.
+// The bake stores, per probe, the irradiance arriving there divided by pi, expanded in spherical
+// harmonics and reduced to the DC term. A brick is 8x8x8 probes and the pool keeps it as a bordered
+// 10x10x10 slab of RGBA16F texels (see ToolKit/Resources/ProbeBrickPool.h). rgb is the DC term and
+// alpha is one plus the packed six bit neighbour visibility mask divided by 1024; alpha zero means
+// the probe carries no value at all and is dropped instead of being read as black.
 //
-// Storage is channel major: one array layer per colour channel, each layer holding the four
-// coefficients of that channel in rgba. The volume's z slices are stacked vertically inside a layer,
-// so a slice is a block of `res.y` rows and the bilinear fetch interpolates x and y for free; z is
-// interpolated by hand between two slices, and `ty` is clamped inside its slice so the filter
-// never reaches into the neighbouring one.
+// Two 3D textures carry the pool: the brick slabs (slot 6) and one R32F texel per brick cell saying
+// which slab holds it (slot 15). Slot zero means the brick is empty and the pixel falls back to the
+// sky; that is the sparseness the pool exists for.
 //
-// A fourth layer is uploaded only when the bake had probes it could not reach: its red channel is
-// the coverage of the probe, one where the bake gave it a value, zero where geometry stood between
-// it and every traced neighbour. A probe left at zero would darken every surface that shares its
-// cell, so the sampled irradiance is divided by the sampled coverage - the trilinear weight of the
-// probes that do hold something, which is the same as dropping the empty ones and renormalising the
-// rest. A volume with nothing walled off is uploaded with three layers and probeParams.w is zero,
-// which makes the coverage one and saves a quarter of the texture. The unbound default of the
-// sampler is white, so a program that never binds a volume keeps reading coverage one.
+// The sampler is NEAREST on purpose. The eight taps below are fetched with texelFetch and weighted
+// by hand, because the weight carries a coverage test, a normal side test and a visibility mask that
+// a hardware filter could not see. The alpha packing relies on it too: FP16 represents 1 + mask/1024
+// exactly for all 64 masks, and only an unfiltered fetch keeps that exactness.
 
-TK_SAMPLER_BINDING(6) uniform sampler2DArray s_probeSH;
+#ifndef PROBE_LEAK_FIX
+#define PROBE_LEAK_FIX 0
+#endif
 
-vec4 SampleProbeSliceChannel(float x, float ty, float z, float resY, float resZ, int channel)
-{
-	float v = (z * resY + ty) / (resY * resZ);
-	return texture(s_probeSH, vec3(x, v, float(channel)));
-}
+TK_SAMPLER_BINDING(6) uniform sampler3D s_probePool;
+TK_SAMPLER_BINDING(15) uniform sampler3D s_probeIndirection;
 
-float SampleProbeCoverage(float x, float ty, float z, float resY, float resZ)
-{
-	float v = (z * resY + ty) / (resY * resZ);
-	return texture(s_probeSH, vec3(x, v, 3.0)).r;
-}
+const int PROBE_BRICK_PROBES = 8;
+const int PROBE_BRICK_SLAB   = 10;
+const int PROBE_BRICK_BORDER = 1;
 
 // Cells to travel along one axis before the filter's fractional coordinate on that axis reaches the
-// corner of the cell on the side the normal points at. A component near zero never crosses, so it
-// leaves the cap alone and the axis that does cross is the one that decides.
+// corner of the cell on the side the normal points at. Only the retired, unshifted lookup uses this;
+// PROBE_LEAK_FIX replaces the offset with the geometric side test below.
 float ProbeAxisReach(float normalAxis, float fraction, float cap)
 {
 	if (abs(normalAxis) < 1e-4)
@@ -59,11 +53,12 @@ float ProbeAxisReach(float normalAxis, float fraction, float cap)
 }
 
 // Returns E / pi at worldPos for the world normal n. Writes the volume weight the caller uses
-// to blend the probe against the sky and the environment volumes; zero outside the box.
+// to blend the probe against the sky and the environment volumes; zero outside the box and zero
+// where the pool has no brick for the pixel.
 //
-// geoNormal is the interpolated surface normal, not the normal mapped one: the optional offset
-// below moves the lookup away from the surface, and a perturbed normal can push it into the
-// geometry it was meant to leave. The weight keeps using the unshifted position.
+// geoNormal is the interpolated surface normal, not the normal mapped one. The side test below
+// compares a probe against the surface it lights, and a perturbed normal would move the plane the
+// test is defined on.
 vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 {
 	weight = 0.0;
@@ -86,92 +81,144 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	vec3 local = (invTransform * vec4(worldPos, 1.0)).xyz;
 	vec3 uvw = (local - probeMin.xyz) / size;
 
-	// Why the lookup moves at all: the eight probes the filter reads surround the sample point, and
-	// the ones behind the surface it sits on carry light that surface never receives. Moving the
-	// lookup along the normal turns their weight down, and how far it has to move to do that is a
-	// property of the cell, not a constant: the offset that changes which probes are read is the
-	// distance to the corner of the cell on the side the normal points at. A shorter move only tilts
-	// the eight weights, a longer one starts reading the cell beyond - light from further away than
-	// the pixel is, which is its own kind of leak.
-	//
-	// probeRes.w caps that move, in cells, so a volume can be tuned without a re-bake: 0 disables
-	// the shift and reproduces the unshifted lookup, and 0.5 is enough to cross the cell on the axis
-	// the normal is most aligned with.
-	vec3 uvwSample = uvw;
-	if (perDraw._drawCommand.probeRes.w > 0.0)
-	{
-		vec3 cell   = size / res;
-		float scale = perDraw._drawCommand.probeRes.w;
-		vec3 nLocal = normalize((invTransform * vec4(geoNormal, 0.0)).xyz);
-
-		// Probe index space: probe centres sit at integers, so the fractional part is where the
-		// point sits inside the cell the filter interpolates. Travelling t cells along the normal
-		// moves that fraction by t * n on each axis, so an axis reaches the corner on the side the
-		// normal points at after t = gap / n - and the smallest of the three arrives first, which is
-		// the move the filter actually reacts to.
-		vec3 f = fract(uvw * res - 0.5);
-
-		float reach = ProbeAxisReach(nLocal.x, f.x, scale);
-		reach       = ProbeAxisReach(nLocal.y, f.y, reach);
-		reach       = ProbeAxisReach(nLocal.z, f.z, reach);
-
-		uvwSample += nLocal * (reach * dot(cell, abs(nLocal))) / size;
-	}
-
 	// Fade over half a cell at the boundary so the hand off to the sky does not step. The band is
 	// measured in cells of the axis it belongs to: one cell taken from the smallest axis and applied
-	// to all of them made a volume with few slices in y fade across a third of its height, so most
-	// of a room was a sky and probe blend and the probe never owned the pixel it was baked for.
+	// to all of them made a volume with few slices in y fade across a third of its height.
 	vec3 edgeCells = min(uvw, 1.0 - uvw) * res;
 	weight = clamp(2.0 * min(min(edgeCells.x, edgeCells.y), edgeCells.z), 0.0, 1.0);
-
-	vec3 clamped = clamp(uvwSample, 0.0, 1.0);
-
-	float ty = clamp(clamped.y * res.y - 0.5, 0.0, res.y - 1.0) + 0.5;
-	float zf = clamp(clamped.z * res.z - 0.5, 0.0, res.z - 1.0);
-	float z0 = floor(zf);
-	float z1 = min(z0 + 1.0, res.z - 1.0);
-	float tz = zf - z0;
-
-	vec4 c0 = mix(SampleProbeSliceChannel(clamped.x, ty, z0, res.y, res.z, 0),
-	              SampleProbeSliceChannel(clamped.x, ty, z1, res.y, res.z, 0),
-	              tz);
-	vec4 c1 = mix(SampleProbeSliceChannel(clamped.x, ty, z0, res.y, res.z, 1),
-	              SampleProbeSliceChannel(clamped.x, ty, z1, res.y, res.z, 1),
-	              tz);
-	vec4 c2 = mix(SampleProbeSliceChannel(clamped.x, ty, z0, res.y, res.z, 2),
-	              SampleProbeSliceChannel(clamped.x, ty, z1, res.y, res.z, 2),
-	              tz);
-
-	// Same address, same filter, one layer further out: the trilinear weight of the probes that
-	// hold a value. The blocked ones contribute their zeros to the sum above and nothing here.
-	//
-	// That layer is only uploaded when the volume has a probe the bake could not reach, because
-	// otherwise it is a layer of ones that costs a quarter of the texture. probeParams.w says
-	// which shape this volume was given; three layers means every probe holds a value.
-	float coverage = 1.0;
-	if (perDraw._drawCommand.probeParams.w > 0.5)
+	if (weight <= 0.0)
 	{
-		coverage = mix(SampleProbeCoverage(clamped.x, ty, z0, res.y, res.z),
-		               SampleProbeCoverage(clamped.x, ty, z1, res.y, res.z),
-		               tz);
+		return vec3(0.0);
 	}
 
-	// Channel major to coefficient major.
-	vec3 s0 = vec3(c0.x, c1.x, c2.x);
-	vec3 s1 = vec3(c0.y, c1.y, c2.y);
-	vec3 s2 = vec3(c0.z, c1.z, c2.z);
-	vec3 s3 = vec3(c0.w, c1.w, c2.w);
+	vec3 nLocal = normalize((invTransform * vec4(geoNormal, 0.0)).xyz);
+	vec3 cellSize = size / res;
+	float cell = min(cellSize.x, min(cellSize.y, cellSize.z));
 
-	vec3 irradiance = s0 * 0.282095 +
-	                  s1 * (0.488603 * n.y) +
-	                  s2 * (0.488603 * n.z) +
-	                  s3 * (0.488603 * n.x);
+	// The lookup shift is the retired way of keeping the filter off the far side of a wall. The
+	// side test below decides that per tap instead, and the two do not compose - one moves the
+	// whole cell, the other drops probes that sit behind the surface - so with PROBE_LEAK_FIX the
+	// shift is left off. Setting the define to 0 restores the old behaviour for an A/B.
+	vec3 uvwSample = uvw;
+#if !PROBE_LEAK_FIX
+	if (perDraw._drawCommand.probeRes.w > 0.0)
+	{
+		float scale = perDraw._drawCommand.probeRes.w;
+		vec3 f = fract(uvw * res - 0.5);
+		float reach = ProbeAxisReach(nLocal.x, f.x, scale);
+		reach = ProbeAxisReach(nLocal.y, f.y, reach);
+		reach = ProbeAxisReach(nLocal.z, f.z, reach);
+		uvwSample += nLocal * (reach * dot(cellSize, abs(nLocal))) / size;
+	}
+#endif
 
-	// Dividing by the coverage renormalises what is left, so a probe the bake could not reach
-	// behaves as an absent probe rather than as a black one. The guard keeps a cell whose corners
-	// are all blocked from scaling a rounding error into a light.
-	irradiance /= max(coverage, 1e-3);
+	vec3 clamped = clamp(uvwSample, 0.0, 1.0);
+	vec3 q = clamp(clamped * res - 0.5, vec3(0.0), res - 1.0);
+
+	ivec3 grid = ivec3(res);
+	ivec3 cellIndex = ivec3(floor(q));
+	vec3 frac = q - vec3(cellIndex);
+
+	// The slab is picked by the nearest probe. A two tap block that straddles a brick face is then
+	// read entirely from the slab that owns the near side: the tap across the face is the slab's
+	// border texel, which holds that neighbour's real edge probe.
+	ivec3 nearest = clamp(ivec3(round(q)), ivec3(0), grid - 1);
+	ivec3 brick = nearest / ivec3(PROBE_BRICK_PROBES);
+	int slot = int(texelFetch(s_probeIndirection, brick, 0).r + 0.5);
+	if (slot <= 0)
+	{
+		return vec3(0.0);
+	}
+
+	ivec3 poolBricks = textureSize(s_probePool, 0) / PROBE_BRICK_SLAB;
+	int slotIndex = slot - 1;
+	ivec3 poolBrick = ivec3(slotIndex % poolBricks.x,
+	                        (slotIndex / poolBricks.x) % poolBricks.y,
+	                        slotIndex / (poolBricks.x * poolBricks.y));
+	ivec3 origin = poolBrick * PROBE_BRICK_SLAB;
+	ivec3 brickOrigin = brick * PROBE_BRICK_PROBES;
+
+	vec4 taps[8];
+	for (int i = 0; i < 8; ++i)
+	{
+		ivec3 bit = ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+		ivec3 probe = clamp(cellIndex + bit, ivec3(0), grid - 1);
+		taps[i] = texelFetch(s_probePool, origin + (probe - brickOrigin) + PROBE_BRICK_BORDER, 0);
+	}
+
+	// Alpha one plus mask/1024, unfiltered, so this recovers the six bits exactly.
+	uint baseMask = 0u;
+	bool baseCoverage = taps[0].a > 0.5;
+	if (baseCoverage)
+	{
+		baseMask = uint(floor((taps[0].a - 1.0) * 1024.0 + 0.5));
+	}
+
+#if PROBE_LEAK_FIX
+	// A zero bit means geometry stands between this probe and the next one along that axis. Blending
+	// across it is the leak: snap the fraction to the pixel's own side so the surface reads the
+	// probe it can see instead of the average of both sides of a wall.
+	if (baseCoverage)
+	{
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			uint axisBit = 1u << (axis * 2 + 1);
+			if ((baseMask & axisBit) == 0u)
+			{
+				frac[axis] = frac[axis] < 0.5 ? 0.0 : 1.0;
+			}
+		}
+	}
+#endif
+
+	vec3 sum = vec3(0.0);
+	float weightSum = 0.0;
+
+	for (int i = 0; i < 8; ++i)
+	{
+		ivec3 bit = ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+		float trilinear = (bit.x == 1 ? frac.x : 1.0 - frac.x) *
+		                  (bit.y == 1 ? frac.y : 1.0 - frac.y) *
+		                  (bit.z == 1 ? frac.z : 1.0 - frac.z);
+
+		if (taps[i].a <= 0.5 || trilinear <= 0.0)
+		{
+			continue;
+		}
+
+		float tapWeight = trilinear;
+
+#if PROBE_LEAK_FIX
+		// side is how far in front of the offset-less surface point the probe sits, measured along
+		// the geometric normal in volume local space. A probe behind the surface holds light the
+		// surface never receives; taper over a quarter cell so the cut does not facet.
+		ivec3 probe = clamp(cellIndex + bit, ivec3(0), grid - 1);
+		vec3 probeLocal = probeMin.xyz + (vec3(probe) + 0.5) / res * size;
+		float side = dot(probeLocal - local, nLocal);
+		if (side <= 0.0)
+		{
+			continue;
+		}
+
+		tapWeight *= smoothstep(0.0, 0.25 * cell, side);
+#endif
+
+		sum += taps[i].rgb * tapWeight;
+		weightSum += tapWeight;
+	}
+
+	// Dividing by the sum of the weights renormalises what is left, so a probe the pool drops
+	// behaves as an absent probe rather than as a black one. When nothing is left the pixel is not
+	// covered by the volume at all and the sky keeps it.
+	if (weightSum <= 1e-3)
+	{
+		weight = 0.0;
+		return vec3(0.0);
+	}
+
+	// Only the DC term travels in the pool; 0.282095 is Y00, the same constant the dense path
+	// applied to its first coefficient.
+	vec3 irradiance = (sum / weightSum) * 0.282095;
 
 	// An L1 projection of a fully occluded direction can undershoot zero, and a negative
 	// irradiance subtracts light.

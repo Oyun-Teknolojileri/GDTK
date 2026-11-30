@@ -33,6 +33,11 @@ namespace ToolKit
     ShaderPtr fragmentShader  = m_programConfigMat->GetFragmentShaderVal();
     fragmentShader->SetDefine("ShadowPCF", std::to_string(m_shadowPCF));
 
+    // The probe pool's normal side test and neighbour mask ride behind this define. Variant 0 is
+    // the retired dense lookup for an A/B; 1 is the shipping path. Set once here, because every
+    // forward program samples the pool and the define is declared in defaultFragment.shader.
+    fragmentShader->SetDefine("PROBE_LEAK_FIX", "1");
+
     m_cascadeBlend = shadows->GetCascadeBlendVal() ? 1 : 0;
     fragmentShader->SetDefine("CascadeBlend", std::to_string(m_cascadeBlend));
 

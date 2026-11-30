@@ -39,6 +39,7 @@ namespace ToolKit
       Tex2D,      //!< sampler2D    default.
       Tex2DArray, //!< sampler2DArray
       TexCube,    //!< samplerCube
+      Tex3D,      //!< sampler3D
     };
 
     Type type         = Type::Texture;

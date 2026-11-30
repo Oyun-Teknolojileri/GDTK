@@ -81,7 +81,8 @@ namespace ToolKit
       GL_HALF_FLOAT,              // TypeHalfFloat
       GL_TEXTURE_2D,              // Target2D
       GL_TEXTURE_CUBE_MAP,        // TargetCubeMap
-      GL_TEXTURE_2D_ARRAY         // Target2DArray
+      GL_TEXTURE_2D_ARRAY,        // Target2DArray
+      GL_TEXTURE_3D               // Target3D
     };
     // clang-format on
     return table[(int) t];
@@ -1428,6 +1429,37 @@ namespace ToolKit
                         data);
       }
     }
+    else if (s.Target == GraphicTypes::Target3D)
+    {
+      assert(s.Depth > 0 && "Depth must be at least 1");
+      glTexImage3D(GL_TEXTURE_3D,
+                   0,
+                   (GLint) ToGLGraphicType(s.InternalFormat),
+                   tex->m_width,
+                   tex->m_height,
+                   s.Depth,
+                   0,
+                   ToGLGraphicType(s.Format),
+                   ToGLGraphicType(s.Type),
+                   nullptr);
+
+      // One contiguous volume, z slice major: the same layout the probe pool stores.
+      void* data = tex->m_imagef ? (void*) tex->m_imagef : (void*) tex->m_image;
+      if (data != nullptr)
+      {
+        glTexSubImage3D(GL_TEXTURE_3D,
+                        0,
+                        0,
+                        0,
+                        0,
+                        tex->m_width,
+                        tex->m_height,
+                        s.Depth,
+                        ToGLGraphicType(s.Format),
+                        ToGLGraphicType(s.Type),
+                        data);
+      }
+    }
 
     tex->m_gpuData = std::move(glData);
     SetDebugLabel(tex);
@@ -1486,9 +1518,9 @@ namespace ToolKit
 #endif
     }
 
-    if (s.Target == GraphicTypes::TargetCubeMap)
+    if (s.Target == GraphicTypes::TargetCubeMap || s.Target == GraphicTypes::Target3D)
     {
-      glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, (GLint) ToGLGraphicType(s.WarpR));
+      glTexParameteri(target, GL_TEXTURE_WRAP_R, (GLint) ToGLGraphicType(s.WarpR));
     }
 
     // Anisotropic filtering for 2D textures
@@ -1526,6 +1558,38 @@ namespace ToolKit
 
     const TextureSettings& s = tex->Settings();
     BindTextureDirect(ToGLGraphicType(s.Target), gl->textureId, 0);
+
+    if (s.Target == GraphicTypes::Target3D)
+    {
+      glTexSubImage3D(GL_TEXTURE_3D,
+                      0,
+                      0,
+                      0,
+                      0,
+                      tex->m_width,
+                      tex->m_height,
+                      s.Depth,
+                      ToGLGraphicType(s.Format),
+                      ToGLGraphicType(s.Type),
+                      data);
+      return;
+    }
+
+    if (s.Target == GraphicTypes::Target2DArray)
+    {
+      glTexSubImage3D(GL_TEXTURE_2D_ARRAY,
+                      0,
+                      0,
+                      0,
+                      0,
+                      tex->m_width,
+                      tex->m_height,
+                      s.Layers,
+                      ToGLGraphicType(s.Format),
+                      ToGLGraphicType(s.Type),
+                      data);
+      return;
+    }
 
     glTexSubImage2D(ToGLGraphicType(s.Target),
                     0,
