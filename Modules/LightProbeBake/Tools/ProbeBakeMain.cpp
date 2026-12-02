@@ -689,6 +689,9 @@ namespace ToolKit
       printf("  --bounces <n>      Surface bounces per path. Default 4.\n");
       printf("  --box <minx,miny,minz,maxx,maxy,maxz>\n");
       printf("                     World space volume box. Default: the scene bounds, padded.\n");
+      printf("  --inspect <file>   Read a baked .pbs instead of baking, and for every --sample print the\n");
+      printf("                     value and the 4x4x4 probes around its cell: coverage, value, mask.\n");
+      printf("                     Needs only --sample; --sample may repeat.\n");
       printf("  --sample <x,y,z,nx,ny,nz>\n");
       printf("                     After the round trip, sample the loaded pool at that point and\n");
       printf("                     print the value and the volume weight.\n");
@@ -702,6 +705,86 @@ namespace ToolKit
       printf("                     Default 0 keeps what the trace measured.\n");
       printf("  --budget <MB>      Largest pool the bake may produce. Refused before tracing when the\n");
       printf("                     bricks near a surface need more. Default 0, no limit.\n");
+    }
+
+    /**
+     * Prints what the lookup sees at a point of a baked pool: the sample itself and every probe of
+     * the 4x4x4 block around the cell, with its coverage, value and visibility mask, so a band or a
+     * leak can be read probe by probe instead of guessed at from the frame.
+     */
+    void InspectProbeBrickPool(const ProbeBrickPool& pool, const Vec3& position, const Vec3& normal)
+    {
+      float weight   = 0.0f;
+      const Vec3 lit = SampleProbeBrickPoolCPU(pool, position, normal, &weight);
+      printf("Sample (%.3f %.3f %.3f) n (%.2f %.2f %.2f): %.4f %.4f %.4f (weight %.3f).\n",
+             position.x,
+             position.y,
+             position.z,
+             normal.x,
+             normal.y,
+             normal.z,
+             lit.x,
+             lit.y,
+             lit.z,
+             weight);
+
+      const Vec3 size   = pool.boxMax - pool.boxMin;
+      const Vec3 grid   = Vec3(pool.probeGrid);
+      const Vec3 local  = Vec3(glm::inverse(pool.transform) * Vec4(position, 1.0f));
+      const Vec3 q      = glm::clamp((local - pool.boxMin) / size * grid - 0.5f, Vec3(0.0f), grid - 1.0f);
+      const glm::ivec3 cell = glm::ivec3(glm::floor(q));
+      const Vec3 frac   = q - Vec3(cell);
+      const Vec3 localN = glm::normalize(Vec3(glm::inverse(pool.transform) * Vec4(normal, 0.0f)));
+
+      printf("  cell %d %d %d, frac %.3f %.3f %.3f. Mask: o open, # blocked, toward -x +x -y +y -z +z.\n",
+             cell.x,
+             cell.y,
+             cell.z,
+             frac.x,
+             frac.y,
+             frac.z);
+
+      for (int i = 0; i < 64; ++i)
+      {
+        const glm::ivec3 probe = cell + glm::ivec3(i & 3, (i >> 2) & 3, (i >> 4) & 3) - 1;
+        if (glm::any(glm::lessThan(probe, glm::ivec3(0))) ||
+            glm::any(glm::greaterThanEqual(probe, glm::ivec3(pool.probeGrid))))
+        {
+          continue;
+        }
+
+        Vec3 dc(0.0f);
+        bool coverage = false;
+        uint8 mask    = 0;
+        const bool slotted = ReadProbeBrickPoolProbe(pool, UVec3(probe), dc, coverage, mask);
+
+        const Vec3 probeLocal = pool.boxMin + (Vec3(probe) + 0.5f) / grid * size;
+        const Vec3 probeWorld = Vec3(pool.transform * Vec4(probeLocal, 1.0f));
+        const float side      = glm::dot(probeLocal - local, localN);
+        const bool corner     = glm::all(glm::greaterThanEqual(probe, cell)) &&
+                            glm::all(glm::lessThanEqual(probe, cell + glm::ivec3(1)));
+
+        char bits[7] = {};
+        for (int b = 0; b < 6; ++b)
+        {
+          bits[b] = ((mask >> b) & 1) ? 'o' : '#';
+        }
+
+        printf("  %s %3d %3d %3d at (%7.3f %7.3f %7.3f) side %+.3f  %s  %s  %.4f %.4f %.4f\n",
+               corner ? "*" : " ",
+               probe.x,
+               probe.y,
+               probe.z,
+               probeWorld.x,
+               probeWorld.y,
+               probeWorld.z,
+               side,
+               !slotted ? "no brick " : (coverage ? "covered  " : "uncovered"),
+               coverage ? bits : "------",
+               dc.x * 0.282095f,
+               dc.y * 0.282095f,
+               dc.z * 0.282095f);
+      }
     }
 
     bool ParseFloat3(const char* text, Vec3& out)
@@ -757,6 +840,10 @@ namespace ToolKit
     Vec3 samplePosition(0.0f);
     Vec3 sampleNormal(0.0f, 1.0f, 0.0f);
     bool sampleGiven = false;
+
+    /** --inspect reads this file instead of baking, and dumps every --sample given. */
+    String inspectFile;
+    std::vector<std::pair<Vec3, Vec3>> inspectSamples;
 
     /** Probe spacing to bake at; zero keeps --res. */
     float spacing    = 0.0f;
@@ -919,6 +1006,16 @@ namespace ToolKit
           return 1;
         }
         sampleGiven = true;
+        inspectSamples.push_back({samplePosition, sampleNormal});
+      }
+      else if (flag == "--inspect")
+      {
+        const char* value = next("--inspect");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        inspectFile = value;
       }
       else
       {
@@ -926,6 +1023,34 @@ namespace ToolKit
         PrintUsage();
         return 1;
       }
+    }
+
+    if (!inspectFile.empty())
+    {
+      ProbeBrickPool pool;
+      if (!LoadProbeBrickPool(inspectFile, pool))
+      {
+        printf("'%s' does not load as a probe brick pool.\n", inspectFile.c_str());
+        return 1;
+      }
+
+      printf("%s: %ux%ux%u probes, box (%.3f %.3f %.3f) to (%.3f %.3f %.3f) in the volume's space.\n",
+             inspectFile.c_str(),
+             pool.probeGrid.x,
+             pool.probeGrid.y,
+             pool.probeGrid.z,
+             pool.boxMin.x,
+             pool.boxMin.y,
+             pool.boxMin.z,
+             pool.boxMax.x,
+             pool.boxMax.y,
+             pool.boxMax.z);
+
+      for (const std::pair<Vec3, Vec3>& sample : inspectSamples)
+      {
+        InspectProbeBrickPool(pool, sample.first, glm::normalize(sample.second));
+      }
+      return 0;
     }
 
     if (resourceRoot.empty() || sceneFile.empty() || outFile.empty())
