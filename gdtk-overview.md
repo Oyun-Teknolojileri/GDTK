@@ -1133,8 +1133,12 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   of every room from a neighbour. A probe farther out is filled from its nearest traced neighbour
   instead. The validity mask is the record of what was traced - a filled probe keeps a zero in it.
 
-  The pool's sparsity is decided by the `surface` mask: a pre-pass (six axis rays a probe) marks the
-  probes within the trace distance of a surface before anything is traced, and a brick with one of
+  The pool's sparsity is decided by the `surface` mask: a pre-pass (`Bvh::AnyWithin`, the true point
+  to triangle distance) marks the probes within the trace distance of a surface before anything is
+  traced. It used six axis rays a probe, and a small object sitting diagonally between the lattice
+  lines - a lamp head on a pole - was crossed by none of them, so its bricks were left out and it read
+  the sky. Together with the cell diagonal floor on the distance, the true distance guarantees that
+  every probe a surface interpolates is in a slotted brick, however small the geometry. A brick with one of
   them earns a slot, whether that probe was then traced or dropped for being inside the geometry it
   is near - a brick whose probes all sit in a building's wall or were pushed out as buried still has a
   surface in it, and left out it sent that surface to the sky. Because the set is known up front,
@@ -1146,6 +1150,29 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   not keep the difference) and red for one the shader drops. That is how a bake's holes and the
   walls it straddles read off the frame, and it is the difference between drawing what was measured
   and drawing the grid. Zero traces every probe.
+
+  **`VisualiseGIPath`** (editor half of the volume, next to the other Visualise rows) paints the
+  viewport by the path `ProbeIrradiance` took for each pixel instead of lighting it - the first thing
+  to turn on when a patch reads white or black, because it says which exit of the lookup the pixel
+  took rather than leaving it to a guess:
+
+  | Colour | Path | GI comes from | Usually means |
+  |---|---|---|---|
+  | grey | the draw has no volume, or it is off | sky | the per draw volume pick (`Pass.cpp`) gave this object none |
+  | blue | outside the box | sky | the box does not reach the surface |
+  | red | no brick around the cell | sky | the bake kept no brick there: nothing it counted as near a surface |
+  | green | the eight taps | probe | the normal case |
+  | cyan | the eight taps, snapped to one side of a wall | probe | normal next to a wall the visibility mask saw |
+  | yellow | cell fallback: every tap was dropped | probe | the cell's probes all sit behind the surface or uncovered |
+  | orange | ring fallback: nothing covered in the cell | probe | the cell is inside or against a mesh, read from the 4x4x4 ring |
+  | magenta | nothing covered in the ring either | sky | a hole a cell wide; worth a look at the bake there |
+
+  A probe colour fades towards blue by the edge fade - the share the box boundary hands to the sky.
+  Dark diagonal stripes on top of any colour mark a pixel whose nearest probe's brick is empty and
+  that read a neighbouring corner's brick instead. The view applies to the whole viewport while any
+  volume has it on. It is its own shader variant (`ProbeGIDebug`, declared in `probeGI.shader`): the
+  path marks expand to nothing in the default variant, so it costs nothing while off, and the editor
+  sets `Renderer::m_probeGIDebug` for its own viewport frames only and clears it after.
 
   Being far from a surface is not the only reason a probe is not worth tracing. The cells are laid
   out without looking at the geometry, so a probe can land inside a wall, and light measured there is

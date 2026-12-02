@@ -43,6 +43,15 @@ namespace ToolKit
                     float tMax,
                     const std::vector<ubyte>* passing = nullptr) const;
 
+      /**
+       * True when some triangle comes within `distance` of `point`, by the true point to triangle
+       * distance. Every triangle counts, glass included: the question is whether a surface is near,
+       * not whether light gets through. Ray probes along a few directions answer it only for a
+       * surface they happen to cross - a lamp head sitting diagonally between the lattice lines is
+       * missed by all six axes.
+       */
+      bool AnyWithin(const Vec3& point, float distance) const;
+
       const std::vector<Triangle>& Triangles() const { return m_triangles; }
 
       bool Empty() const { return m_triangles.empty(); }

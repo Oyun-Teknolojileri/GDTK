@@ -36,31 +36,6 @@ namespace ToolKit
       constexpr float FillRayShrink   = 1.0e-4f;
 
       /**
-       * True when no surface is within `distance` along any of the six axes.
-       *
-       * A probe in open air only serves the interpolation of its neighbours: nothing samples it
-       * directly, and the irradiance field out there is smooth, so tracing it spends the expensive
-       * part of the bake - samples times bounces ray casts with a shadow ray per hit - on a value a
-       * neighbour can stand in for. Six axis rays are a cheap lower bound on the distance, and the
-       * multiplier in the caller is what keeps the bound on the safe side.
-       */
-      bool IsProbeFarFromGeometry(const BakeScene& scene, const Vec3& position, float distance)
-      {
-        for (int axis = 0; axis < 3; ++axis)
-        {
-          Vec3 direction(0.0f);
-          direction[axis] = 1.0f;
-
-          if (scene.bvh.Occluded(position, direction, distance) || scene.bvh.Occluded(position, -direction, distance))
-          {
-            return false;
-          }
-        }
-
-        return true;
-      }
-
-      /**
        * Marks the probes whose shortest way to a traced neighbour crosses geometry.
        *
        * The fill exists so the shader's trilinear interpolation cannot pull a surface next to a
@@ -539,13 +514,10 @@ namespace ToolKit
       // A surface reads the eight probes of the cell it is in, and those are at most a cell diagonal
       // away from it. A trace distance under that left a surface interpolating probes that were only
       // filled - at a fine spacing the whole middle of a room - so the distance never goes below it,
-      // whatever was asked. The axis ray test below reports a distance about 1.4 times the true one
-      // for a surface seen at an angle, so the distance it is given is stretched on top.
-      constexpr float SparseAxisSafety = 1.5f;
-      const float cellDiagonal         = glm::length(cellSize);
+      // whatever was asked.
+      const float cellDiagonal    = glm::length(cellSize);
       const float surfaceDistance =
           request.traceDistance > 0.0f ? glm::max(request.traceDistance, cellDiagonal) : 0.0f;
-      const float traceDistance = surfaceDistance * SparseAxisSafety;
 
       if (surfaceDistance > 0.0f)
       {
@@ -556,13 +528,19 @@ namespace ToolKit
                cellDiagonal);
       }
 
-      // Which probes stand near a surface. Cheap - six rays a probe - and it is the whole answer to
-      // what the pool will keep: a brick with a surface probe earns a slot, one without does not. So
-      // it runs first, and a bake over its memory budget is refused before the path tracing, not
-      // after it.
+      // Which probes stand near a surface: a probe in open air only serves the interpolation of its
+      // neighbours, nothing samples it directly and the field out there is smooth, so tracing it
+      // spends the expensive part of the bake on a value a neighbour can stand in for. It is also the
+      // whole answer to what the pool will keep - a brick with a surface probe earns a slot, one
+      // without does not - so it runs first, and a bake over its memory budget is refused before the
+      // path tracing, not after it.
+      //
+      // The distance is the true one to the nearest triangle. Six axis rays used to stand in for it,
+      // and a small object sitting diagonally between the lattice lines - a lamp head on a pole - was
+      // crossed by none of them: its bricks were left out of the pool and it read the sky.
       ProbeVolumeData& data = result.data;
       data.surface.assign(probeCount, 1);
-      if (traceDistance > 0.0f)
+      if (surfaceDistance > 0.0f)
       {
         using poolstl::iota_iter;
 
@@ -570,7 +548,7 @@ namespace ToolKit
                       iota_iter<size_t>(0),
                       iota_iter<size_t>(probeCount),
                       [&](size_t index)
-                      { data.surface[index] = IsProbeFarFromGeometry(scene, positions[index], traceDistance) ? 0 : 1; });
+                      { data.surface[index] = scene.bvh.AnyWithin(positions[index], surfaceDistance) ? 1 : 0; });
       }
 
       {

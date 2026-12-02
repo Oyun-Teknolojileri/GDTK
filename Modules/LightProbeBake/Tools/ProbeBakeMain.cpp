@@ -18,6 +18,7 @@
 #include "FileManager.h"
 #include "LightProbeBake.h"
 #include "Logger.h"
+#include "Bvh.h"
 #include "PathTracer.h"
 #include "RenderSystem.h"
 #include "Scene.h"
@@ -368,6 +369,33 @@ namespace ToolKit
                  fine.x,
                  fine.y,
                  fine.z);
+          failures++;
+        }
+      }
+
+      // 6f. The surface test is the true distance to a triangle. A small triangle diagonally off a
+      // probe is crossed by none of the six axis rays the bake used to ask, and was left in open air.
+      {
+        LightProbeBake::Bvh bvh;
+        std::vector<LightProbeBake::Triangle> triangles(1);
+        triangles[0].p0 = Vec3(0.30f, 0.30f, 0.30f);
+        triangles[0].p1 = Vec3(0.40f, 0.30f, 0.30f);
+        triangles[0].p2 = Vec3(0.30f, 0.40f, 0.30f);
+        bvh.Build(std::move(triangles));
+
+        const Vec3 probe(0.0f);
+        bool axisHit = false;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+          Vec3 direction(0.0f);
+          direction[axis] = 1.0f;
+          axisHit         = axisHit || bvh.Occluded(probe, direction, 1.0f) || bvh.Occluded(probe, -direction, 1.0f);
+        }
+
+        if (axisHit || !bvh.AnyWithin(probe, 0.53f) || bvh.AnyWithin(probe, 0.51f) ||
+            !bvh.AnyWithin(Vec3(0.35f, 0.32f, 0.5f), 0.21f))
+        {
+          printf("[selftest] FAIL: the surface test has to measure the distance to a triangle.\n");
           failures++;
         }
       }
