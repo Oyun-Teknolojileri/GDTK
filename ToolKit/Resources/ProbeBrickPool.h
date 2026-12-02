@@ -191,16 +191,6 @@ namespace ToolKit
   // CPU mirror of the shader
   //////////////////////////////////////////
 
-  /** Knobs of SampleProbeBrickPoolCPU, one to one with the shader's compile time path. */
-  struct ProbeBrickSampleParams
-  {
-    /** Apply the normal side test and the visibility mask (PROBE_LEAK_FIX in probeGI.shader). */
-    bool leakFix    = true;
-
-    /** Apply the normal side test, which is only on with leakFix in the shader. */
-    bool normalTest = true;
-  };
-
   /**
    * CPU copy of `ProbeIrradiance` in probeGI.shader: the same indirection fetch, the same eight
    * texelFetch taps, the same manual trilinear weights, the same coverage and renormalisation.
@@ -214,7 +204,6 @@ namespace ToolKit
   TK_API Vec3 SampleProbeBrickPoolCPU(const ProbeBrickPool& pool,
                                       const Vec3& worldPos,
                                       const Vec3& geoNormal,
-                                      const ProbeBrickSampleParams& params,
                                       float* weightOut = nullptr);
 
 } // namespace ToolKit

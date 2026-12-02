@@ -11,7 +11,6 @@
 	<define name = "CascadeBlend" val="0,1" />
 	<define name = "highlightCascades" val="0,1" />
 	<define name = "ShadingMode" val="0,1,2,3,4,5" />
-	<define name = "PROBE_LEAK_FIX" val="0,1" />
 	<texture slot = "0" name = "s_diffuseColor" />
 	<texture slot = "1" name = "s_emissiveColor" />
 	<texture slot = "4" name = "s_metallicRoughness" />

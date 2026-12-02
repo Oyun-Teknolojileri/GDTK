@@ -17,7 +17,7 @@
 | Sparse slot allocation (untraced brick gets no slot) | done | `--selftest` empty brick |
 | Manual eight tap sampling with coverage renormalisation | done | `--selftest` tap addressing / eight taps |
 | Geometric normal side test | done | `--selftest` normal test; acceptance sample below |
-| Six bit visibility mask, packed in alpha, `PROBE_LEAK_FIX` | done | `--selftest` mask / snap |
+| Six bit visibility mask, packed in alpha | done | `--selftest` mask / snap |
 | Fallback to nearby covered probes before the sky | done | `--sample` on probeladder; editor |
 | Bake packs the pool brick by brick | done | `ProbeBake` writes `probeladder.pbs` |
 | Editor load/upload/visualise through the pool | done | editor renders and the pool is bound |
@@ -109,7 +109,7 @@ For a world point and geometric normal:
    return the sky and set the weight to zero with it.
 3. Fetch the eight taps with `texelFetch`, addressed relative to the slab origin plus the border.
 4. Recover the six bit mask from tap zero's alpha.
-5. With `PROBE_LEAK_FIX` on:
+5. Leak fix (always on):
    - A tap whose probe sits behind the offset-less surface point gets weight zero:
      `side = dot(probeLocal - surfaceLocal, nLocal)`, ramped with
      `smoothstep(0, 0.25 * cell, side)`.
@@ -142,14 +142,14 @@ For a world point and geometric normal:
    to zero with it.
 7. Evaluate the DC term (`0.282095 * rgb`) and scale by the volume intensity.
 
-`NormalOffset` was removed: it was only read when `PROBE_LEAK_FIX` is 0, and the two fixes do not
+`NormalOffset` was removed: it was only read on the pre-fix path, and the two fixes do not
 compose - the shift moved the whole cell while the side test drops individual probes behind the
 surface. A parameter that reaches the GPU as `probeRes.w` and is never read on the shipped path is
 worse than no parameter.
 
-`PROBE_LEAK_FIX` is declared in `defaultFragment.shader` as `0,1` and set to 1 by
-`ForwardRenderPass`. Setting it to 0 turns the side test and the mask snap off, which is the A/B
-against the pre-fix lookup.
+The `PROBE_LEAK_FIX` define and the matching `ProbeBrickSampleParams` knobs of the CPU mirror were
+removed: the side test and the mask snap are the only path, so there is no pre-fix lookup left to
+A/B against.
 
 ## 6. Bake
 
@@ -181,12 +181,13 @@ BinRelease\ProbeBake.exe --selftest
 `--selftest` covers, besides the existing sky/SH checks:
 
 - alpha packing: all 64 masks survive the FP16 round trip, uncovered reads as zero
-- empty brick counting and slot allocation, and the sky fallback when no tap is left (empty brick
-  or a brick whose taps are all uncovered)
+- empty brick counting and slot allocation, and the sky fallback when nothing is covered (empty
+  brick, or a brick whose probes are all uncovered)
 - manual tap addressing inside a brick and across a brick face through the slab border
-- coverage renormalisation, including an eight tap weighted mean with one uncovered tap
-- the normal side test versus the legacy blend
-- the visibility snap versus the legacy blend, the solid side rule (an uncovered probe across the
+- coverage renormalisation, including a four tap weighted mean with one uncovered tap (the other
+  four taps of the cell sit behind the surface)
+- the normal side test
+- the visibility snap, the solid side rule (an uncovered probe across the
   axis must not win the snap), and the visible-side mask (a relocated probe's buried mask must be
   ignored)
 - `.pbs` round trip of the indirection and the pool bytes
@@ -200,20 +201,21 @@ BinRelease\ProbeBake.exe --root $res --scene Scenes\probeladder.scene `
 ```
 
 `--out` resolves relative to `--root`, the same way the component's `BakeFile` does. A `--sample
-x,y,z,nx,ny,nz` option loads the written `.pbs` back and prints the leak fix and legacy values from
-the CPU mirror, which is how the acceptance can be checked headless:
+x,y,z,nx,ny,nz` option loads the written `.pbs` back and prints the value and the volume weight
+from the CPU mirror, which is how the acceptance can be checked headless:
 
 ```
 # The dark side of the 5 cm divider in probeladder, at 0.4 m spacing (box 3.2 m, 8^3 probes).
 --sample 0.83,2.775,-9.2,1,0,0
-  leak fix 0.0000 0.0000 0.0000, legacy 0.0081 0.0064 0.0048
+  0.0000 0.0000 0.0000 (weight 1.000)
 # The lit side of the same divider.
 --sample 0.77,2.775,-9.2,-1,0,0
-  leak fix 0.0189 0.0152 0.0114, legacy 0.0109 0.0087 0.0065
+  0.3122 0.2855 0.4490 (weight 1.000)
 ```
 
-The dark face darkens and the lit face stops averaging in the dark side: the light stays on the side
-the surface belongs to.
+The dark face stays dark and the lit face does not average in the dark side: the light stays on the
+side the surface belongs to. The weight of 1 on the dark face matters as much as its value: it says
+the pixel reads the volume, not the sky.
 
 ### 7.3 Editor
 

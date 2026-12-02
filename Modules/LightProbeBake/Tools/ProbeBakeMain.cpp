@@ -291,12 +291,13 @@ namespace ToolKit
 
       // 6. Manual tap addressing: a sample at a probe centre reads that probe, and a sample between
       // two probes on a brick face reads the near slab's border, not a second slab.
+      //
+      // The samples sit a tenth of a cell under the y = 3 probe plane with the normal up, so the side
+      // test keeps that layer alone and the checks see x and z addressing only. A sample on the plane
+      // itself would put the probe it should read at side zero, which the side test drops.
       {
-        ProbeBrickSampleParams params;
-        params.leakFix    = false;
-
         float weight      = 0.0f;
-        const Vec3 center = SampleProbeBrickPoolCPU(sparsePool, Vec3(4.5f, 3.5f, 3.5f), Vec3(0, 1, 0), params, &weight);
+        const Vec3 center = SampleProbeBrickPoolCPU(sparsePool, Vec3(4.5f, 3.4f, 3.5f), Vec3(0, 1, 0), &weight);
         expectClose("probe centre tap", center.x, 4.5f * 0.282095f, 1.0e-4f);
         expectClose("probe centre tap y", center.y, 3.5f * 0.282095f, 1.0e-4f);
         if (weight <= 0.0f)
@@ -307,12 +308,13 @@ namespace ToolKit
 
         // World 7.9 is 0.4 of the way from probe 7 to probe 8, which is the first probe of the
         // untraced brick. The right border of brick 0 has to carry probe 8's value.
-        const Vec3 across = SampleProbeBrickPoolCPU(sparsePool, Vec3(7.9f, 3.5f, 3.5f), Vec3(0, 1, 0), params);
+        const Vec3 across = SampleProbeBrickPoolCPU(sparsePool, Vec3(7.9f, 3.4f, 3.5f), Vec3(0, 1, 0));
         expectClose("brick border tap", across.x, (0.6f * 7.5f + 0.4f * 8.5f) * 0.282095f, 1.0e-4f);
       }
 
       // 7. Coverage renormalisation: an uncovered tap contributes nothing and the rest divide by
-      // the weight that is left, not by the full trilinear weight.
+      // the weight that is left, not by the full trilinear weight. The normal points up, so the
+      // side test keeps only the upper y layer of each cell; the uncovered probe is put in it.
       {
         ProbeVolumeData grid                               = makeGrid(UVec3(8, 8, 8));
         grid.blocked[probeIndex(grid.resolution, 3, 3, 3)] = 1;
@@ -326,22 +328,22 @@ namespace ToolKit
         }
         else
         {
-          ProbeBrickSampleParams params;
-          params.leakFix   = false;
-
-          // World 3.9 is 0.4 from probe 3 to probe 4; probe 3 is uncovered.
-          const Vec3 value = SampleProbeBrickPoolCPU(pool, Vec3(3.9f, 3.5f, 3.5f), Vec3(0, 1, 0), params);
+          // World 3.9 is 0.4 from probe 3 to probe 4; probe 3 is uncovered. y 3.4 reads the y = 3
+          // layer alone, which is the one probe 3 is in.
+          const Vec3 value = SampleProbeBrickPoolCPU(pool, Vec3(3.9f, 3.4f, 3.5f), Vec3(0, 1, 0));
           expectClose("coverage renormalisation", value.x, 4.5f * 0.282095f, 1.0e-4f);
 
-          // Eight taps, one of them uncovered: the expected value is the weighted mean of the
-          // remaining seven, written out here rather than read back from the sampler.
+          // The four upper taps of a cell, one of them uncovered: the expected value is the
+          // weighted mean of the remaining three, written out here rather than read back from the
+          // sampler. The lower four sit behind the surface and the side test drops them; the upper
+          // four stand three quarters of a cell in front, past the taper.
           ProbeVolumeData full                               = makeGrid(UVec3(8, 8, 8));
-          full.blocked[probeIndex(full.resolution, 3, 3, 3)] = 1;
+          full.blocked[probeIndex(full.resolution, 3, 4, 3)] = 1;
 
           ProbeBrickPool fullPool;
           if (BuildProbeBrickPool(full, std::vector<uint8>(), fullPool, error))
           {
-            const Vec3 p = SampleProbeBrickPoolCPU(fullPool, Vec3(3.75f, 3.75f, 3.75f), Vec3(0, 1, 0), params);
+            const Vec3 p = SampleProbeBrickPoolCPU(fullPool, Vec3(3.75f, 3.75f, 3.75f), Vec3(0, 1, 0));
 
             Vec3 sum(0.0f);
             float weightSum = 0.0f;
@@ -350,9 +352,14 @@ namespace ToolKit
               const int bx = tap & 1;
               const int by = (tap >> 1) & 1;
               const int bz = (tap >> 2) & 1;
-              if (bx == 0 && by == 0 && bz == 0)
+              if (by == 0)
               {
-                continue; // The probed texel at (3, 3, 3) is uncovered.
+                continue; // Behind the surface.
+              }
+
+              if (bx == 0 && bz == 0)
+              {
+                continue; // The probed texel at (3, 4, 3) is uncovered.
               }
 
               const float w  = (bx ? 0.25f : 0.75f) * (by ? 0.25f : 0.75f) * (bz ? 0.25f : 0.75f);
@@ -360,7 +367,7 @@ namespace ToolKit
               weightSum     += w;
             }
 
-            expectClose("eight tap renormalisation", p.x, (sum.x / weightSum) * 0.282095f, 1.0e-4f);
+            expectClose("four tap renormalisation", p.x, (sum.x / weightSum) * 0.282095f, 1.0e-4f);
           }
           else
           {
@@ -383,15 +390,8 @@ namespace ToolKit
         }
         else
         {
-          ProbeBrickSampleParams leak;
-          leak.leakFix   = true;
-          const Vec3 lit = SampleProbeBrickPoolCPU(pool, Vec3(4.2f, 3.5f, 3.5f), Vec3(1, 0, 0), leak);
+          const Vec3 lit = SampleProbeBrickPoolCPU(pool, Vec3(4.2f, 3.5f, 3.5f), Vec3(1, 0, 0));
           expectClose("normal side test", lit.x, 4.5f * 0.282095f, 1.0e-4f);
-
-          ProbeBrickSampleParams legacy;
-          legacy.leakFix = false;
-          const Vec3 old = SampleProbeBrickPoolCPU(pool, Vec3(4.2f, 3.5f, 3.5f), Vec3(1, 0, 0), legacy);
-          expectClose("normal test off blends", old.x, (0.3f * 3.5f + 0.7f * 4.5f) * 0.282095f, 1.0e-4f);
         }
       }
 
@@ -414,17 +414,11 @@ namespace ToolKit
         }
         else
         {
-          ProbeBrickSampleParams leak;
-          leak.leakFix    = true;
-          leak.normalTest = false;
-
-          const Vec3 snapped = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(0, 1, 0), leak);
+          // y 3.6 puts the y = 4 layer in front of the surface and the y = 3 layer behind it, so
+          // the side test leaves the x snap as the only thing deciding the value. Without the snap
+          // the sample sits halfway between probe 3 and probe 4 and would read 4.0.
+          const Vec3 snapped = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.6f, 3.5f), Vec3(0, 1, 0));
           expectClose("visibility snap", snapped.x, 4.5f * 0.282095f, 1.0e-4f);
-
-          ProbeBrickSampleParams legacy;
-          legacy.leakFix = false;
-          const Vec3 old = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(0, 1, 0), legacy);
-          expectClose("visibility snap off blends", old.x, (0.5f * 3.5f + 0.5f * 4.5f) * 0.282095f, 1.0e-4f);
         }
       }
 
@@ -455,10 +449,7 @@ namespace ToolKit
         }
         else
         {
-          ProbeBrickSampleParams leak;
-          leak.leakFix = true;
-          const Vec3 solid =
-              SampleProbeBrickPoolCPU(pool, Vec3(4.2f, 3.5f, 3.5f), Vec3(1, 0, 0), leak);
+          const Vec3 solid = SampleProbeBrickPoolCPU(pool, Vec3(4.2f, 3.5f, 3.5f), Vec3(1, 0, 0));
           expectClose("solid side covered", solid.x, 4.5f * 0.282095f, 1.0e-4f);
         }
       }
@@ -481,11 +472,8 @@ namespace ToolKit
         }
         else
         {
-          ProbeBrickSampleParams leak;
-          leak.leakFix    = true;
-          leak.normalTest = false;
-          const Vec3 smooth =
-              SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(0, 1, 0), leak);
+          // y 3.6 as in 9: the side test keeps the y = 4 layer, whose masks are clear.
+          const Vec3 smooth = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.6f, 3.5f), Vec3(0, 1, 0));
           expectClose("visible side mask", smooth.x, 4.0f * 0.282095f, 1.0e-4f);
         }
       }
@@ -494,11 +482,8 @@ namespace ToolKit
       // sky: the pool has no light to give there, and the caller's own sky is the reference it was
       // baked against.
       {
-        ProbeBrickSampleParams params;
-        params.leakFix = false;
-
         float weight = -1.0f;
-        const Vec3 empty = SampleProbeBrickPoolCPU(sparsePool, Vec3(10.5f, 3.5f, 3.5f), Vec3(0, 1, 0), params, &weight);
+        const Vec3 empty = SampleProbeBrickPoolCPU(sparsePool, Vec3(10.5f, 3.5f, 3.5f), Vec3(0, 1, 0), &weight);
         expectClose("empty brick value", empty.x, 0.0f, 1.0e-6f);
         expectClose("empty brick weight", weight, 0.0f, 1.0e-6f);
 
@@ -519,7 +504,7 @@ namespace ToolKit
         {
           weight = -1.0f;
           const Vec3 hole =
-              SampleProbeBrickPoolCPU(pool, Vec3(3.5f, 3.5f, 3.5f), Vec3(0, 1, 0), params, &weight);
+              SampleProbeBrickPoolCPU(pool, Vec3(3.5f, 3.5f, 3.5f), Vec3(0, 1, 0), &weight);
           expectClose("coverage hole value", hole.x, 0.0f, 1.0e-6f);
           expectClose("coverage hole weight", weight, 0.0f, 1.0e-6f);
         }
@@ -542,10 +527,7 @@ namespace ToolKit
         }
         else
         {
-          ProbeBrickSampleParams leak;
-          leak.leakFix = true;
-          const Vec3 side =
-              SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(-1, 0, 0), leak);
+          const Vec3 side = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(-1, 0, 0));
           expectClose("negative normal side", side.x, 3.5f * 0.282095f, 1.0e-4f);
         }
       }
@@ -592,7 +574,7 @@ namespace ToolKit
       printf("                     World space volume box. Default: the scene bounds, padded.\n");
       printf("  --sample <x,y,z,nx,ny,nz>\n");
       printf("                     After the round trip, sample the loaded pool at that point and\n");
-      printf("                     print the leak fix and legacy values side by side.\n");
+      printf("                     print the value and the volume weight.\n");
       printf("  --quality <l1|l2>  Coefficients the bake projects. The pool uploads DC only. Default l1.\n");
       printf("  --seed <n>         Sampling seed. Default 0.\n");
       printf("  --denoise <n>      Grid relaxation passes after tracing. Default 2, 0 keeps raw.\n");
@@ -1029,21 +1011,13 @@ namespace ToolKit
 
     // Sample the file that was just read back, not the in-memory bake: this is the end to end
     // check that the .pbs bytes, the indirection, the slab borders and the CPU mirror of the
-    // shader agree. The leak fix and the retired lookup are printed side by side for an A/B.
+    // shader agree.
     if (sampleGiven)
     {
-      ProbeBrickSampleParams leak;
-      leak.leakFix = true;
-
-      ProbeBrickSampleParams legacy;
-      legacy.leakFix = false;
-
       float weight   = 0.0f;
-      const Vec3 lit = SampleProbeBrickPoolCPU(reloaded, samplePosition, sampleNormal, leak, &weight);
-      const Vec3 old = SampleProbeBrickPoolCPU(reloaded, samplePosition, sampleNormal, legacy);
+      const Vec3 lit = SampleProbeBrickPoolCPU(reloaded, samplePosition, sampleNormal, &weight);
 
-      printf("Sample (%.3f %.3f %.3f) n (%.2f %.2f %.2f): leak fix %.4f %.4f %.4f (weight %.3f), "
-             "legacy %.4f %.4f %.4f.\n",
+      printf("Sample (%.3f %.3f %.3f) n (%.2f %.2f %.2f): %.4f %.4f %.4f (weight %.3f).\n",
              samplePosition.x,
              samplePosition.y,
              samplePosition.z,
@@ -1053,10 +1027,7 @@ namespace ToolKit
              lit.x,
              lit.y,
              lit.z,
-             weight,
-             old.x,
-             old.y,
-             old.z);
+             weight);
     }
 
     return 0;

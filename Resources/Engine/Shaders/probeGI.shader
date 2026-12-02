@@ -27,10 +27,6 @@
 // a hardware filter could not see. The alpha packing relies on it too: FP16 represents 1 + mask/1024
 // exactly for all 64 masks, and only an unfiltered fetch keeps that exactness.
 
-#ifndef PROBE_LEAK_FIX
-#define PROBE_LEAK_FIX 0
-#endif
-
 TK_SAMPLER_BINDING(6) uniform sampler3D s_probePool;
 TK_SAMPLER_BINDING(15) uniform sampler3D s_probeIndirection;
 
@@ -141,7 +137,6 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	// Alpha one plus mask/1024, unfiltered, so this recovers the six bits exactly.
 	bool baseCoverage = taps[0].a > 0.5;
 
-#if PROBE_LEAK_FIX
 	if (baseCoverage)
 	{
 		ivec3 chosenBit = ivec3(nLocal.x > 0.0 ? 1 : 0,
@@ -222,7 +217,6 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 			}
 		}
 	}
-#endif
 
 	vec3 sum = vec3(0.0);
 	float weightSum = 0.0;
@@ -241,7 +235,6 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 
 		float tapWeight = trilinear;
 
-#if PROBE_LEAK_FIX
 		// side is how far in front of the offset-less surface point the probe sits, measured along
 		// the geometric normal in volume local space. A probe behind the surface holds light the
 		// surface never receives; taper over a quarter cell so the cut does not facet.
@@ -254,7 +247,6 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		}
 
 		tapWeight *= smoothstep(0.0, 0.25 * cell, side);
-#endif
 
 		sum += taps[i].rgb * tapWeight;
 		weightSum += tapWeight;
@@ -283,11 +275,9 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 			                  (bit.z == 1 ? fracRaw.z : 1.0 - fracRaw.z);
 			float tapWeight = trilinear + 1e-4;
 
-#if PROBE_LEAK_FIX
 			ivec3 probe = clamp(cellIndex + bit, ivec3(0), grid - 1);
 			vec3 probeLocal = probeMin.xyz + (vec3(probe) + 0.5) / res * size;
 			tapWeight *= dot(probeLocal - local, nLocal) > 0.0 ? 1.0 : 1e-3;
-#endif
 
 			sum += taps[i].rgb * tapWeight;
 			weightSum += tapWeight;
@@ -322,9 +312,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 				vec3 toProbe = (probeLocal - local) / cell;
 				float tapWeight = 1.0 / (dot(toProbe, toProbe) + 1e-2);
 
-#if PROBE_LEAK_FIX
 				tapWeight *= dot(probeLocal - local, nLocal) > 0.0 ? 1.0 : 1e-3;
-#endif
 
 				sum += tap.rgb * tapWeight;
 				weightSum += tapWeight;

@@ -1264,9 +1264,8 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   volume boundary, and the edge fade is still measured from the unshifted position in cells of each
   axis.
 
-  The primary leak fix is now geometric and per tap, behind `PROBE_LEAK_FIX` (declared in
-  `defaultFragment.shader`, set to 1 by `ForwardRenderPass`; 0 is the retired lookup for an A/B).
-  For each of the eight taps the shader computes `side = dot(probeLocal - surfaceLocal, nLocal)` in
+  The primary leak fix is geometric and per tap, and it is the only path: there is no define or
+  parameter that turns it off. For each of the eight taps the shader computes `side = dot(probeLocal - surfaceLocal, nLocal)` in
   volume local space, against the offset-less surface point and the normalised geometric normal. A
   probe behind the surface gets weight zero; the weight ramps in over a quarter cell
   (`smoothstep(0, 0.25 * cell, side)`) so the cut does not facet. The lookup itself is never

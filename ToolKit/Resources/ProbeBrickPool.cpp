@@ -735,7 +735,6 @@ namespace ToolKit
   Vec3 SampleProbeBrickPoolCPU(const ProbeBrickPool& pool,
                                const Vec3& worldPos,
                                const Vec3& geoNormal,
-                               const ProbeBrickSampleParams& params,
                                float* weightOut)
   {
     if (weightOut != nullptr)
@@ -840,7 +839,7 @@ namespace ToolKit
       return UnpackProbeAlpha(alphas[index], mask) ? (uint) mask : 0u;
     };
 
-    if (params.leakFix && baseCoverage)
+    if (baseCoverage)
     {
       const glm::ivec3 chosenBit(nLocal.x > 0.0f ? 1 : 0,
                                  nLocal.y > 0.0f ? 1 : 0,
@@ -934,17 +933,11 @@ namespace ToolKit
         continue;
       }
 
+      // In volume local space, against the offset-less surface point and the geometric normal.
       const glm::ivec3 probe = glm::clamp(cellIndex + bit, glm::ivec3(0), baseGrid);
-      float normalWeight     = 1.0f;
-      if (params.leakFix && params.normalTest)
-      {
-        // In volume local space, against the offset-less surface point and the geometric normal.
-        const Vec3 probeLocal = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
-        const float side      = glm::dot(probeLocal - local, nLocal);
-        normalWeight          = side <= 0.0f ? 0.0f : SmoothStep(0.0f, 0.25f * cell, side);
-      }
-
-      const float tapWeight = trilinear * normalWeight;
+      const Vec3 probeLocal  = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
+      const float side       = glm::dot(probeLocal - local, nLocal);
+      const float tapWeight  = side <= 0.0f ? 0.0f : trilinear * SmoothStep(0.0f, 0.25f * cell, side);
       if (tapWeight <= 0.0f)
       {
         continue;
@@ -958,11 +951,6 @@ namespace ToolKit
     // front one wins whenever there is one, the back one only fills in when nothing else is left.
     const auto frontPreference = [&](const glm::ivec3& probe) -> float
     {
-      if (!(params.leakFix && params.normalTest))
-      {
-        return 1.0f;
-      }
-
       const Vec3 probeLocal = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
       return glm::dot(probeLocal - local, nLocal) > 0.0f ? 1.0f : 1.0e-3f;
     };
