@@ -85,6 +85,8 @@ namespace ToolKit
                                 {false, true, 0.001f, 10.0f, 0.01f});
 
       VisualiseProbeStatus_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
+
+      VisualiseGIPath_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
     }
 
     void EditorLightProbeVolumeComponent::RequestBake()

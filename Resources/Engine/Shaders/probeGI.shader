@@ -4,6 +4,7 @@
 	<include name = "perDrawDataInc.shader" />
 	<texture slot = "6" name = "s_probePool" viewType = "3d" />
 	<texture slot = "15" name = "s_probeIndirection" viewType = "3d" />
+	<define name = "ProbeGIDebug" val="0,1" />
 	<source>
 	<!--
 
@@ -34,6 +35,32 @@ const int PROBE_BRICK_PROBES = 8;
 const int PROBE_BRICK_SLAB   = 10;
 const int PROBE_BRICK_BORDER = 1;
 
+// Which path ProbeIrradiance took for the pixel, for a volume's VisualiseGIPath view. Only the
+// ProbeGIDebug variant tracks it; in every other build the marks expand to nothing, so the view
+// costs nothing while it is off.
+#ifndef ProbeGIDebug
+#define ProbeGIDebug 0
+#endif
+
+#define PROBE_GI_NO_VOLUME    0 // the draw has no volume, or the volume is off: sky
+#define PROBE_GI_OUTSIDE      1 // outside the box: sky
+#define PROBE_GI_NO_BRICK     2 // no brick around the cell: sky
+#define PROBE_GI_DIRECT       3 // the eight taps, no snap
+#define PROBE_GI_SNAPPED      4 // the eight taps, snapped to one side of a wall
+#define PROBE_GI_CELL         5 // every tap dropped, read the covered taps of the cell
+#define PROBE_GI_RING         6 // nothing covered in the cell, read the 4x4x4 ring
+#define PROBE_GI_RING_EMPTY   7 // nothing covered in the ring either: sky
+
+#if ProbeGIDebug
+int g_probeGIPath        = PROBE_GI_NO_VOLUME;
+bool g_probeGICorner     = false;
+#define PROBE_GI_MARK(path) g_probeGIPath = path
+#define PROBE_GI_MARK_CORNER() g_probeGICorner = true
+#else
+#define PROBE_GI_MARK(path)
+#define PROBE_GI_MARK_CORNER()
+#endif
+
 // Visibility mask of one tap, zero when the probe holds nothing. An uncovered probe is not a place
 // to interpolate across, so reading it as open everywhere would snap the cell onto a texel that
 // carries no value.
@@ -58,10 +85,13 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 {
 	weight = 0.0;
 
+	PROBE_GI_MARK(PROBE_GI_NO_VOLUME);
 	if (perDraw._drawCommand.probeParams.x < 0.5)
 	{
 		return vec3(0.0);
 	}
+
+	PROBE_GI_MARK(PROBE_GI_OUTSIDE);
 
 	vec4 probeMin = perDraw._drawCommand.probeMin;
 	vec4 probeMax = perDraw._drawCommand.probeMax;
@@ -120,9 +150,11 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		{
 			brick = cornerBrick;
 			slot = cornerSlot;
+			PROBE_GI_MARK_CORNER();
 		}
 	}
 
+	PROBE_GI_MARK(PROBE_GI_NO_BRICK);
 	if (slot <= 0)
 	{
 		// No brick here: the pool is sparse, so the pixel falls back to the sky. The weight has to
@@ -131,6 +163,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		return vec3(0.0);
 	}
 
+	PROBE_GI_MARK(PROBE_GI_DIRECT);
 	ivec3 poolBricks = textureSize(s_probePool, 0) / PROBE_BRICK_SLAB;
 	int slotIndex = slot - 1;
 	ivec3 poolBrick = ivec3(slotIndex % poolBricks.x,
@@ -186,6 +219,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 
 			if (blocked)
 			{
+				PROBE_GI_MARK(PROBE_GI_SNAPPED);
 				// The side the surface belongs to is the one in front of the geometric normal. A
 				// face whose normal points down an axis must not be snapped onto the probe behind
 				// it just because the fraction is past half: that probe is inside the solid (it is
@@ -278,6 +312,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		// pixel is inside the volume and the sky is the wrong answer for it. Fall back to the covered
 		// taps with the unsnapped fraction, strongly preferring those in front of the surface. The
 		// small floor on the trilinear term keeps a covered corner the fraction zeroes in play.
+		PROBE_GI_MARK(PROBE_GI_CELL);
 		for (int i = 0; i < 8; ++i)
 		{
 			if (taps[i].a <= 0.5)
@@ -307,6 +342,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		// except where it crosses a brick face, which is skipped rather than looked up again.
 		if (weightSum <= 0.0)
 		{
+			PROBE_GI_MARK(PROBE_GI_RING);
 			ivec3 slabLo = max(brickOrigin - PROBE_BRICK_BORDER, ivec3(0));
 			ivec3 slabHi = min(brickOrigin + PROBE_BRICK_PROBES - 1 + PROBE_BRICK_BORDER, grid - 1);
 
@@ -338,6 +374,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		// Nothing covered within a cell of the pixel either: nothing to read, so the sky keeps it.
 		if (weightSum <= 0.0)
 		{
+			PROBE_GI_MARK(PROBE_GI_RING_EMPTY);
 			weight = 0.0;
 			return vec3(0.0);
 		}
@@ -351,6 +388,47 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	// irradiance subtracts light.
 	return max(irradiance, vec3(0.0)) * perDraw._drawCommand.probeParams.y;
 }
+
+#if ProbeGIDebug
+// The colour the VisualiseGIPath view paints a pixel with, after ProbeIrradiance ran for it.
+//
+//   grey     the draw has no volume (or it is off)      sky
+//   blue     outside the box                            sky
+//   red      no brick around the cell                   sky
+//   green    the eight taps                             probe
+//   cyan     the eight taps, snapped to a wall's side   probe
+//   yellow   cell fallback, every tap was dropped       probe
+//   orange   ring fallback, nothing covered in the cell probe
+//   magenta  nothing covered in the ring either         sky
+//
+// A probe colour fades to blue by the edge fade, the share handed to the sky. Dark diagonal stripes
+// mark a pixel whose nearest probe's brick is empty and that read a neighbouring corner's brick.
+vec3 ProbeGIPathColor(vec3 n, vec3 e, float weight)
+{
+	vec3 colours[8] = vec3[8](vec3(0.3),
+	                          vec3(0.1, 0.25, 1.0),
+	                          vec3(1.0, 0.0, 0.0),
+	                          vec3(0.1, 0.85, 0.1),
+	                          vec3(0.0, 0.8, 0.85),
+	                          vec3(1.0, 0.9, 0.0),
+	                          vec3(1.0, 0.45, 0.0),
+	                          vec3(1.0, 0.0, 1.0));
+
+	vec3 c = colours[clamp(g_probeGIPath, 0, 7)];
+	if (g_probeGIPath >= PROBE_GI_DIRECT && g_probeGIPath <= PROBE_GI_RING)
+	{
+		c = mix(colours[PROBE_GI_OUTSIDE], c, clamp(weight, 0.0, 1.0));
+	}
+
+	if (g_probeGICorner && mod(gl_FragCoord.x + gl_FragCoord.y, 8.0) < 3.0)
+	{
+		c *= 0.35;
+	}
+
+	// A little shading from the view direction keeps the shapes readable under flat colours.
+	return c * (0.35 + 0.65 * max(dot(n, e), 0.0));
+}
+#endif
 
 #endif
 	-->

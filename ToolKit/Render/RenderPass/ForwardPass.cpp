@@ -493,6 +493,13 @@ namespace ToolKit
 
     Renderer* renderer = GetRenderer();
 
+    const int probeGIDebug = renderer->m_probeGIDebug ? 1 : 0;
+    if (probeGIDebug != m_probeGIDebug)
+    {
+      m_probeGIDebug = probeGIDebug;
+      frag->SetDefine("ProbeGIDebug", std::to_string(m_probeGIDebug));
+    }
+
     switch (renderer->m_shadingMode)
     {
       case ShadingMode::Lighting:

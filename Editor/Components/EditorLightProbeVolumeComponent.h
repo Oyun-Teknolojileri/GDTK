@@ -103,6 +103,16 @@ namespace ToolKit
        * makes the view useful for judging the light rather than the grid.
        */
       TKDeclareParam(bool, VisualiseProbeStatus);
+
+      /**
+       * Paints the scene with the path the probe GI lookup took for each pixel instead of lighting
+       * it: grey no volume, blue outside the box, red no brick, green the taps, cyan snapped to a
+       * wall's side, yellow the cell fallback, orange the ring fallback, magenta nothing found. The
+       * three sky paths (blue, red, magenta) are where a pixel gets no GI. Applies to the whole
+       * viewport while any volume has it on, and is a shader variant of its own, so it costs
+       * nothing while off.
+       */
+      TKDeclareParam(bool, VisualiseGIPath);
     };
 
     typedef std::shared_ptr<EditorLightProbeVolumeComponent> EditorLightProbeVolumeComponentPtr;

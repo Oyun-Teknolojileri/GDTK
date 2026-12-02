@@ -144,6 +144,17 @@ namespace ToolKit
       PreRender(renderer);
       SetLitMode(renderer, m_params.LitMode);
 
+      // The GI path view is a frame of this viewport only: anything else the renderer draws - a
+      // reflection probe bake, a thumbnail, the game view - must get the lit variant back.
+      struct ProbeGIDebugScope
+      {
+        Renderer* renderer;
+
+        ~ProbeGIDebugScope() { renderer->m_probeGIDebug = false; }
+      } probeGIDebugScope {renderer};
+
+      renderer->m_probeGIDebug = m_showProbeGIPath;
+
       m_passArray.clear();
 
       SceneRenderPathPtr sceneRenderer = m_sceneRenderPath;
@@ -698,6 +709,7 @@ namespace ToolKit
     {
       std::vector<Vec4>& samples = m_probeVisual->m_params.Samples;
       samples.clear();
+      m_showProbeGIPath = false;
 
       if (scene == nullptr || m_camera == nullptr)
       {
@@ -751,6 +763,11 @@ namespace ToolKit
         }
 
         const auto* editorVolume = volume->As<EditorLightProbeVolumeComponent>();
+        if (editorVolume != nullptr && editorVolume->GetVisualiseGIPathVal())
+        {
+          m_showProbeGIPath = true;
+        }
+
         if (editorVolume == nullptr || !editorVolume->GetVisualiseProbeVal())
         {
           continue;

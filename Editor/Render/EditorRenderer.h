@@ -116,6 +116,9 @@ namespace ToolKit
       OutlinePassPtr m_outlinePass           = nullptr;
       FullQuadPassPtr m_skipFramePass        = nullptr;
       LightProbeVisualPassPtr m_probeVisual  = nullptr;
+
+      /** A light probe volume in the scene has VisualiseGIPath on; found while gathering samples. */
+      bool m_showProbeGIPath                 = false;
       CameraPtr m_camera                     = nullptr;
 
       /** Selected entity list. */

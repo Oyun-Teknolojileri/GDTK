@@ -172,6 +172,12 @@
 		// the sky's diffuse is replaced rather than corrected.
 		float probeWeight = 0.0;
 		vec3 probe = ProbeIrradiance(v_worldPos, n, v_worldNormal, probeWeight);
+
+	#if ProbeGIDebug
+		// A light probe volume's VisualiseGIPath: the pixel shows which path the lookup took.
+		fragColor = vec4(ProbeGIPathColor(n, e, probeWeight), 1.0);
+		return;
+	#endif
 		if (probeWeight > 0.0)
 		{
 			vec3 E = SpecularDFG(dfg, f0);
