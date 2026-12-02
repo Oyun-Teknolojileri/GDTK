@@ -17,8 +17,9 @@
  * face holds the neighbouring brick's real edge probe, and at the volume boundary it holds the
  * brick's own edge probe. Nothing in the shader ever has to gather from two bricks.
  *
- * The pool is sparse. A brick with no traced probe gets no slot: its indirection entry stays zero
- * and the shader falls back to the sky there. Filled probes still travel in the border of a
+ * The pool is sparse. A brick with no traced probe, and none dropped against geometry, gets no
+ * slot: its indirection entry stays zero. A cell that straddles its face into a slotted brick reads
+ * that slab instead; a pixel with no slotted brick at any corner of its cell falls back to the sky. Filled probes still travel in the border of a
  * neighbouring slab, so dropping an air brick does not open a seam; it only stops paying VRAM for
  * light nothing samples.
  *
@@ -157,13 +158,14 @@ namespace ToolKit
    */
   TK_API UVec3 PackProbeBrickPoolGrid(size_t brickCount);
 
-  /** Bricks whose every probe is untraced, and so owns no pool slot. */
+  /** Bricks with no traced probe and none dropped against geometry, which own no pool slot. */
   TK_API size_t CountEmptyProbeBricks(const ProbeVolumeData& data);
 
   /**
    * Packs a dense baked grid into the sparse brick pool.
    *
-   * A brick owns a slot when at least one of its probes was traced. The probes themselves are
+   * A brick owns a slot when at least one of its probes was traced or was dropped against geometry
+   * (the bake's blocked mask): either means a surface in the brick samples it. The probes themselves are
    * written with coverage from the bake's blocked mask: a filled probe still holds a value and
    * stays covered, while a walled off one is cleared to alpha zero so the shader drops it.
    *

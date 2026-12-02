@@ -1122,7 +1122,10 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   surfaces, and a surface sits within a cell diagonal of the probes it reads, so a probe farther out
   is filled from its nearest traced neighbour instead. The mask is the record of what was traced -
   a filled probe keeps a zero in it - and the brick pool decides its sparsity from it: a brick with
-  no traced probe at all earns no pool slot. The editor's point view reads the same pool back, so
+  no traced probe earns no pool slot, unless one of its probes was dropped against geometry (left in
+  a solid, or walled off from every traced neighbour - the blocked mask). That exception is there
+  because a brick whose probes all sit in a building's wall or were pushed out as buried still has a
+  surface in it, and left out it sent that surface to the sky. The editor's point view reads the same pool back, so
   the points that appear are the ones a slotted brick actually holds. `VisualiseProbeStatus` colours
   them by coverage instead: green for a probe that carries a value (traced or filled, the pool does
   not keep the difference) and red for one the shader drops. That is how a bake's holes and the
@@ -1213,8 +1216,9 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   interior with eight passes either way.
 
   The sparsity is in the file and in the VRAM. The bake packs its dense grid into `ProbeBrickPool`
-  and a brick with no traced probe gets no slot: its indirection entry stays zero and `probeGI.shader`
-  falls back to the sky there. The bricks that do get a slot pay 8 bytes per texel for a bordered
+  and a brick with no traced probe (and none dropped against geometry) gets no slot: its indirection
+  entry stays zero. A cell that straddles its face into a slotted brick reads that slab through its
+  border; only a pixel with no slotted brick at any corner of its cell falls back to the sky. The bricks that do get a slot pay 8 bytes per texel for a bordered
   10x10x10 slab, i.e. about 15.6 bytes per probe against the dense path's 32 (four RGBA16F layers),
   and an empty brick is free - at least a 2x saving everywhere, around 4x in sparse geometry. The
   border still carries the untraced neighbour's filled value, so dropping an air brick opens no seam;

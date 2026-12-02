@@ -312,6 +312,42 @@ namespace ToolKit
         expectClose("brick border tap", across.x, (0.6f * 7.5f + 0.4f * 8.5f) * 0.282095f, 1.0e-4f);
       }
 
+      // 6b. A cell that straddles a brick face reads the slotted side even when its nearest probe is
+      // in the empty brick. World 8.2 is 0.7 of the way from probe 7 to probe 8: the nearest probe is
+      // 8, whose brick has no slot, and the sample used to go to the sky with weight zero. Probe 7's
+      // brick holds both taps, probe 8 through its border.
+      {
+        float weight       = 0.0f;
+        const Vec3 crossed = SampleProbeBrickPoolCPU(sparsePool, Vec3(8.2f, 3.4f, 3.5f), Vec3(0, 1, 0), &weight);
+        expectClose("empty nearest brick", crossed.x, (0.3f * 7.5f + 0.7f * 8.5f) * 0.282095f, 1.0e-4f);
+        if (weight <= 0.0f)
+        {
+          printf("[selftest] FAIL: a cell with a slotted corner must not hand the sample to the sky.\n");
+          failures++;
+        }
+      }
+
+      // 6c. A brick none of whose probes were traced still earns a slot when one of them was dropped
+      // against geometry: there is a surface in it, and that surface samples the brick.
+      {
+        ProbeVolumeData grid = makeGrid(UVec3(16, 8, 8));
+        for (size_t probe = 0; probe < grid.ProbeCount(); ++probe)
+        {
+          grid.valid[probe] = (probe % grid.resolution.x) < 8 ? 1 : 0;
+        }
+
+        grid.blocked[probeIndex(grid.resolution, 12, 3, 3)] = 1;
+
+        ProbeBrickPool pool;
+        String error;
+        const bool built = BuildProbeBrickPool(grid, std::vector<uint8>(), pool, error);
+        if (!built || pool.SlottedBrickCount() != 2 || CountEmptyProbeBricks(grid) != 0)
+        {
+          printf("[selftest] FAIL: a brick with a probe dropped against geometry must own a pool slot.\n");
+          failures++;
+        }
+      }
+
       // 7. Coverage renormalisation: an uncovered tap contributes nothing and the rest divide by
       // the weight that is left, not by the full trilinear weight. The normal points up, so the
       // side test keeps only the upper y layer of each cell; the uncovered probe is put in it.

@@ -14,7 +14,7 @@
 | 3D texture target (`Target3D`, `TextureSettings::Depth`, GL and Vulkan) | done | builds; probe pool capture |
 | `DataTexture` 3D upload and `sampler3D` / `viewType = "3d"` | done | RenderDoc shows `ProbePool` 10x10x10 and `ProbeIndirection` |
 | `.pbs` brick pool format (bordered slab, indirection, packed alpha) | done | `--selftest` round trip |
-| Sparse slot allocation (untraced brick gets no slot) | done | `--selftest` empty brick |
+| Sparse slot allocation (untraced brick gets no slot unless geometry dropped a probe in it) | done | `--selftest` empty brick, blocked brick |
 | Manual eight tap sampling with coverage renormalisation | done | `--selftest` tap addressing / eight taps |
 | Geometric normal side test | done | `--selftest` normal test; acceptance sample below |
 | Six bit visibility mask, packed in alpha | done | `--selftest` mask / snap |
@@ -105,8 +105,10 @@ For a world point and geometric normal:
 
 1. Transform to volume local space, compute `uvw`, the edge fade in cells, and the probe-space
    coordinate `q`. Outside the box the weight is zero and the sky keeps the pixel.
-2. Choose the slab of the nearest probe, fetch the indirection slot. A zero slot means no brick:
-   return the sky and set the weight to zero with it.
+2. Choose the slab of the nearest probe, fetch the indirection slot. When that brick is empty, try
+   the bricks of the cell's other corners: the cell may straddle a face into a slotted brick, and any
+   corner's slab reaches the other seven corners through its border. Only when no corner has a slot
+   is there no brick: return the sky and set the weight to zero with it.
 3. Fetch the eight taps with `texelFetch`, addressed relative to the slab origin plus the border.
 4. Recover the six bit mask from tap zero's alpha.
 5. Leak fix (always on):

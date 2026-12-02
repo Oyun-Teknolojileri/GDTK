@@ -300,6 +300,22 @@ namespace ToolKit
     return count;
   }
 
+  namespace
+  {
+    /**
+     * Whether a probe earns its brick a pool slot: one the bake traced, or one it gave up on because
+     * geometry stood in the way (left inside a solid, or walled off from every traced neighbour).
+     * Either way there is geometry in the brick, and a surface there samples it. Leaving such a brick
+     * out because none of its probes ended up traced - a building's corner whose probes are all in
+     * the wall or pushed out as buried - sent every pixel whose nearest probe is in it to the sky.
+     * A brick whose probes were all filled across open air from far away is still left out.
+     */
+    bool ProbeNeedsSlot(const ProbeVolumeData& data, size_t probe)
+    {
+      return data.valid[probe] != 0 || (data.blocked.size() == data.valid.size() && data.blocked[probe] != 0);
+    }
+  } // namespace
+
   size_t CountEmptyProbeBricks(const ProbeVolumeData& data)
   {
     const UVec3 resolution  = data.resolution;
@@ -332,7 +348,7 @@ namespace ToolKit
                 const uint y   = by * ProbeBrickPool::BrickProbes + py;
                 const uint z   = bz * ProbeBrickPool::BrickProbes + pz;
                 const size_t p = ((size_t) z * resolution.y + y) * resolution.x + x;
-                traced         = data.valid[p] != 0;
+                traced         = ProbeNeedsSlot(data, p);
               }
             }
           }
@@ -397,10 +413,10 @@ namespace ToolKit
     const size_t brickCount = out.BrickCount();
     out.indirection.assign(brickCount, ProbeBrickPool::SlotNone);
 
-    // A slot is spent on a brick only when the bake actually measured a probe in it. A brick whose
-    // probes were all filled from a neighbour carries light that another brick already owns; its
-    // values still reach the neighbouring slabs through their borders, so no seam opens, but the
-    // brick itself costs no VRAM.
+    // A slot is spent on a brick only when the bake measured a probe in it or dropped one against
+    // geometry (ProbeNeedsSlot). A brick whose probes were all filled from a neighbour across open
+    // air carries light that another brick already owns; its values still reach the neighbouring
+    // slabs through their borders, so no seam opens, but the brick itself costs no VRAM.
     uint nextSlot = 1;
     for (uint bz = 0; bz < out.brickGrid.z; ++bz)
     {
@@ -419,7 +435,7 @@ namespace ToolKit
                 const uint y   = by * brickProbes + py;
                 const uint z   = bz * brickProbes + pz;
                 const size_t p = ((size_t) z * resolution.y + y) * resolution.x + x;
-                traced         = data.valid[p] != 0;
+                traced         = ProbeNeedsSlot(data, p);
               }
             }
           }
@@ -789,10 +805,31 @@ namespace ToolKit
     // The slab is chosen by the nearest probe, so a two tap block that straddles a brick face is
     // read entirely from the slab that owns the near side; the far tap is the slab's border.
     const glm::ivec3 nearest = glm::clamp(glm::ivec3(glm::round(q)), glm::ivec3(0), baseGrid);
-    const glm::ivec3 brick   = nearest / glm::ivec3((int) ProbeBrickPool::BrickProbes);
+    const auto slotOf = [&](const glm::ivec3& b) -> uint
+    {
+      const size_t index = BrickIndex(pool.brickGrid, (uint) b.x, (uint) b.y, (uint) b.z);
+      return index < pool.indirection.size() ? pool.indirection[index] : ProbeBrickPool::SlotNone;
+    };
 
-    const size_t brickIndex  = BrickIndex(pool.brickGrid, (uint) brick.x, (uint) brick.y, (uint) brick.z);
-    const uint slot = brickIndex < pool.indirection.size() ? pool.indirection[brickIndex] : ProbeBrickPool::SlotNone;
+    glm::ivec3 brick = nearest / glm::ivec3((int) ProbeBrickPool::BrickProbes);
+    uint slot        = slotOf(brick);
+
+    // The nearest probe's brick can be empty while the cell straddles a face into one the pool
+    // holds. Any corner's brick serves: the other corners are one probe away from it, inside that
+    // slab's border, so the eight taps read the same values whichever slab they come from.
+    for (int i = 0; i < 8 && slot == ProbeBrickPool::SlotNone; ++i)
+    {
+      const glm::ivec3 corner =
+          glm::clamp(cellIndex + glm::ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1), glm::ivec3(0), baseGrid);
+      const glm::ivec3 cornerBrick = corner / glm::ivec3((int) ProbeBrickPool::BrickProbes);
+      const uint cornerSlot        = slotOf(cornerBrick);
+      if (cornerSlot != ProbeBrickPool::SlotNone)
+      {
+        brick = cornerBrick;
+        slot  = cornerSlot;
+      }
+    }
+
     if (slot == ProbeBrickPool::SlotNone)
     {
       // No brick here: the pixel falls back to the sky, so the volume weight goes with it.

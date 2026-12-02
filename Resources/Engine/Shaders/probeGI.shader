@@ -107,6 +107,22 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	ivec3 nearest = clamp(ivec3(round(q)), ivec3(0), grid - 1);
 	ivec3 brick = nearest / ivec3(PROBE_BRICK_PROBES);
 	int slot = int(texelFetch(s_probeIndirection, brick, 0).r + 0.5);
+
+	// The nearest probe's brick can be empty while the cell straddles a face into one the pool
+	// holds. Any corner's brick serves: the other corners are one probe away from it, inside that
+	// slab's border, so the eight taps read the same values whichever slab they come from.
+	for (int i = 0; i < 8 && slot <= 0; ++i)
+	{
+		ivec3 corner = clamp(cellIndex + ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1), ivec3(0), grid - 1);
+		ivec3 cornerBrick = corner / ivec3(PROBE_BRICK_PROBES);
+		int cornerSlot = int(texelFetch(s_probeIndirection, cornerBrick, 0).r + 0.5);
+		if (cornerSlot > 0)
+		{
+			brick = cornerBrick;
+			slot = cornerSlot;
+		}
+	}
+
 	if (slot <= 0)
 	{
 		// No brick here: the pool is sparse, so the pixel falls back to the sky. The weight has to
