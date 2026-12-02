@@ -826,6 +826,9 @@ namespace ToolKit
       ReadPoolTexel(pool.pool, poolTextureSize, texel, taps[i], alphas[i]);
     }
 
+    // The fraction before any axis snaps, for the fallback below.
+    const Vec3 fracRaw      = frac;
+
     uint8 baseMask          = 0;
     const bool baseCoverage = UnpackProbeAlpha(alphas[0], baseMask);
 
@@ -951,10 +954,91 @@ namespace ToolKit
       weightSum += tapWeight;
     }
 
+    // Weight of a probe in front of the surface against one behind it in the fallbacks below: the
+    // front one wins whenever there is one, the back one only fills in when nothing else is left.
+    const auto frontPreference = [&](const glm::ivec3& probe) -> float
+    {
+      if (!(params.leakFix && params.normalTest))
+      {
+        return 1.0f;
+      }
+
+      const Vec3 probeLocal = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
+      return glm::dot(probeLocal - local, nLocal) > 0.0f ? 1.0f : 1.0e-3f;
+    };
+
     // Dividing by the sum of the weights renormalises what is left, so a probe the pool drops
-    // behaves as an absent probe rather than as a black one. When nothing is left the pixel is not
-    // covered by the volume at all and the sky keeps it.
-    if (weightSum <= 1.0e-3f)
+    // behaves as an absent probe rather than as a black one. The test is for an exactly empty sum,
+    // not a small one: a floor just under a lattice plane gives its front probes a side taper near
+    // zero, and an absolute cut there handed whole patches of an indoor floor to the sky.
+    if (weightSum <= 0.0f)
+    {
+      // Every tap was dropped by the snap, the side test or coverage, yet the cell has a brick: the
+      // pixel is inside the volume and the sky is the wrong answer for it. Fall back to the covered
+      // taps with the unsnapped fraction, strongly preferring those in front of the surface. The
+      // small floor on the trilinear term keeps a covered corner the fraction zeroes in play.
+      for (int i = 0; i < 8; ++i)
+      {
+        uint8 mask = 0;
+        if (!UnpackProbeAlpha(alphas[i], mask))
+        {
+          continue;
+        }
+
+        const glm::ivec3 bit(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+        const float trilinear = (bit.x ? fracRaw.x : 1.0f - fracRaw.x) * (bit.y ? fracRaw.y : 1.0f - fracRaw.y) *
+                                (bit.z ? fracRaw.z : 1.0f - fracRaw.z);
+        const glm::ivec3 probe = glm::clamp(cellIndex + bit, glm::ivec3(0), baseGrid);
+        const float tapWeight  = (trilinear + 1.0e-4f) * frontPreference(probe);
+
+        sum       += taps[i] * tapWeight;
+        weightSum += tapWeight;
+      }
+    }
+
+    if (weightSum <= 0.0f)
+    {
+      // No covered probe in the whole cell: typical under a car body or on a hood, where every
+      // corner of the cell sits inside or against the mesh and the bake left it untraced. Widen to
+      // the ring around the cell (4x4x4) before giving up, weighting by inverse squared distance and
+      // again preferring probes in front of the surface. Only what the slab holds is read: its
+      // border reaches one probe past the brick on each side, and that is enough for the ring
+      // except where it crosses a brick face, which is skipped rather than looked up again.
+      const glm::ivec3 slabLo = glm::max(brickOrigin - (int) ProbeBrickPool::BrickBorder, glm::ivec3(0));
+      const glm::ivec3 slabHi = glm::min(brickOrigin + (int) ProbeBrickPool::BrickProbes - 1 +
+                                             (int) ProbeBrickPool::BrickBorder,
+                                         baseGrid);
+
+      for (int i = 0; i < 64; ++i)
+      {
+        const glm::ivec3 probe = cellIndex + glm::ivec3(i & 3, (i >> 2) & 3, (i >> 4) & 3) - 1;
+        if (glm::any(glm::lessThan(probe, slabLo)) || glm::any(glm::greaterThan(probe, slabHi)))
+        {
+          continue;
+        }
+
+        const glm::ivec3 texel = origin + (probe - brickOrigin) + (int) ProbeBrickPool::BrickBorder;
+        Vec3 tap(0.0f);
+        uint16 alpha = 0;
+        ReadPoolTexel(pool.pool, poolTextureSize, texel, tap, alpha);
+
+        uint8 mask = 0;
+        if (!UnpackProbeAlpha(alpha, mask))
+        {
+          continue;
+        }
+
+        const Vec3 probeLocal = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
+        const Vec3 toProbe    = (probeLocal - local) / cell;
+        const float tapWeight = frontPreference(probe) / (glm::dot(toProbe, toProbe) + 1.0e-2f);
+
+        sum       += tap * tapWeight;
+        weightSum += tapWeight;
+      }
+    }
+
+    // Nothing covered within a cell of the pixel either: nothing to read, so the sky keeps it.
+    if (weightSum <= 0.0f)
     {
       if (weightOut != nullptr)
       {

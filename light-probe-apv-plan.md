@@ -18,6 +18,7 @@
 | Manual eight tap sampling with coverage renormalisation | done | `--selftest` tap addressing / eight taps |
 | Geometric normal side test | done | `--selftest` normal test; acceptance sample below |
 | Six bit visibility mask, packed in alpha, `PROBE_LEAK_FIX` | done | `--selftest` mask / snap |
+| Fallback to nearby covered probes before the sky | done | `--sample` on probeladder; editor |
 | Bake packs the pool brick by brick | done | `ProbeBake` writes `probeladder.pbs` |
 | Editor load/upload/visualise through the pool | done | editor renders and the pool is bound |
 | `.pgi` reader/writer and the dense upload | removed | `ProbeVolume.h` keeps only the bake's dense grid |
@@ -124,10 +125,21 @@ For a world point and geometric normal:
      the relocated, covered probe behind it; the side test then dropped every tap and the cell went
      dark. When both probes are on the same side (a floor next to a perpendicular wall), snap to the
      side whose probe carries a value, falling back to the fraction.
-6. Weight each tap by `trilinear * coverage * normalWeight` and divide by
-   `max(sum(weights), 1e-3)`. The renormalisation is what makes an uncovered tap behave as an
-   absent probe instead of a black one. When nothing is left the sample is not covered by the
-   volume and the sky keeps it: the weight goes to zero with it.
+6. Weight each tap by `trilinear * coverage * normalWeight` and divide by the sum. The
+   renormalisation is what makes an uncovered tap behave as an absent probe instead of a black one.
+   Only an exactly empty sum counts as nothing left: an absolute cut (it was `1e-3`) threw away real
+   but small weights - a floor just under a probe plane gives its front probes a side taper near
+   zero - and handed curved patches of an indoor floor to the sky.
+   When the sum is empty, the cell has a brick and the sky is the wrong answer, so two fallbacks run
+   before it:
+   - the covered taps of the cell, with the fraction from before any snap and a `1e-4` floor on the
+     trilinear term, a tap in front of the surface weighted 1000 times one behind it;
+   - when no corner of the cell is covered (under a car body, on a hood: every probe in or against
+     the mesh and left untraced), the covered probes of the 4x4x4 ring around the cell, weighted by
+     inverse squared distance in cells with the same front preference. Only what the slab holds is
+     read; the part of the ring past the slab border, across a brick face, is skipped.
+   Only when the ring has no covered probe either does the sky keep the pixel, and the weight goes
+   to zero with it.
 7. Evaluate the DC term (`0.282095 * rgb`) and scale by the volume intensity.
 
 `NormalOffset` was removed: it was only read when `PROBE_LEAK_FIX` is 0, and the two fixes do not

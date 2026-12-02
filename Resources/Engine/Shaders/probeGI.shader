@@ -135,6 +135,9 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		taps[i] = texelFetch(s_probePool, origin + (probe - brickOrigin) + PROBE_BRICK_BORDER, 0);
 	}
 
+	// The fraction before any axis snaps, for the fallback below.
+	vec3 fracRaw = frac;
+
 	// Alpha one plus mask/1024, unfiltered, so this recovers the six bits exactly.
 	bool baseCoverage = taps[0].a > 0.5;
 
@@ -258,12 +261,82 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	}
 
 	// Dividing by the sum of the weights renormalises what is left, so a probe the pool drops
-	// behaves as an absent probe rather than as a black one. When nothing is left the pixel is not
-	// covered by the volume at all and the sky keeps it.
-	if (weightSum <= 1e-3)
+	// behaves as an absent probe rather than as a black one. The test is for an exactly empty sum,
+	// not a small one: a floor just under a lattice plane gives its front probes a side taper near
+	// zero, and an absolute cut there handed whole patches of an indoor floor to the sky.
+	if (weightSum <= 0.0)
 	{
-		weight = 0.0;
-		return vec3(0.0);
+		// Every tap was dropped by the snap, the side test or coverage, yet the cell has a brick: the
+		// pixel is inside the volume and the sky is the wrong answer for it. Fall back to the covered
+		// taps with the unsnapped fraction, strongly preferring those in front of the surface. The
+		// small floor on the trilinear term keeps a covered corner the fraction zeroes in play.
+		for (int i = 0; i < 8; ++i)
+		{
+			if (taps[i].a <= 0.5)
+			{
+				continue;
+			}
+
+			ivec3 bit = ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+			float trilinear = (bit.x == 1 ? fracRaw.x : 1.0 - fracRaw.x) *
+			                  (bit.y == 1 ? fracRaw.y : 1.0 - fracRaw.y) *
+			                  (bit.z == 1 ? fracRaw.z : 1.0 - fracRaw.z);
+			float tapWeight = trilinear + 1e-4;
+
+#if PROBE_LEAK_FIX
+			ivec3 probe = clamp(cellIndex + bit, ivec3(0), grid - 1);
+			vec3 probeLocal = probeMin.xyz + (vec3(probe) + 0.5) / res * size;
+			tapWeight *= dot(probeLocal - local, nLocal) > 0.0 ? 1.0 : 1e-3;
+#endif
+
+			sum += taps[i].rgb * tapWeight;
+			weightSum += tapWeight;
+		}
+
+		// No covered probe in the whole cell: typical under a car body or on a hood, where every
+		// corner of the cell sits inside or against the mesh and the bake left it untraced. Widen to
+		// the ring around the cell (4x4x4) before giving up, weighting by inverse squared distance and
+		// again preferring probes in front of the surface. Only what the slab holds is read: its
+		// border reaches one probe past the brick on each side, and that is enough for the ring
+		// except where it crosses a brick face, which is skipped rather than looked up again.
+		if (weightSum <= 0.0)
+		{
+			ivec3 slabLo = max(brickOrigin - PROBE_BRICK_BORDER, ivec3(0));
+			ivec3 slabHi = min(brickOrigin + PROBE_BRICK_PROBES - 1 + PROBE_BRICK_BORDER, grid - 1);
+
+			for (int i = 0; i < 64; ++i)
+			{
+				ivec3 probe = cellIndex + ivec3(i & 3, (i >> 2) & 3, (i >> 4) & 3) - 1;
+				if (any(lessThan(probe, slabLo)) || any(greaterThan(probe, slabHi)))
+				{
+					continue;
+				}
+
+				vec4 tap = texelFetch(s_probePool, origin + (probe - brickOrigin) + PROBE_BRICK_BORDER, 0);
+				if (tap.a <= 0.5)
+				{
+					continue;
+				}
+
+				vec3 probeLocal = probeMin.xyz + (vec3(probe) + 0.5) / res * size;
+				vec3 toProbe = (probeLocal - local) / cell;
+				float tapWeight = 1.0 / (dot(toProbe, toProbe) + 1e-2);
+
+#if PROBE_LEAK_FIX
+				tapWeight *= dot(probeLocal - local, nLocal) > 0.0 ? 1.0 : 1e-3;
+#endif
+
+				sum += tap.rgb * tapWeight;
+				weightSum += tapWeight;
+			}
+		}
+
+		// Nothing covered within a cell of the pixel either: nothing to read, so the sky keeps it.
+		if (weightSum <= 0.0)
+		{
+			weight = 0.0;
+			return vec3(0.0);
+		}
 	}
 
 	// Only the DC term travels in the pool; 0.282095 is Y00, the same constant the dense path
