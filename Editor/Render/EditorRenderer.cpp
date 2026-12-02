@@ -649,6 +649,18 @@ namespace ToolKit
       const Vec3 UnbakedProbeColor(0.5f);
 
       /**
+       * Most markers the point view draws in a frame, over every volume shown.
+       *
+       * The marker table is 256 texels wide at two texels a marker, so a few million markers is
+       * taller than the largest texture a GPU takes: the table then fails to allocate and nothing is
+       * drawn, after the frame paid for gathering and uploading every one of them. A battle royale
+       * volume is well past that. The budget is spent on whole bricks, nearest to the camera first
+       * and only those in the view, so what is drawn is drawn at full density - the probes the
+       * author is looking at - and the far ones are left out rather than every one thinned out.
+       */
+      constexpr size_t MaxProbeMarkers = 128 * 1024;
+
+      /**
        * The two states the point view can tell apart, so a bake can be read off the frame.
        *
        * A probe that carries a value is green (the pool does not keep the traced/filled distinction:
@@ -684,12 +696,42 @@ namespace ToolKit
 
     void EditorRenderer::GatherLightProbeSamples(const ScenePtr& scene)
     {
-      m_probeVisual->m_params.Samples.clear();
+      std::vector<Vec4>& samples = m_probeVisual->m_params.Samples;
+      samples.clear();
 
-      if (scene == nullptr)
+      if (scene == nullptr || m_camera == nullptr)
       {
         return;
       }
+
+      /** What one shown volume needs to place and colour its markers. */
+      struct VolumeView
+      {
+        const ProbeBrickPool* bricks = nullptr;
+        bool baked                   = false;
+        bool showStatus              = false;
+        UVec3 resolution;
+        Mat4 world;
+        Vec3 boxMin;
+        Vec3 size;
+        float intensity    = 1.0f;
+        float markerRadius = 0.05f;
+      };
+
+      /** A brick in view, and how far its centre is from the camera. */
+      struct BrickView
+      {
+        size_t volume = 0;
+        UVec3 brick;
+        float distance2 = 0.0f;
+      };
+
+      std::vector<VolumeView> volumes;
+      std::vector<BrickView> visible;
+
+      const Frustum frustum   = ExtractFrustum(m_camera->GetProjectViewMatrix(), false);
+      const Vec3 eye          = m_camera->Position();
+      const UVec3 brickProbes = UVec3(ProbeBrickPool::BrickProbes);
 
       for (const EntityPtr& ntt : scene->GetEntities())
       {
@@ -714,114 +756,146 @@ namespace ToolKit
           continue;
         }
 
-        const ProbeBrickPool& bricks = volume->GetBrickPool();
-        const bool baked             = volume->IsBaked();
+        VolumeView view;
+        view.bricks = &volume->GetBrickPool();
+        view.baked  = volume->IsBaked();
 
         // A baked volume keeps the grid the pool was packed from while the box follows the entity,
         // which is the pairing the forward pass interpolates. Before a bake the grid is the one the
         // volume would bake, so the point layout can be inspected ahead of it. A grid the capacity
-        // refuses is not drawn: it cannot be baked, and a preview of millions of points that will
-        // never exist is worse than none.
-        const UVec3 resolution  = baked ? bricks.probeGrid : volume->ComputeBakeResolution();
-        const size_t probeCount = (size_t) resolution.x * resolution.y * resolution.z;
-        if (probeCount == 0 || !volume->ProbeGridFits(resolution))
+        // refuses is not drawn: it cannot be baked.
+        view.resolution         = view.baked ? view.bricks->probeGrid : volume->ComputeBakeResolution();
+        const size_t probeCount = (size_t) view.resolution.x * view.resolution.y * view.resolution.z;
+        if (probeCount == 0 || !volume->ProbeGridFits(view.resolution))
         {
           continue;
         }
 
-        const Mat4 world      = probe->m_node->GetTransform(TransformationSpace::TS_WORLD);
-        const Vec3 size       = volume->GetSizeVal();
-        const Vec3 boxMin     = volume->GetPositionOffsetVal() - size * 0.5f;
-        const float intensity = volume->GetIntensityVal();
-        const float markerRadius = editorVolume->GetVisualiseProbeSizeVal();
-        const bool showStatus    = editorVolume->GetVisualiseProbeStatusVal();
+        view.world        = probe->m_node->GetTransform(TransformationSpace::TS_WORLD);
+        view.size         = volume->GetSizeVal();
+        view.boxMin       = volume->GetPositionOffsetVal() - view.size * 0.5f;
+        view.intensity    = volume->GetIntensityVal();
+        view.markerRadius = editorVolume->GetVisualiseProbeSizeVal();
+        view.showStatus   = editorVolume->GetVisualiseProbeStatusVal();
 
-        std::vector<Vec4>& samples = m_probeVisual->m_params.Samples;
+        const size_t volumeIndex = volumes.size();
+        volumes.push_back(view);
 
-        const auto pushPoint = [&](const UVec3& probe, const Vec3& color)
+        // A baked volume is walked brick by brick and only the slotted bricks are candidates. A
+        // brick without a slot holds no probe at all - the bake traced nothing in it, the shader
+        // never reads it and the pixel there takes the sky - so it is neither light nor a hole worth
+        // a marker. Before a bake every brick of the grid is a candidate.
+        const UVec3 brickGrid = (view.resolution + brickProbes - UVec3(1)) / brickProbes;
+        for (uint bz = 0; bz < brickGrid.z; ++bz)
         {
-          // The same cell centres the baker traces, so a point sits where its probe is.
-          const Vec3 uvw((probe.x + 0.5f) / (float) resolution.x,
-                         (probe.y + 0.5f) / (float) resolution.y,
-                         (probe.z + 0.5f) / (float) resolution.z);
-          const Vec3 local    = boxMin + uvw * size;
-          const Vec3 position = Vec3(world * Vec4(local, 1.0f));
-
-          samples.push_back(Vec4(position, markerRadius));
-          samples.push_back(Vec4(color, 1.0f));
-        };
-
-        if (!baked)
-        {
-          // Before a bake every probe of the grid the volume would bake is shown, so the layout can
-          // be inspected ahead of it.
-          samples.reserve(samples.size() + probeCount * 2);
-          for (uint z = 0; z < resolution.z; ++z)
+          for (uint by = 0; by < brickGrid.y; ++by)
           {
-            for (uint y = 0; y < resolution.y; ++y)
+            for (uint bx = 0; bx < brickGrid.x; ++bx)
             {
-              for (uint x = 0; x < resolution.x; ++x)
+              if (view.baked)
               {
-                pushPoint(UVec3(x, y, z), Vec3(UnbakedProbeColor));
+                const ProbeBrickPool& pool = *view.bricks;
+                const size_t brickIndex    = ((size_t) bz * pool.brickGrid.y + by) * pool.brickGrid.x + bx;
+                if (brickIndex >= pool.indirection.size() || pool.indirection[brickIndex] == ProbeBrickPool::SlotNone)
+                {
+                  continue;
+                }
               }
-            }
-          }
 
-          continue;
-        }
+              // The brick's probes in world space: its first and last cell centres, through the
+              // volume's transform, which may rotate it.
+              const UVec3 first = UVec3(bx, by, bz) * brickProbes;
+              const UVec3 last  = glm::min(first + brickProbes, view.resolution) - UVec3(1);
+              const Vec3 lo     = view.boxMin + (Vec3(first) + Vec3(0.5f)) / Vec3(view.resolution) * view.size;
+              const Vec3 hi     = view.boxMin + (Vec3(last) + Vec3(0.5f)) / Vec3(view.resolution) * view.size;
 
-        // A baked volume is walked brick by brick and only the slotted bricks are visited. A brick
-        // without a slot holds no probe at all - the bake traced nothing in it, the shader never
-        // reads it and the pixel there takes the sky - so it is neither light nor a hole worth a
-        // marker. Walking the dense grid instead painted the whole open air of the box red in the
-        // status view: millions of points, a slow frame, and a sample table taller than the GPU's
-        // largest texture, which then failed to allocate and nothing was drawn at all.
-        const UVec3 brickProbes(ProbeBrickPool::BrickProbes);
-        for (uint bz = 0; bz < bricks.brickGrid.z; ++bz)
-        {
-          for (uint by = 0; by < bricks.brickGrid.y; ++by)
-          {
-            for (uint bx = 0; bx < bricks.brickGrid.x; ++bx)
-            {
-              const size_t brickIndex = ((size_t) bz * bricks.brickGrid.y + by) * bricks.brickGrid.x + bx;
-              if (brickIndex >= bricks.indirection.size() || bricks.indirection[brickIndex] == ProbeBrickPool::SlotNone)
+              BoundingBox box;
+              for (int corner = 0; corner < 8; ++corner)
+              {
+                const Vec3 local((corner & 1) ? hi.x : lo.x, (corner & 2) ? hi.y : lo.y, (corner & 4) ? hi.z : lo.z);
+                box.UpdateBoundary(Vec3(view.world * Vec4(local, 1.0f)));
+              }
+
+              // Grown by the marker so a probe whose sphere pokes into the view is not culled.
+              box.min -= Vec3(view.markerRadius);
+              box.max += Vec3(view.markerRadius);
+
+              if (FrustumBoxIntersection(frustum, box) == IntersectResult::Outside)
               {
                 continue;
               }
 
-              const UVec3 first = UVec3(bx, by, bz) * brickProbes;
-              const UVec3 last  = glm::min(first + brickProbes, resolution);
+              const Vec3 toCentre = box.GetCenter() - eye;
+              visible.push_back({volumeIndex, UVec3(bx, by, bz), glm::dot(toCentre, toCentre)});
+            }
+          }
+        }
+      }
 
-              for (uint z = first.z; z < last.z; ++z)
+      // Nearest first, whole bricks, until the budget is spent.
+      std::sort(visible.begin(),
+                visible.end(),
+                [](const BrickView& a, const BrickView& b) { return a.distance2 < b.distance2; });
+
+      for (const BrickView& brickView : visible)
+      {
+        if (samples.size() / 2 >= MaxProbeMarkers)
+        {
+          break;
+        }
+
+        const VolumeView& view = volumes[brickView.volume];
+
+        const auto pushPoint = [&](const UVec3& probe, const Vec3& color)
+        {
+          // The same cell centres the baker traces, so a point sits where its probe is.
+          const Vec3 uvw((probe.x + 0.5f) / (float) view.resolution.x,
+                         (probe.y + 0.5f) / (float) view.resolution.y,
+                         (probe.z + 0.5f) / (float) view.resolution.z);
+          const Vec3 local    = view.boxMin + uvw * view.size;
+          const Vec3 position = Vec3(view.world * Vec4(local, 1.0f));
+
+          samples.push_back(Vec4(position, view.markerRadius));
+          samples.push_back(Vec4(color, 1.0f));
+        };
+
+        const UVec3 first = brickView.brick * brickProbes;
+        const UVec3 last  = glm::min(first + brickProbes, view.resolution);
+
+        for (uint z = first.z; z < last.z; ++z)
+        {
+          for (uint y = first.y; y < last.y; ++y)
+          {
+            for (uint x = first.x; x < last.x; ++x)
+            {
+              const UVec3 probe(x, y, z);
+              if (!view.baked)
               {
-                for (uint y = first.y; y < last.y; ++y)
-                {
-                  for (uint x = first.x; x < last.x; ++x)
-                  {
-                    const UVec3 probe(x, y, z);
-                    Vec3 dc(0.0f);
-                    bool coverage = false;
-                    uint8 mask    = 0;
-                    ReadProbeBrickPoolProbe(bricks, probe, dc, coverage, mask);
+                pushPoint(probe, UnbakedProbeColor);
+                continue;
+              }
 
-                    // The colour is the light the probe holds - that is what the view is for. The
-                    // status palette is opt in, and it answers a different question: which probes
-                    // of a slotted brick the pool keeps covered, and which the shader drops.
-                    if (!coverage)
-                    {
-                      // The pool left the texel uncovered, so the shader drops it. The status view
-                      // shows that as a hole; the light view simply does not draw it.
-                      if (showStatus)
-                      {
-                        pushPoint(probe, InvalidProbeColor);
-                      }
-                    }
-                    else
-                    {
-                      pushPoint(probe, showStatus ? TracedProbeColor : ProbeSampleColor(bricks, probe, intensity));
-                    }
-                  }
+              Vec3 dc(0.0f);
+              bool coverage = false;
+              uint8 mask    = 0;
+              ReadProbeBrickPoolProbe(*view.bricks, probe, dc, coverage, mask);
+
+              // The colour is the light the probe holds - that is what the view is for. The status
+              // palette is opt in, and it answers a different question: which probes of a slotted
+              // brick the pool keeps covered, and which the shader drops.
+              if (!coverage)
+              {
+                // The pool left the texel uncovered, so the shader drops it. The status view shows
+                // that as a hole; the light view simply does not draw it.
+                if (view.showStatus)
+                {
+                  pushPoint(probe, InvalidProbeColor);
                 }
+              }
+              else
+              {
+                pushPoint(probe,
+                          view.showStatus ? TracedProbeColor : ProbeSampleColor(*view.bricks, probe, view.intensity));
               }
             }
           }
