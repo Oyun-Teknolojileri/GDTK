@@ -737,56 +737,92 @@ namespace ToolKit
         const bool showStatus    = editorVolume->GetVisualiseProbeStatusVal();
 
         std::vector<Vec4>& samples = m_probeVisual->m_params.Samples;
-        samples.reserve(samples.size() + probeCount * 2);
 
-        for (uint z = 0; z < resolution.z; ++z)
+        const auto pushPoint = [&](const UVec3& probe, const Vec3& color)
         {
-          for (uint y = 0; y < resolution.y; ++y)
+          // The same cell centres the baker traces, so a point sits where its probe is.
+          const Vec3 uvw((probe.x + 0.5f) / (float) resolution.x,
+                         (probe.y + 0.5f) / (float) resolution.y,
+                         (probe.z + 0.5f) / (float) resolution.z);
+          const Vec3 local    = boxMin + uvw * size;
+          const Vec3 position = Vec3(world * Vec4(local, 1.0f));
+
+          samples.push_back(Vec4(position, markerRadius));
+          samples.push_back(Vec4(color, 1.0f));
+        };
+
+        if (!baked)
+        {
+          // Before a bake every probe of the grid the volume would bake is shown, so the layout can
+          // be inspected ahead of it.
+          samples.reserve(samples.size() + probeCount * 2);
+          for (uint z = 0; z < resolution.z; ++z)
           {
-            for (uint x = 0; x < resolution.x; ++x)
+            for (uint y = 0; y < resolution.y; ++y)
             {
-              // The colour is the light the probe holds - that is what the view is for. The status
-              // palette is opt in, and it answers a different question: which probes the pool keeps
-              // covered, and which the shader drops entirely.
-              Vec3 color = Vec3(UnbakedProbeColor);
-              if (baked)
+              for (uint x = 0; x < resolution.x; ++x)
               {
-                const UVec3 probe(x, y, z);
-                Vec3 dc(0.0f);
-                bool coverage = false;
-                uint8 mask    = 0;
-                ReadProbeBrickPoolProbe(bricks, probe, dc, coverage, mask);
+                pushPoint(UVec3(x, y, z), Vec3(UnbakedProbeColor));
+              }
+            }
+          }
 
-                if (!coverage)
-                {
-                  // The pool left the texel uncovered, so the shader drops it. The status view shows
-                  // that as a hole; the light view simply does not draw it.
-                  if (!showStatus)
-                  {
-                    continue;
-                  }
+          continue;
+        }
 
-                  color = InvalidProbeColor;
-                }
-                else if (showStatus)
-                {
-                  color = TracedProbeColor;
-                }
-                else
-                {
-                  color = ProbeSampleColor(bricks, probe, intensity);
-                }
+        // A baked volume is walked brick by brick and only the slotted bricks are visited. A brick
+        // without a slot holds no probe at all - the bake traced nothing in it, the shader never
+        // reads it and the pixel there takes the sky - so it is neither light nor a hole worth a
+        // marker. Walking the dense grid instead painted the whole open air of the box red in the
+        // status view: millions of points, a slow frame, and a sample table taller than the GPU's
+        // largest texture, which then failed to allocate and nothing was drawn at all.
+        const UVec3 brickProbes(ProbeBrickPool::BrickProbes);
+        for (uint bz = 0; bz < bricks.brickGrid.z; ++bz)
+        {
+          for (uint by = 0; by < bricks.brickGrid.y; ++by)
+          {
+            for (uint bx = 0; bx < bricks.brickGrid.x; ++bx)
+            {
+              const size_t brickIndex = ((size_t) bz * bricks.brickGrid.y + by) * bricks.brickGrid.x + bx;
+              if (brickIndex >= bricks.indirection.size() || bricks.indirection[brickIndex] == ProbeBrickPool::SlotNone)
+              {
+                continue;
               }
 
-              // The same cell centres the baker traces, so a point sits where its probe is.
-              const Vec3 uvw((x + 0.5f) / (float) resolution.x,
-                             (y + 0.5f) / (float) resolution.y,
-                             (z + 0.5f) / (float) resolution.z);
-              const Vec3 local    = boxMin + uvw * size;
-              const Vec3 position = Vec3(world * Vec4(local, 1.0f));
+              const UVec3 first = UVec3(bx, by, bz) * brickProbes;
+              const UVec3 last  = glm::min(first + brickProbes, resolution);
 
-              samples.push_back(Vec4(position, markerRadius));
-              samples.push_back(Vec4(color, 1.0f));
+              for (uint z = first.z; z < last.z; ++z)
+              {
+                for (uint y = first.y; y < last.y; ++y)
+                {
+                  for (uint x = first.x; x < last.x; ++x)
+                  {
+                    const UVec3 probe(x, y, z);
+                    Vec3 dc(0.0f);
+                    bool coverage = false;
+                    uint8 mask    = 0;
+                    ReadProbeBrickPoolProbe(bricks, probe, dc, coverage, mask);
+
+                    // The colour is the light the probe holds - that is what the view is for. The
+                    // status palette is opt in, and it answers a different question: which probes
+                    // of a slotted brick the pool keeps covered, and which the shader drops.
+                    if (!coverage)
+                    {
+                      // The pool left the texel uncovered, so the shader drops it. The status view
+                      // shows that as a hole; the light view simply does not draw it.
+                      if (showStatus)
+                      {
+                        pushPoint(probe, InvalidProbeColor);
+                      }
+                    }
+                    else
+                    {
+                      pushPoint(probe, showStatus ? TracedProbeColor : ProbeSampleColor(bricks, probe, intensity));
+                    }
+                  }
+                }
+              }
             }
           }
         }
