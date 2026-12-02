@@ -1111,7 +1111,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   `.pbs` format it travels in. A brick is 8x8x8 probes and the pool stores it as a bordered
   10x10x10 RGBA16F slab: the border holds the neighbouring brick's real edge probe (the brick's own
   edge at the volume boundary), so the eight taps of a trilinear sample never leave one slab. rgb is
-  the DC harmonic, alpha is `1 + mask / 1024` (the six bit neighbour visibility mask) or zero for a
+  the DC harmonic, alpha carries the coverage and the probe's three wall fields (below), or zero for a
   probe that carries no value. The indirection is a separate R32F 3D texture, one texel per brick
   cell, slot zero meaning "no brick". The bake packs a `ProbeBrickPool` from its dense grid and the
   runtime never builds the dense grid again; the `.pgi` reader and writer are retired.
@@ -1162,7 +1162,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   | blue | outside the box | sky | the box does not reach the surface |
   | red | no brick around the cell | sky | the bake kept no brick there: nothing it counted as near a surface |
   | green | the eight taps | probe | the normal case |
-  | cyan | the eight taps, snapped to one side of a wall | probe | normal next to a wall the visibility mask saw |
+  | cyan | the eight taps, snapped to one side of a wall | probe | a wall stands between the pair the pixel straddles; the wall's position picked the side |
   | yellow | cell fallback: every tap was dropped | probe | the cell's probes all sit behind the surface or uncovered |
   | orange | ring fallback: nothing covered in the cell | probe | the cell is inside or against a mesh, read from the 4x4x4 ring |
   | magenta | nothing covered in the ring either | sky | a hole a cell wide; worth a look at the bake there |
@@ -1208,7 +1208,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
 
   What is left - the probes no move could save, and the buried-lattice ones above - has no position
   light can be measured at, and that is where the coverage does its work. The probe is not traced,
-  the mask records it as walled off, and the pool writes its alpha as zero; the shader then drops it
+  the blocked mask records it as walled off, and the pool writes it uncovered; the shader then drops it
   and renormalises onto the probes around it that do hold a value (probeGI.shader), so the cell reads
   as absent rather than as black. Nothing is invented for it: an average of its neighbours would have
   to come from one side of the wall or the other, and that is the leak this stage removes.
@@ -1298,12 +1298,12 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   volumes do the same, and it is what lets the bake leave a walled-off probe at zero instead of
   copying a value through a wall. When nothing is left - an **empty brick** (slot zero) or a sample
   whose eight taps are all uncovered - the weight goes to zero with the value, so the pixel keeps the
-  sky the bake was made against. The same channel carries the visibility mask as
-  `1 + mask / 1024`: FP16 represents 1.0 and every `1/1024` step exactly, and a `texelFetch` is not
-  filtered, so the six bits come back lossless with no extra texture, sampler or array layer.
+  sky the bake was made against. The same channel carries the walls (below) as a bit pattern rather
+  than a quantity: always a normal FP16 number, so a `texelFetch` returns it exactly and
+  `packHalf2x16` gives back the bits, with no extra texture, sampler or array layer.
 
   The sampler is nearest and the trilinear weights are computed by hand from eight `texelFetch` taps.
-  A hardware filter could not see the coverage, the side test or the mask, and the packed alpha needs
+  A hardware filter could not see the coverage, the side test or the walls, and the packed alpha needs
   the unfiltered fetch to stay exact. The slab is chosen by the probe nearest the sample, so a two
   tap block that straddles a brick face stays in one slab: the tap across the face is that slab's
   border texel, which already holds the neighbour's real edge probe. The taps are clamped at the
@@ -1319,22 +1319,32 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   whole cell while the other drops individual probes, so `NormalOffset` was removed once the side
   test shipped.
 
-  The second half of the fix is the neighbour mask. The bake casts one deterministic ray from every
-  probe to each of its six axis neighbours and clears the bit when geometry stands between them; the
-  rays are cast from the position the probe was actually traced at (the relocated point when the bake
-  pushed it out of a solid), not from the lattice texel it is stored in. The shader reads the mask
-  from the probe **on the side the normal points to** and, when a bit is zero, stops blending along
-  that axis and snaps the fraction to the side **in front of the geometric normal** (lower probe if it
-  is the front one, upper otherwise; when both are on the same side, a floor next to a perpendicular
-  wall, the covered side wins and the fraction decides). A blend across a wall was how a closed room
-  kept a sheen of the light outside it, and it now reads the probe on the side the surface belongs to.
-  Reading the mask from the lower corner was wrong for a probe the bake relocated out of a solid:
-  that probe kept the mask of its buried lattice position, where every ray hits the solid, so the snap
-  sent a flat face onto empty texels and left hard rectangular patches (Lucy's dummies). The bake-side
-  half of that bug was that same stale position - the mask was cast from the lattice point even after
-  the probe was moved, so a relocated probe carried the all-blocked mask of the solid it came from.
-  Even with the right mask, snapping by the fraction alone pointed a negative-facing face at the
-  covered-but-behind probe; the side test then rejected every tap and the cell went dark.
+  The second half of the fix is the **walls**. For every probe the bake casts one ray along each
+  lattice line to its +x, +y and +z neighbour (`BuildProbeWalls`) and records where the first surface
+  stands, as one of 30 slices of the cell, or open. The pool packs the three fields into the alpha
+  (`PackProbeAlpha`: the 31^3 combinations numbered as a normal FP16 pattern, the sign the coverage),
+  so an uncovered probe keeps its walls too - the geometry is there whether or not light could be
+  measured at the probe. The pair a surface straddles on an axis is described by its lower probe,
+  read on the side the normal points to. When it is walled, the shader stops blending along that axis
+  and snaps the fraction: to the probe **in front of the geometric normal** when the normal separates
+  the two (the face is the wall), and otherwise - a floor beside a wall, a wall above a floor, both
+  probes in front - to the probe on the pixel's own side of the wall, by comparing the pixel's
+  fraction of the cell (nudged `ProbeWallBias` along its normal) with the wall's.
+
+  That last case is why the bake records where the wall is and not only that it is there. With a six
+  bit "something is between them" mask the shader had to split the cell at its middle, and the strip
+  between the wall and the middle read the far side: a flat band up to half a cell wide along every
+  wall's foot, ending in a hard edge, and a dark line at the bottom of every wall standing on a floor
+  that read the probes under the floor (Lucy's `brokenwall` on `brokenfloor`, measured probe by probe
+  with `ProbeBake --inspect`). The mask also needed both ends covered, so an uncovered probe at one
+  end skipped the test and the cell blended across the wall it stood in. The six bit mask is still
+  cast - from the positions the probes were traced at - because the denoise and the visibility
+  dimming use it, but the shader no longer sees it.
+
+  The walls are cast along the lattice, not from relocated positions, because the shader compares
+  them with a fraction measured on the lattice. Reading the pair on the normal side, not at the
+  base corner, keeps a wall on a line the surface does not sample from cutting a flat face into
+  patches (the old rectangular patches on Lucy's dummies came from the base corner's buried probe).
 
   `MemoryBudget` replaced `ProbeCapacity`, which checked the 3D texture side a grid would need as if
   every brick were kept. With the per axis cap of 256 probes that side was at most 320 texels, under
@@ -2827,12 +2837,10 @@ tracks that follow a clip fade (`ApplyParamTracks` gets no blend factor today).
 probe buried deeper than the reach keeps the value it measured inside the wall; what it no longer does
 is keep that value when the move crossed to the *other* side of the solid, which is the live case for
 any wall thinner than a cell (see the `latticeBuried` paragraph in 6.3). Denoising can still lift some
-probes sealed in a closed room. The shader's mask snap picks the side that carries a value by reading
-coverage in the slab the surface actually samples, not at the base corner of the cell; the remaining
-ambiguity is an axis the surface normal is perpendicular to when the blocking geometry sits between the
-two probe planes - a wall's foot right at a slab reads the plane below the slab for the first few
-centimetres. Resolving that needs more than the six bit adjacency mask, e.g. a per probe distance to
-the blocker. All bakes on disk from before this change are refused by the
+probes sealed in a closed room. The axis the surface normal is perpendicular to, with the blocking
+geometry between the two probe planes, is now decided by the wall position the bake records per
+probe (see the walls in 6.3) rather than by the cell's middle, which is what left a band along a
+wall's foot. All bakes on disk from before this change are refused by the
 version check and need a re-bake; the `MultiverseGo` probes used for the checks were re-baked. A bake
 still carries no settings hash, so an out of date bake looks current, and there is no fit to selection
 or probe budget. The Vulkan pool path is written but this tree is configured with `TK_VULKAN=OFF`, so

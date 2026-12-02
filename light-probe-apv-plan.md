@@ -17,7 +17,7 @@
 | Sparse slot allocation (untraced brick gets no slot unless geometry dropped a probe in it) | done | `--selftest` empty brick, blocked brick |
 | Manual eight tap sampling with coverage renormalisation | done | `--selftest` tap addressing / eight taps |
 | Geometric normal side test | done | `--selftest` normal test; acceptance sample below |
-| Six bit visibility mask, packed in alpha | done | `--selftest` mask / snap |
+| Wall positions (three 5 bit fields, packed in alpha) | done | `--selftest` packing / snap; `--inspect` on Lucy |
 | Fallback to nearby covered probes before the sky | done | `--sample` on probeladder; editor |
 | Bake packs the pool brick by brick | done | `ProbeBake` writes `probeladder.pbs` |
 | Editor load/upload/visualise through the pool | done | editor renders and the pool is bound |
@@ -94,10 +94,13 @@ A pool texel is `RGBA16F`:
 
 - **rgb**: the DC spherical harmonic of the probe, already convolved with the clamped cosine and
   divided by pi - the same quantity the dense path stored in its first coefficient.
-- **a**: `1 + mask / 1024` for a covered probe, zero otherwise. `mask` is six bits, one per axis
-  neighbour, cleared when geometry stands between the probe and that neighbour. FP16 represents 1.0
-  and every `1/1024` step exactly, and `texelFetch` is unfiltered, so the mask round trips lossless
-  with no extra texture, sampler or layer.
+- **a**: a bit pattern, not a quantity. Three wall fields, one per +axis neighbour: 0 when nothing
+  stands between the probe and that neighbour on the lattice line, else 1..30 for the slice of the
+  cell the first surface is in. The 31^3 combinations are numbered `x + 31 y + 961 z` and written as
+  a normal FP16 pattern (exponent `1 + n / 1024`, mantissa `n % 1024`); the sign is the coverage,
+  positive for a probe that carries a value. Never a denormal, infinity or NaN, so `texelFetch`
+  returns the exact bits and `packHalf2x16` recovers them, with no extra texture, sampler or layer.
+  Zero is an empty texel. Pool version 2; version 1 files are refused and need a re-bake.
 
 ## 5. Sampling (`probeGI.shader`)
 
@@ -110,23 +113,23 @@ For a world point and geometric normal:
    corner's slab reaches the other seven corners through its border. Only when no corner has a slot
    is there no brick: return the sky and set the weight to zero with it.
 3. Fetch the eight taps with `texelFetch`, addressed relative to the slab origin plus the border.
-4. Recover the six bit mask from tap zero's alpha.
+4. Pick the pair the surface reads on each axis from the side the normal points to.
 5. Leak fix (always on):
    - A tap whose probe sits behind the offset-less surface point gets weight zero:
      `side = dot(probeLocal - surfaceLocal, nLocal)`, ramped with
      `smoothstep(0, 0.25 * cell, side)`.
-   - For each axis whose mask bit is zero, snap the fraction to one side so no weight crosses the
-     wall. The mask is read from the probe **on the side the normal points to**, not from the lower
-     corner: a probe the bake relocated out of a solid keeps the mask of its buried lattice
-     position (every ray from it hits the solid), and using that mask snapped a flat face onto empty
-     texels - the hard rectangular patches on Lucy's dummies. The bake now casts the neighbour mask
-     from the position each probe was actually traced at (the relocated position when it was moved),
-     so the bits describe the probe the shader reads, not a buried ghost of it. The side itself is
-     chosen by the geometric normal: if the lower probe is in front and the upper behind, snap to the
-     lower, and the other way round. Snapping by the fraction alone sent a negative-facing face onto
-     the relocated, covered probe behind it; the side test then dropped every tap and the cell went
-     dark. When both probes are on the same side (a floor next to a perpendicular wall), snap to the
-     side whose probe carries a value, falling back to the fraction.
+   - For each axis whose pair is walled (the lower probe's wall field on that axis is not 0), snap
+     the fraction to one side so no weight crosses the wall, covered or not. When the geometric
+     normal separates the two probes, the face is the wall: snap to the one in front of it. Snapping
+     by the fraction alone sent a negative-facing face onto the relocated probe behind it; the side
+     test then dropped every tap and the cell went dark. When both probes are in front (a floor next
+     to a perpendicular wall, a wall above a floor), snap to the probe on the pixel's own side of the
+     wall: the pixel's fraction of the cell, nudged `ProbeWallBias` (0.05 cells) along its normal,
+     against the wall's. A six bit "blocked" mask could only split the cell at its middle there, and
+     the strip between the wall and the middle read the far side - the band along a wall's foot.
+     The walls are cast along the lattice lines (that is what the fraction is measured on); the pair
+     is read on the normal side, so a wall on a line the surface does not sample cannot cut a flat
+     face into patches.
 6. Weight each tap by `trilinear * coverage * normalWeight` and divide by the sum. The
    renormalisation is what makes an uncovered tap behave as an absent probe instead of a black one.
    Only an exactly empty sum counts as nothing left: an absolute cut (it was `1e-3`) threw away real
@@ -182,16 +185,18 @@ BinRelease\ProbeBake.exe --selftest
 
 `--selftest` covers, besides the existing sky/SH checks:
 
-- alpha packing: all 64 masks survive the FP16 round trip, uncovered reads as zero
+- alpha packing: every combination of the three wall fields survives the FP16 round trip with its
+  coverage as a normal number, a zero texel reads uncovered and open, the field boundaries
 - empty brick counting and slot allocation, and the sky fallback when nothing is covered (empty
   brick, or a brick whose probes are all uncovered)
 - manual tap addressing inside a brick and across a brick face through the slab border
 - coverage renormalisation, including a four tap weighted mean with one uncovered tap (the other
   four taps of the cell sit behind the surface)
 - the normal side test
-- the visibility snap, the solid side rule (an uncovered probe across the
-  axis must not win the snap), and the visible-side mask (a relocated probe's buried mask must be
-  ignored)
+- the wall snap (a pixel on a floor takes the side of the wall it is on: wall at 0.3 and 0.7 of
+  the cell around a pixel at 0.5), the face rule (a face whose normal separates the pair takes the
+  probe in front, whatever the wall says), the negative normal, and the visible-side pair (a wall on
+  the base corner's line must not snap a surface that samples the line above)
 - `.pbs` round trip of the indirection and the pool bytes
 
 ### 7.2 Scene bake and sample

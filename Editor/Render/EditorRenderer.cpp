@@ -697,8 +697,8 @@ namespace ToolKit
       {
         Vec3 dc(0.0f);
         bool coverage = false;
-        uint8 mask    = 0;
-        ReadProbeBrickPoolProbe(pool, probe, dc, coverage, mask);
+        uint16 walls  = 0;
+        ReadProbeBrickPoolProbe(pool, probe, dc, coverage, walls);
 
         return glm::clamp(dc * (0.282095f * intensity), Vec3(0.0f), Vec3(1.0f));
       }
@@ -894,8 +894,8 @@ namespace ToolKit
 
               Vec3 dc(0.0f);
               bool coverage = false;
-              uint8 mask    = 0;
-              ReadProbeBrickPoolProbe(*view.bricks, probe, dc, coverage, mask);
+              uint16 walls  = 0;
+              ReadProbeBrickPoolProbe(*view.bricks, probe, dc, coverage, walls);
 
               // The colour is the light the probe holds - that is what the view is for. The status
               // palette is opt in, and it answers a different question: which probes of a slotted

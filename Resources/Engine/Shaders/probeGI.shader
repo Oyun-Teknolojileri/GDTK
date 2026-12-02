@@ -61,17 +61,28 @@ bool g_probeGICorner     = false;
 #define PROBE_GI_MARK_CORNER()
 #endif
 
-// Visibility mask of one tap, zero when the probe holds nothing. An uncovered probe is not a place
-// to interpolate across, so reading it as open everywhere would snap the cell onto a texel that
-// carries no value.
-uint ProbeTapMask(vec4 tap)
+// The alpha of a tap is a bit pattern, not a quantity (ProbeBrickPool.h, PackProbeAlpha): its sign
+// is the coverage, and the rest numbers where the first surface stands on the way to each of the
+// probe's +axis neighbours. It is always a normal half, so packHalf2x16 gives back the exact bits.
+const float PROBE_WALL_STEPS = 30.0;
+const float PROBE_WALL_BIAS  = 0.05;
+
+bool ProbeTapCovered(vec4 tap)
 {
-	if (tap.a <= 0.5)
+	return tap.a > 0.0;
+}
+
+// The wall field of one axis: 0 open, else 1..30 for the slice of the cell the surface is in.
+uint ProbeTapWall(vec4 tap, int axis)
+{
+	uint bits = packHalf2x16(vec2(abs(tap.a), 0.0)) & 0x7fffu;
+	if (bits == 0u)
 	{
 		return 0u;
 	}
 
-	return uint(floor((tap.a - 1.0) * 1024.0 + 0.5));
+	uint number = ((bits >> 10) - 1u) * 1024u + (bits & 1023u);
+	return axis == 0 ? number % 31u : (axis == 1 ? (number / 31u) % 31u : number / 961u);
 }
 
 // Returns E / pi at worldPos for the world normal n. Writes the volume weight the caller uses
@@ -183,89 +194,57 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	// The fraction before any axis snaps, for the fallback below.
 	vec3 fracRaw = frac;
 
-	// Alpha one plus mask/1024, unfiltered, so this recovers the six bits exactly.
-	bool baseCoverage = taps[0].a > 0.5;
+	ivec3 chosenBit = ivec3(nLocal.x > 0.0 ? 1 : 0,
+	                        nLocal.y > 0.0 ? 1 : 0,
+	                        nLocal.z > 0.0 ? 1 : 0);
 
-	if (baseCoverage)
+	// Side the surface reads on each axis: the probe in front of it along the normal, which is the
+	// slab the side test keeps. An axis that snaps may replace its own bit.
+	uint chosen = uint(chosenBit.x | (chosenBit.y << 1) | (chosenBit.z << 2));
+
+	for (int axis = 0; axis < 3; ++axis)
 	{
-		ivec3 chosenBit = ivec3(nLocal.x > 0.0 ? 1 : 0,
-		                        nLocal.y > 0.0 ? 1 : 0,
-		                        nLocal.z > 0.0 ? 1 : 0);
-		int chosenIndex = chosenBit.x | (chosenBit.y << 1) | (chosenBit.z << 2);
+		uint tapBit = 1u << axis;
 
-		// Side the surface reads on each axis: the probe in front of it along the normal, which is the
-		// slab the side test keeps. An axis that snaps may replace its own bit.
-		uint chosen = uint(chosenIndex);
-
-		for (int axis = 0; axis < 3; ++axis)
+		// The pair the surface straddles on this axis is described by its lower probe: where the
+		// first surface stands on the way to the upper one, or open. It is read whether or not the
+		// probe carries a value - the geometry is there either way.
+		uint wall = ProbeTapWall(taps[int(chosen & ~tapBit)], axis);
+		if (wall == 0u)
 		{
-			uint tapBit = 1u << axis;
-
-			// The segment the surface point straddles is described by BOTH of its endpoints: the
-			// lower probe's +axis bit and the upper probe's -axis bit. Reading only the probe on the
-			// normal side asks about the segment past that probe whenever the normal points along
-			// +axis, so a wall standing between the two taps went unseen and the cell blended the
-			// near side with the far one - one edge of the face lit from outside and the other from
-			// inside, with a gradient across it.
-			//
-			// Only a pair where both ends carry a value has a segment to test: an uncovered probe is
-			// not a wall, it is a probe the bake left empty, and the tap loop already drops it and
-			// renormalises. Reading it as blocked everywhere snapped the whole grid.
-			uint lowerMask   = ProbeTapMask(taps[int(chosen & ~tapBit)]);
-			uint upperMask   = ProbeTapMask(taps[int(chosen | tapBit)]);
-			bool bothCovered = taps[int(chosen & ~tapBit)].a > 0.5 && taps[int(chosen | tapBit)].a > 0.5;
-			bool blocked     = bothCovered && (((lowerMask >> (axis * 2 + 1)) & 1u) == 0u ||
-			                                   ((upperMask >> (axis * 2)) & 1u) == 0u);
-
-			if (blocked)
-			{
-				PROBE_GI_MARK(PROBE_GI_SNAPPED);
-				// The side the surface belongs to is the one in front of the geometric normal. A
-				// face whose normal points down an axis must not be snapped onto the probe behind
-				// it just because the fraction is past half: that probe is inside the solid (it is
-				// a relocated probe the bake left covered), the side test drops it, and every tap
-				// ends up rejected - the dark gap on the dummy's face.
-				ivec3 axisStep = ivec3(axis == 0 ? 1 : 0, axis == 1 ? 1 : 0, axis == 2 ? 1 : 0);
-				ivec3 lowerProbe = clamp(cellIndex, ivec3(0), grid - 1);
-				ivec3 upperProbe = clamp(lowerProbe + axisStep, ivec3(0), grid - 1);
-				vec3 lowerLocal = probeMin.xyz + (vec3(lowerProbe) + 0.5) / res * size;
-				vec3 upperLocal = probeMin.xyz + (vec3(upperProbe) + 0.5) / res * size;
-				bool lowerFront = dot(lowerLocal - local, nLocal) > 0.0;
-				bool upperFront = dot(upperLocal - local, nLocal) > 0.0;
-
-				if (lowerFront != upperFront)
-				{
-					frac[axis] = upperFront ? 1.0 : 0.0;
-				}
-				else
-				{
-					// Neither probe stands in front of the surface along this axis (a floor beside a
-					// wall lies in it), so the two sit on opposite sides of whatever is between them.
-					// Take the side that carries a value, and the nearer one when both or neither do.
-					//
-					// Coverage is read in the slab the surface actually samples, held in `chosen`, not
-					// at the base corner of the cell: the probe across a wall can be covered in the
-					// slab below the surface and empty in the one it reads, and judging the side from
-					// the wrong slab snapped a floor onto the wall's own empty texel - the dark strip
-					// one cell wide along the wall's foot.
-					bool lowerCovered = taps[int(chosen & ~tapBit)].a > 0.5;
-					bool upperCovered = taps[int(chosen | tapBit)].a > 0.5;
-
-					if (upperCovered != lowerCovered)
-					{
-						frac[axis] = upperCovered ? 1.0 : 0.0;
-					}
-					else
-					{
-						frac[axis] = frac[axis] >= 0.5 ? 1.0 : 0.0;
-					}
-				}
-
-				// Record the side this axis took, so an axis decided after it reads its coverage from
-				// the probes the surface samples rather than from the base corner of the cell.
-				chosen = (frac[axis] >= 0.5) ? (chosen | tapBit) : (chosen & ~tapBit);
-			}
+			continue;
 		}
+
+		PROBE_GI_MARK(PROBE_GI_SNAPPED);
+
+		// A face whose normal separates the two probes belongs to the one in front of it, never to
+		// the one behind it: that probe is inside the solid, the side test drops it, and every tap
+		// ends up rejected - the dark gap on the dummy's face.
+		ivec3 axisStep = ivec3(axis == 0 ? 1 : 0, axis == 1 ? 1 : 0, axis == 2 ? 1 : 0);
+		ivec3 lowerProbe = clamp(cellIndex, ivec3(0), grid - 1);
+		ivec3 upperProbe = clamp(lowerProbe + axisStep, ivec3(0), grid - 1);
+		vec3 lowerLocal = probeMin.xyz + (vec3(lowerProbe) + 0.5) / res * size;
+		vec3 upperLocal = probeMin.xyz + (vec3(upperProbe) + 0.5) / res * size;
+		bool lowerFront = dot(lowerLocal - local, nLocal) > 0.0;
+		bool upperFront = dot(upperLocal - local, nLocal) > 0.0;
+
+		if (lowerFront != upperFront)
+		{
+			frac[axis] = upperFront ? 1.0 : 0.0;
+		}
+		else
+		{
+			// Both probes stand on the same side of the surface - a floor beside a wall, a wall above a
+			// floor - so the wall between them crosses the surface, and the pixel belongs to the probe
+			// on its own side of it. Deciding that at the middle of the cell handed the strip between
+			// the wall and the middle the light of the far side: a flat band along a wall's foot.
+			float pixel = frac[axis] + nLocal[axis] * PROBE_WALL_BIAS;
+			frac[axis] = pixel < (float(wall) - 0.5) / PROBE_WALL_STEPS ? 0.0 : 1.0;
+		}
+
+		// Record the side this axis took, so an axis decided after it reads the pair the surface
+		// samples rather than the base corner of the cell.
+		chosen = (frac[axis] >= 0.5) ? (chosen | tapBit) : (chosen & ~tapBit);
 	}
 
 	vec3 sum = vec3(0.0);
@@ -278,7 +257,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		                  (bit.y == 1 ? frac.y : 1.0 - frac.y) *
 		                  (bit.z == 1 ? frac.z : 1.0 - frac.z);
 
-		if (taps[i].a <= 0.5 || trilinear <= 0.0)
+		if (!ProbeTapCovered(taps[i]) || trilinear <= 0.0)
 		{
 			continue;
 		}
@@ -315,7 +294,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		PROBE_GI_MARK(PROBE_GI_CELL);
 		for (int i = 0; i < 8; ++i)
 		{
-			if (taps[i].a <= 0.5)
+			if (!ProbeTapCovered(taps[i]))
 			{
 				continue;
 			}
@@ -355,7 +334,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 				}
 
 				vec4 tap = texelFetch(s_probePool, origin + (probe - brickOrigin) + PROBE_BRICK_BORDER, 0);
-				if (tap.a <= 0.5)
+				if (!ProbeTapCovered(tap))
 				{
 					continue;
 				}

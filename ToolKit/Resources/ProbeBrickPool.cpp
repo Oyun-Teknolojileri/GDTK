@@ -90,13 +90,13 @@ namespace ToolKit
                         const glm::ivec3& texel,
                         const Vec3& dc,
                         bool coverage,
-                        uint8 mask)
+                        uint16 walls)
     {
       const size_t index = TexelIndex(poolTextureSize, texel) * 4;
       pool[index + 0]    = ProbeHalfFromFloat(dc.x);
       pool[index + 1]    = ProbeHalfFromFloat(dc.y);
       pool[index + 2]    = ProbeHalfFromFloat(dc.z);
-      pool[index + 3]    = PackProbeAlpha(coverage, mask);
+      pool[index + 3]    = PackProbeAlpha(coverage, walls);
     }
 
     void ReadPoolTexel(const std::vector<uint16>& pool,
@@ -244,40 +244,62 @@ namespace ToolKit
     return result;
   }
 
-  uint16 PackProbeAlpha(bool coverage, uint8 visibilityMask)
+  uint ProbeWallFieldFromFraction(float fraction)
   {
-    if (!coverage)
+    if (!(fraction < 1.0f))
     {
-      return 0; // Positive zero half: "no probe here".
+      return 0;
     }
 
-    const uint mask = (uint) visibilityMask & 0x3fu;
-    return ProbeHalfFromFloat(1.0f + (float) mask / 1024.0f);
+    const int slice = (int) std::floor(glm::max(fraction, 0.0f) * (float) ProbeWallSteps);
+    return 1u + (uint) glm::clamp(slice, 0, (int) ProbeWallSteps - 1);
   }
 
-  bool UnpackProbeAlpha(uint16 alpha, uint8& visibilityMask)
+  float ProbeWallFraction(uint field) { return ((float) field - 0.5f) / (float) ProbeWallSteps; }
+
+  uint16 PackProbeWalls(uint x, uint y, uint z)
   {
-    const float value = ProbeFloatFromHalf(alpha);
-    if (value <= 0.5f)
+    return (uint16) ((glm::min(x, 31u)) | (glm::min(y, 31u) << 5) | (glm::min(z, 31u) << 10));
+  }
+
+  uint ProbeWallField(uint16 walls, int axis) { return ((uint) walls >> (5 * axis)) & 31u; }
+
+  uint16 PackProbeAlpha(bool coverage, uint16 walls)
+  {
+    const uint number = glm::min(ProbeWallField(walls, 0), ProbeWallSteps) +
+                        31u * glm::min(ProbeWallField(walls, 1), ProbeWallSteps) +
+                        961u * glm::min(ProbeWallField(walls, 2), ProbeWallSteps);
+
+    // Exponent 1 + number / 1024 stays within 1..30 for the 31^3 combinations: a normal number.
+    const uint bits = ((1u + number / 1024u) << 10) | (number % 1024u);
+    return (uint16) (coverage ? bits : (bits | 0x8000u));
+  }
+
+  bool ProbeAlphaCovered(uint16 alpha) { return (alpha & 0x8000u) == 0 && (alpha & 0x7fffu) != 0; }
+
+  bool UnpackProbeAlpha(uint16 alpha, uint16& walls)
+  {
+    const uint bits = (uint) alpha & 0x7fffu;
+    if (bits == 0)
     {
-      visibilityMask = 0;
+      walls = 0;
       return false;
     }
 
-    const int mask = (int) std::lround((value - 1.0f) * 1024.0f);
-    visibilityMask = (uint8) glm::clamp(mask, 0, 63);
-    return true;
+    const uint number = ((bits >> 10) - 1u) * 1024u + (bits & 1023u);
+    walls             = PackProbeWalls(number % 31u, (number / 31u) % 31u, number / 961u);
+    return ProbeAlphaCovered(alpha);
   }
 
   bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool,
                                const UVec3& probe,
                                Vec3& dc,
                                bool& coverage,
-                               uint8& visibilityMask)
+                               uint16& walls)
   {
-    dc             = Vec3(0.0f);
-    coverage       = false;
-    visibilityMask = 0;
+    dc       = Vec3(0.0f);
+    coverage = false;
+    walls    = 0;
 
     if (probe.x >= pool.probeGrid.x || probe.y >= pool.probeGrid.y || probe.z >= pool.probeGrid.z)
     {
@@ -317,7 +339,7 @@ namespace ToolKit
 
     uint16 alpha           = 0;
     ReadPoolTexel(pool.pool, pool.PoolTextureSize(), texel, dc, alpha);
-    coverage = UnpackProbeAlpha(alpha, visibilityMask);
+    coverage = UnpackProbeAlpha(alpha, walls);
     return coverage;
   }
 
@@ -409,7 +431,7 @@ namespace ToolKit
   }
 
   bool BuildProbeBrickPool(const ProbeVolumeData& data,
-                           const std::vector<uint8>& visibility,
+                           const std::vector<uint16>& walls,
                            ProbeBrickPool& out,
                            String& error)
   {
@@ -501,7 +523,7 @@ namespace ToolKit
 
     const UVec3 poolTextureSize = out.PoolTextureSize();
     const glm::ivec3 probeGrid((int) resolution.x, (int) resolution.y, (int) resolution.z);
-    const bool hasVisibility = visibility.size() == probeCount;
+    const bool hasWalls = walls.size() == probeCount;
 
     for (uint bz = 0; bz < out.brickGrid.z; ++bz)
     {
@@ -545,10 +567,10 @@ namespace ToolKit
                               data.coefficients[probe * stride + 2]);
 
                 const bool coverage    = !blockedKnown || data.blocked[probe] == 0;
-                const uint8 mask       = hasVisibility ? (uint8) (visibility[probe] & 0x3fu) : 0x3fu;
+                const uint16 probeWalls = hasWalls ? walls[probe] : (uint16) 0;
 
                 const glm::ivec3 texel = origin + glm::ivec3((int) sx, (int) sy, (int) sz);
-                WritePoolTexel(out.pool, poolTextureSize, texel, dc, coverage, mask);
+                WritePoolTexel(out.pool, poolTextureSize, texel, dc, coverage, probeWalls);
               }
             }
           }
@@ -910,94 +932,60 @@ namespace ToolKit
     }
 
     // The fraction before any axis snaps, for the fallback below.
-    const Vec3 fracRaw      = frac;
+    const Vec3 fracRaw = frac;
 
-    uint8 baseMask          = 0;
-    const bool baseCoverage = UnpackProbeAlpha(alphas[0], baseMask);
-
-    /** Visibility mask of one tap, zero when the probe holds nothing: every direction out of an
-     *  uncovered probe counts as blocked, since it is not a place to interpolate across. */
-    const auto tapMask = [&](int index) -> uint
     {
-      uint8 mask = 0;
-      return UnpackProbeAlpha(alphas[index], mask) ? (uint) mask : 0u;
-    };
-
-    if (baseCoverage)
-    {
-      const glm::ivec3 chosenBit(nLocal.x > 0.0f ? 1 : 0,
-                                 nLocal.y > 0.0f ? 1 : 0,
-                                 nLocal.z > 0.0f ? 1 : 0);
-      const int chosenIndex = chosenBit.x | (chosenBit.y << 1) | (chosenBit.z << 2);
+      const glm::ivec3 chosenBit(nLocal.x > 0.0f ? 1 : 0, nLocal.y > 0.0f ? 1 : 0, nLocal.z > 0.0f ? 1 : 0);
 
       // Side the surface reads on each axis: the probe in front of it along the normal, which is the
       // slab the side test keeps. An axis that snaps may replace its own bit.
-      uint chosen = (uint) chosenIndex;
+      uint chosen = (uint) (chosenBit.x | (chosenBit.y << 1) | (chosenBit.z << 2));
 
       for (int axis = 0; axis < 3; ++axis)
       {
         const uint tapBit = 1u << axis;
 
-        // The segment the surface point straddles is described by BOTH of its endpoints: the lower
-        // probe's +axis bit and the upper probe's -axis bit. Reading only the probe on the normal
-        // side asks about the segment past that probe whenever the normal points along +axis, so a
-        // wall standing between the two taps went unseen and the cell blended the near side with the
-        // far one - one edge of the face lit from outside and the other from inside.
-        // Only a pair where both ends carry a value has a segment to test: an uncovered probe is not
-        // a wall, it is a probe the bake left empty, and the tap loop already drops it and
-        // renormalises. Reading it as blocked everywhere snapped the whole grid.
-        const bool bothCovered = alphas[chosen & ~tapBit] > 0x3800u && alphas[chosen | tapBit] > 0x3800u;
-        const uint lowerMask   = tapMask((int) (chosen & ~tapBit));
-        const uint upperMask   = tapMask((int) (chosen | tapBit));
-        const bool blocked     = bothCovered && (((lowerMask >> (axis * 2 + 1)) & 1u) == 0u ||
-                                                ((upperMask >> (axis * 2)) & 1u) == 0u);
-
-        if (blocked)
+        // The pair the surface straddles on this axis is described by its lower probe: where the
+        // first surface stands on the way to the upper one, or open. It is read whether or not the
+        // probe carries a value - the geometry is there either way, and an uncovered end used to
+        // skip the test and let the cell blend across the wall it stood in.
+        uint16 lowerWalls = 0;
+        UnpackProbeAlpha(alphas[chosen & ~tapBit], lowerWalls);
+        const uint wall = ProbeWallField(lowerWalls, axis);
+        if (wall == 0)
         {
-          // The side the surface belongs to is the one in front of the geometric normal. A face
-          // whose normal points down an axis must not snap onto the probe behind it just because
-          // the fraction is past half: that probe is inside the solid (covered only because the bake
-          // relocated it), the side test drops it, and every tap ends up rejected.
-          const glm::ivec3 axisStep(axis == 0 ? 1 : 0, axis == 1 ? 1 : 0, axis == 2 ? 1 : 0);
-          const glm::ivec3 lowerProbe = glm::clamp(cellIndex, glm::ivec3(0), baseGrid);
-          const glm::ivec3 upperProbe = glm::clamp(lowerProbe + axisStep, glm::ivec3(0), baseGrid);
-          const Vec3 lowerLocal = pool.boxMin + (Vec3(lowerProbe) + Vec3(0.5f)) / grid * size;
-          const Vec3 upperLocal = pool.boxMin + (Vec3(upperProbe) + Vec3(0.5f)) / grid * size;
-          const bool lowerFront = glm::dot(lowerLocal - local, nLocal) > 0.0f;
-          const bool upperFront = glm::dot(upperLocal - local, nLocal) > 0.0f;
-
-          if (lowerFront != upperFront)
-          {
-            frac[axis] = upperFront ? 1.0f : 0.0f;
-          }
-          else
-          {
-            // Neither probe stands in front of the surface along this axis (a floor beside a wall
-            // lies in it), so the two sit on opposite sides of whatever is between them. Take the
-            // side that carries a value, and the nearer one when both or neither do.
-            //
-            // Coverage is read in the slab the surface actually samples, held in `chosen`, not at
-            // the base corner of the cell: the probe across a wall can be covered in the slab below
-            // the surface and empty in the one it reads, and judging the side from the wrong slab
-            // snapped a floor onto the wall's own empty texel - the dark strip one cell wide along
-            // the wall's foot.
-            const bool lowerCovered = alphas[chosen & ~tapBit] > 0x3800u;
-            const bool upperCovered = alphas[chosen | tapBit] > 0x3800u;
-
-            if (upperCovered != lowerCovered)
-            {
-              frac[axis] = upperCovered ? 1.0f : 0.0f;
-            }
-            else
-            {
-              frac[axis] = frac[axis] >= 0.5f ? 1.0f : 0.0f;
-            }
-          }
-
-          // Record the side this axis took, so an axis decided after it reads its coverage from the
-          // probes the surface samples rather than from the base corner of the cell.
-          chosen = (frac[axis] >= 0.5f) ? (chosen | tapBit) : (chosen & ~tapBit);
+          continue;
         }
+
+        // A face whose normal separates the two probes belongs to the one in front of it. It must
+        // not snap onto the probe behind it: that probe is inside the solid (covered only because
+        // the bake relocated it), the side test drops it, and every tap ends up rejected.
+        const glm::ivec3 axisStep(axis == 0 ? 1 : 0, axis == 1 ? 1 : 0, axis == 2 ? 1 : 0);
+        const glm::ivec3 lowerProbe = glm::clamp(cellIndex, glm::ivec3(0), baseGrid);
+        const glm::ivec3 upperProbe = glm::clamp(lowerProbe + axisStep, glm::ivec3(0), baseGrid);
+        const Vec3 lowerLocal       = pool.boxMin + (Vec3(lowerProbe) + Vec3(0.5f)) / grid * size;
+        const Vec3 upperLocal       = pool.boxMin + (Vec3(upperProbe) + Vec3(0.5f)) / grid * size;
+        const bool lowerFront       = glm::dot(lowerLocal - local, nLocal) > 0.0f;
+        const bool upperFront       = glm::dot(upperLocal - local, nLocal) > 0.0f;
+
+        if (lowerFront != upperFront)
+        {
+          frac[axis] = upperFront ? 1.0f : 0.0f;
+        }
+        else
+        {
+          // Both probes stand on the same side of the surface - a floor beside a wall, a wall above
+          // a floor - so the wall between them crosses the surface, and the pixel belongs to the
+          // probe on its own side of it. That side used to be decided at the middle of the cell, which
+          // handed the strip between the wall and the middle the light of the far side: a flat band
+          // up to half a cell wide along every wall's foot, ending in a hard edge.
+          const float pixel = frac[axis] + nLocal[axis] * ProbeWallBias;
+          frac[axis]        = pixel < ProbeWallFraction(wall) ? 0.0f : 1.0f;
+        }
+
+        // Record the side this axis took, so an axis decided after it reads the pair the surface
+        // samples rather than the base corner of the cell.
+        chosen = (frac[axis] >= 0.5f) ? (chosen | tapBit) : (chosen & ~tapBit);
       }
     }
 
@@ -1010,8 +998,7 @@ namespace ToolKit
       const float trilinear =
           (bit.x ? frac.x : 1.0f - frac.x) * (bit.y ? frac.y : 1.0f - frac.y) * (bit.z ? frac.z : 1.0f - frac.z);
 
-      uint8 mask          = 0;
-      const bool coverage = UnpackProbeAlpha(alphas[i], mask);
+      const bool coverage = ProbeAlphaCovered(alphas[i]);
       if (!coverage || trilinear <= 0.0f)
       {
         continue;
@@ -1051,8 +1038,7 @@ namespace ToolKit
       // small floor on the trilinear term keeps a covered corner the fraction zeroes in play.
       for (int i = 0; i < 8; ++i)
       {
-        uint8 mask = 0;
-        if (!UnpackProbeAlpha(alphas[i], mask))
+        if (!ProbeAlphaCovered(alphas[i]))
         {
           continue;
         }
@@ -1094,8 +1080,7 @@ namespace ToolKit
         uint16 alpha = 0;
         ReadPoolTexel(pool.pool, poolTextureSize, texel, tap, alpha);
 
-        uint8 mask = 0;
-        if (!UnpackProbeAlpha(alpha, mask))
+        if (!ProbeAlphaCovered(alpha))
         {
           continue;
         }

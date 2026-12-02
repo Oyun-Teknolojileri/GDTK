@@ -24,11 +24,11 @@
  * light nothing samples.
  *
  * Pool texels are RGBA16F: rgb is the DC spherical harmonic of the probe (already convolved and
- * divided by pi, the same quantity the dense path stored first), and alpha is one plus the packed
- * six bit neighbour visibility mask divided by 1024. 1.0 is exactly representable in FP16 and its
- * ulp is 2^-10, so the 64 mask values come back exactly through a texelFetch; the shader never
- * filters the alpha. Alpha zero means the probe carries no value at all, which is how a blocked
- * probe is dropped instead of read as black.
+ * divided by pi, the same quantity the dense path stored first), and alpha carries whether the
+ * probe holds a value and where the first surface stands on the way to each of its three +axis
+ * neighbours (see PackProbeAlpha). The alpha is a bit pattern, not a quantity: it is always a
+ * normal FP16 number, which a texelFetch returns exactly and packHalf2x16 turns back into the same
+ * bits, so the shader never filters it. Alpha zero means an empty texel.
  *
  * The indirection table is one R32F texel per brick cell, slot zero meaning "no brick". It is a
  * separate texture rather than another pool layer: a half float cannot hold a slot number above
@@ -54,7 +54,7 @@ namespace ToolKit
   struct TK_API ProbeBrickPool
   {
     /** Bump when the binary layout of `SaveProbeBrickPool` changes. */
-    static constexpr uint CurrentVersion = 1;
+    static constexpr uint CurrentVersion = 2;
 
     /** Probes along one axis of a brick. */
     static constexpr uint BrickProbes    = 8;
@@ -126,26 +126,56 @@ namespace ToolKit
   TK_API float ProbeFloatFromHalf(uint16 value);
 
   /**
-   * Packs coverage and the six bit visibility mask into the pool alpha channel.
-   *
-   * A covered probe is `1 + mask / 1024`; an uncovered one is zero. Both the value and every mask
-   * step land exactly on an FP16 representable number, so a texelFetch returns the mask without
-   * rounding. See the file comment.
+   * Positions a wall field can name between a probe and its +axis neighbour. A field is 0 when
+   * nothing stands between them, or 1..ProbeWallSteps for a surface in that slice of the cell.
    */
-  TK_API uint16 PackProbeAlpha(bool coverage, uint8 visibilityMask);
+  constexpr uint ProbeWallSteps = 30;
 
   /**
-   * Unpacks the visibility mask from a pool alpha value.
-   * @return False when the texel carries no probe value (`alpha <= 0.5`); the mask is then zero.
+   * How far a pixel is moved along its normal, in cells, before it is compared with a wall. A
+   * surface lying in the wall's own plane then lands on its own side despite the quantisation.
    */
-  TK_API bool UnpackProbeAlpha(uint16 alpha, uint8& visibilityMask);
+  constexpr float ProbeWallBias = 0.05f;
+
+  /** Wall field for a surface `fraction` of a cell past the probe; 0 (open) at 1 and beyond. */
+  TK_API uint ProbeWallFieldFromFraction(float fraction);
+
+  /** Where a wall field puts the surface, as a fraction of the cell. Field 0 is never asked. */
+  TK_API float ProbeWallFraction(uint field);
+
+  /** Packs the +x, +y and +z wall fields of a probe, five bits each. */
+  TK_API uint16 PackProbeWalls(uint x, uint y, uint z);
+
+  /** The wall field of one axis out of PackProbeWalls. */
+  TK_API uint ProbeWallField(uint16 walls, int axis);
+
+  /**
+   * Packs coverage and the three wall fields into the pool alpha channel.
+   *
+   * The 31^3 field combinations are numbered `x + 31 y + 961 z` and the number is written as a
+   * normal FP16 bit pattern: exponent `1 + n / 1024`, mantissa `n % 1024`, never above exponent 30,
+   * so it is never a denormal, an infinity or a NaN, and a texelFetch hands back the exact bits.
+   * The sign is the coverage: positive for a probe that carries a value, negative for one that
+   * does not. An uncovered probe keeps its walls, because the geometry is there whether or not the
+   * bake could measure light at the probe.
+   */
+  TK_API uint16 PackProbeAlpha(bool coverage, uint16 walls);
+
+  /**
+   * Unpacks the walls from a pool alpha value.
+   * @return Whether the texel carries a probe value. An empty texel (zero) is uncovered and open.
+   */
+  TK_API bool UnpackProbeAlpha(uint16 alpha, uint16& walls);
+
+  /** Whether a pool alpha value belongs to a probe that carries a value. */
+  TK_API bool ProbeAlphaCovered(uint16 alpha);
 
   /** Reads one probe's value out of the pool, following the indirection and the slab border. */
   TK_API bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool,
                                       const UVec3& probe,
                                       Vec3& dc,
                                       bool& coverage,
-                                      uint8& visibilityMask);
+                                      uint16& walls);
 
   // Bake side
   //////////////////////////////////////////
@@ -194,13 +224,13 @@ namespace ToolKit
    * past the volume box.
    *
    * @param data Dense grid the bake produced, after its fill.
-   * @param visibility One entry per probe, six bits: -x, +x, -y, +y, -z, +z. Empty leaves every
-   *                   mask at its boundary value, which is all bits set inside the grid.
+   * @param walls One entry per probe, PackProbeWalls: where the first surface stands on the way to
+   *              each +axis neighbour. Empty leaves every probe open.
    * @param out The pool to fill.
    * @param error Named reason when the request is refused.
    */
   TK_API bool BuildProbeBrickPool(const ProbeVolumeData& data,
-                                  const std::vector<uint8>& visibility,
+                                  const std::vector<uint16>& walls,
                                   ProbeBrickPool& out,
                                   String& error);
 
