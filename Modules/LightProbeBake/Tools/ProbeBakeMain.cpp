@@ -348,6 +348,57 @@ namespace ToolKit
         }
       }
 
+      // 6d. The lattice keeps the spacing it is given and grows the box to whole bricks at it. A box
+      // that already is that size - the one a previous bake grew it to - gets the same grid back, so
+      // baking twice does not grow it twice, float rounding included.
+      {
+        const UVec3 grown = ProbeLatticeFor(Vec3(10.0f, 2.5f, 3.0f), 0.5f);
+        const UVec3 again = ProbeLatticeFor(Vec3(grown) * 0.5f, 0.5f);
+        const UVec3 fine  = ProbeLatticeFor(Vec3(24.0f, 8.0f, 8.0f) * 0.1f, 0.1f);
+        if (grown != UVec3(24, 8, 8) || again != grown || fine != UVec3(24, 8, 8) ||
+            ProbeBrickPoolBytes(1) != (size_t) 10 * 10 * 10 * 4 * sizeof(uint16) || ProbeBrickPoolBytes(0) != 0)
+        {
+          printf("[selftest] FAIL: lattice %ux%ux%u, again %ux%ux%u, fine %ux%ux%u.\n",
+                 grown.x,
+                 grown.y,
+                 grown.z,
+                 again.x,
+                 again.y,
+                 again.z,
+                 fine.x,
+                 fine.y,
+                 fine.z);
+          failures++;
+        }
+      }
+
+      // 6e. With the surface mask recorded, it decides the slots: a brick with a probe near a surface
+      // is kept even when nothing in it was traced, and a brick whose only mark is a probe walled
+      // off out in open air is not - that would be a brick of zeros paid for out of the budget.
+      {
+        ProbeVolumeData grid = makeGrid(UVec3(24, 8, 8));
+        grid.surface.assign(grid.ProbeCount(), 0);
+        for (size_t probe = 0; probe < grid.ProbeCount(); ++probe)
+        {
+          const uint x        = (uint) (probe % grid.resolution.x);
+          grid.valid[probe]   = x < 8 ? 1 : 0;
+          grid.surface[probe] = x < 8 ? 1 : 0;
+        }
+
+        grid.surface[probeIndex(grid.resolution, 12, 3, 3)] = 1;
+        grid.blocked[probeIndex(grid.resolution, 20, 3, 3)] = 1;
+
+        ProbeBrickPool pool;
+        String error;
+        const bool built = BuildProbeBrickPool(grid, std::vector<uint8>(), pool, error);
+        if (!built || pool.SlottedBrickCount() != 2 || CountEmptyProbeBricks(grid) != 1 ||
+            pool.indirection[2] != ProbeBrickPool::SlotNone)
+        {
+          printf("[selftest] FAIL: the surface mask has to decide which bricks own a pool slot.\n");
+          failures++;
+        }
+      }
+
       // 7. Coverage renormalisation: an uncovered tap contributes nothing and the rest divide by
       // the weight that is left, not by the full trilinear weight. The normal points up, so the
       // side test keeps only the upper y layer of each cell; the uncovered probe is put in it.
@@ -604,6 +655,8 @@ namespace ToolKit
       printf("  --scene <path>     Scene file, relative to the resource root.\n");
       printf("  --out <path>       Output .pbs brick pool path, relative to the resource root.\n");
       printf("  --res <x,y,z>      Probes per axis, rounded up to whole 8 probe bricks. Default 8,4,8.\n");
+      printf("  --spacing <m>      Probe spacing in world units, kept exactly: the box grows around its\n");
+      printf("                     centre to whole 8 probe bricks at it. Overrides --res.\n");
       printf("  --samples <n>      Paths per probe. Default 512.\n");
       printf("  --bounces <n>      Surface bounces per path. Default 4.\n");
       printf("  --box <minx,miny,minz,maxx,maxy,maxz>\n");
@@ -614,12 +667,13 @@ namespace ToolKit
       printf("  --quality <l1|l2>  Coefficients the bake projects. The pool uploads DC only. Default l1.\n");
       printf("  --seed <n>         Sampling seed. Default 0.\n");
       printf("  --denoise <n>      Grid relaxation passes after tracing. Default 2, 0 keeps raw.\n");
-      printf("  --sparse <cells>   Trace only the probes within this many cells of a surface and\n");
-      printf("                     fill the rest from a neighbour. Default 2, 0 traces them all.\n");
+      printf("  --sparse <m>       Trace only the probes within this distance of a surface, in world\n");
+      printf("                     units and never under a cell diagonal, and fill the rest from a\n");
+      printf("                     neighbour. Default 1, 0 traces them all.\n");
       printf("  --visibility <n>   Dim a probe that sees less than its neighbours do, 0 to 1.\n");
       printf("                     Default 0 keeps what the trace measured.\n");
-      printf("  --capacity <n>     Largest 3D texture side the target device allows, in texels. The\n");
-      printf("                     pool is refused if it does not fit. Default 16384.\n");
+      printf("  --budget <MB>      Largest pool the bake may produce. Refused before tracing when the\n");
+      printf("                     bricks near a surface need more. Default 0, no limit.\n");
     }
 
     bool ParseFloat3(const char* text, Vec3& out)
@@ -676,8 +730,8 @@ namespace ToolKit
     Vec3 sampleNormal(0.0f, 1.0f, 0.0f);
     bool sampleGiven = false;
 
-    /** Texture side the bake's grid has to fit; the editor carries this per volume as ProbeCapacity. */
-    int capacity     = 16384;
+    /** Probe spacing to bake at; zero keeps --res. */
+    float spacing    = 0.0f;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -737,14 +791,23 @@ namespace ToolKit
           return 1;
         }
       }
-      else if (flag == "--capacity")
+      else if (flag == "--budget")
       {
-        const char* value = next("--capacity");
+        const char* value = next("--budget");
         if (value == nullptr)
         {
           return 1;
         }
-        capacity = std::max(2, std::atoi(value));
+        request.memoryBudgetBytes = (size_t) (std::max(0.0, std::atof(value)) * 1024.0 * 1024.0);
+      }
+      else if (flag == "--spacing")
+      {
+        const char* value = next("--spacing");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        spacing = std::max(0.0f, (float) std::atof(value));
       }
       else if (flag == "--samples")
       {
@@ -798,7 +861,7 @@ namespace ToolKit
         {
           return 1;
         }
-        request.traceRadius = std::max(0.0f, (float) std::atof(value));
+        request.traceDistance = std::max(0.0f, (float) std::atof(value));
       }
       else if (flag == "--quality")
       {
@@ -841,34 +904,6 @@ namespace ToolKit
     {
       PrintUsage();
       return 1;
-    }
-
-    // The grid is rounded up to whole bricks by the trace, so the capacity check runs on the
-    // rounded grid: the pool texture is poolGrid * SlabSize texels wide and the indirection is one
-    // texel per brick, so the wider of the two is what has to fit the device's 3D texture side.
-    {
-      const uint brickProbes = ProbeBrickPool::BrickProbes;
-      const UVec3 resolution(((request.resolution.x + brickProbes - 1) / brickProbes) * brickProbes,
-                             ((request.resolution.y + brickProbes - 1) / brickProbes) * brickProbes,
-                             ((request.resolution.z + brickProbes - 1) / brickProbes) * brickProbes);
-      const UVec3 brickGrid = resolution / brickProbes;
-      const size_t bricks =
-          (size_t) resolution.x * resolution.y * resolution.z / ((size_t) brickProbes * brickProbes * brickProbes);
-      const UVec3 poolGrid = PackProbeBrickPoolGrid(bricks);
-      const uint needed    = glm::max(glm::max(poolGrid.x, glm::max(poolGrid.y, poolGrid.z)) * ProbeBrickPool::SlabSize,
-                                   glm::max(brickGrid.x, glm::max(brickGrid.y, brickGrid.z)));
-
-      if (needed > (size_t) capacity)
-      {
-        printf("--res %ux%ux%u needs a %u texel 3D texture side for its brick pool, capacity is %d.\n",
-               request.resolution.x,
-               request.resolution.y,
-               request.resolution.z,
-               needed,
-               capacity);
-        printf("Pass a coarser --res, or a larger --capacity for the device you bake for.\n");
-        return 1;
-      }
     }
 
     request.quality = qualityArg == "l1" ? ProbeVolumeQuality::L1 : ProbeVolumeQuality::L2;
@@ -957,6 +992,27 @@ namespace ToolKit
              request.boxMax.x - request.boxMin.x,
              request.boxMax.y - request.boxMin.y,
              request.boxMax.z - request.boxMin.z);
+    }
+
+    // The same rule the editor applies: the spacing is kept and the box grows around its centre to
+    // the whole bricks it gives.
+    if (spacing > 0.0f)
+    {
+      const Vec3 size     = request.boxMax - request.boxMin;
+      const Vec3 centre   = (request.boxMin + request.boxMax) * 0.5f;
+      request.resolution  = ProbeLatticeFor(size, spacing);
+      const Vec3 grown    = Vec3(request.resolution) * spacing;
+      request.boxMin      = centre - grown * 0.5f;
+      request.boxMax      = centre + grown * 0.5f;
+
+      TK_LOG("Probe bake: %ux%ux%u probes at %.2f spacing, box grown to %.2f x %.2f x %.2f.",
+             request.resolution.x,
+             request.resolution.y,
+             request.resolution.z,
+             spacing,
+             grown.x,
+             grown.y,
+             grown.z);
     }
 
     request.scene = scene.get();

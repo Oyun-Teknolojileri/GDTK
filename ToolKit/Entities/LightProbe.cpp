@@ -94,8 +94,8 @@ namespace ToolKit
     SetPositionOffsetVal(probe->GetPositionOffsetVal());
     SetBakeFileVal(probe->GetBakeFileVal());
     SetProbeSpacingVal(probe->GetProbeSpacingVal());
-    SetProbeTraceRadiusVal(probe->GetProbeTraceRadiusVal());
-    SetProbeCapacityVal(probe->GetProbeCapacityVal());
+    SetProbeTraceDistanceVal(probe->GetProbeTraceDistanceVal());
+    SetMemoryBudgetVal(probe->GetMemoryBudgetVal());
     SetBakeSamplesVal(probe->GetBakeSamplesVal());
     SetBakeBouncesVal(probe->GetBakeBouncesVal());
     SetBakeSeedVal(probe->GetBakeSeedVal());
@@ -124,8 +124,8 @@ namespace ToolKit
     probe->SetPositionOffsetVal(GetPositionOffsetVal());
     probe->SetBakeFileVal(GetBakeFileVal());
     probe->SetProbeSpacingVal(GetProbeSpacingVal());
-    probe->SetProbeTraceRadiusVal(GetProbeTraceRadiusVal());
-    probe->SetProbeCapacityVal(GetProbeCapacityVal());
+    probe->SetProbeTraceDistanceVal(GetProbeTraceDistanceVal());
+    probe->SetMemoryBudgetVal(GetMemoryBudgetVal());
     probe->SetBakeSamplesVal(GetBakeSamplesVal());
     probe->SetBakeBouncesVal(GetBakeBouncesVal());
     probe->SetBakeSeedVal(GetBakeSeedVal());
@@ -153,17 +153,9 @@ namespace ToolKit
     ProbeSpacing_Define(DefaultProbeSpacing, category, priority, true, true,
                         {false, true, 0.05f, 1000.0f, 0.5f});
 
-    ProbeTraceRadius_Define(2.0f, category, priority, true, true,
-                             {false, true, 0.0f, 16.0f, 0.5f});
+    ProbeTraceDistance_Define(1.0f, category, priority, true, true, {false, true, 0.0f, 100.0f, 0.1f});
 
-    MultiChoiceVariant capacity;
-    capacity.Choices.push_back(CreateMultiChoiceParameter("2048 (ES 3.0 minimum)", 2048));
-    capacity.Choices.push_back(CreateMultiChoiceParameter("4096 (typical mobile)", 4096));
-    capacity.Choices.push_back(CreateMultiChoiceParameter("8192 (high end mobile)", 8192));
-    capacity.Choices.push_back(CreateMultiChoiceParameter("16384 (desktop)", 16384));
-    capacity.Choices.push_back(CreateMultiChoiceParameter("32768 (high end desktop)", 32768));
-    capacity.CurrentVal.Index = 3;
-    ProbeCapacity_Define(capacity, category, priority, true, true);
+    MemoryBudget_Define(64.0f, category, priority, true, true, {false, true, 1.0f, 4096.0f, 1.0f});
 
     BakeSamples_Define(DefaultBakeSamples, category, priority, true, true,
                        {false, true, 1.0f, 16384.0f, 1.0f});
@@ -231,8 +223,8 @@ namespace ToolKit
     ParamPositionOffset().m_onValueChangedFn.push_back(push);
     ParamBakeFile().m_onValueChangedFn.push_back(push);
     ParamProbeSpacing().m_onValueChangedFn.push_back(push);
-    ParamProbeTraceRadius().m_onValueChangedFn.push_back(push);
-    ParamProbeCapacity().m_onValueChangedFn.push_back(push);
+    ParamProbeTraceDistance().m_onValueChangedFn.push_back(push);
+    ParamMemoryBudget().m_onValueChangedFn.push_back(push);
     ParamBakeSamples().m_onValueChangedFn.push_back(push);
     ParamBakeBounces().m_onValueChangedFn.push_back(push);
     ParamBakeSeed().m_onValueChangedFn.push_back(push);

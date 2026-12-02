@@ -1116,16 +1116,31 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   cell, slot zero meaning "no brick". The bake packs a `ProbeBrickPool` from its dense grid and the
   runtime never builds the dense grid again; the `.pgi` reader and writer are retired.
 
-  The grid is dense but not every probe is traced. `ProbeTraceRadius` (entity, component and
-  `BakeRequest`, in cells, `--sparse` on the CLI) keeps the bake to the probes within that distance
-  of some surface: nothing samples a probe in open air directly, the shader interpolates for
-  surfaces, and a surface sits within a cell diagonal of the probes it reads, so a probe farther out
-  is filled from its nearest traced neighbour instead. The mask is the record of what was traced -
-  a filled probe keeps a zero in it - and the brick pool decides its sparsity from it: a brick with
-  no traced probe earns no pool slot, unless one of its probes was dropped against geometry (left in
-  a solid, or walled off from every traced neighbour - the blocked mask). That exception is there
-  because a brick whose probes all sit in a building's wall or were pushed out as buried still has a
-  surface in it, and left out it sent that surface to the sky. The editor's point view reads the same pool back, so
+  **Spacing, trace distance and budget are all in world units.** `ProbeSpacing` is kept exactly as
+  typed: `ProbeLatticeFor` gives each axis as many probes as cover the box at that spacing, rounded up
+  to whole 8 probe bricks, and the editor's bake grows `Size` around its centre to `resolution *
+  spacing` (logged) - the box grows, the spacing never shrinks to fit it. A box already that size gets
+  the same grid back, so a second bake does not grow it again. There is no per axis cap any more; a
+  grid is bounded by `MaxBakeProbes` (2^24, what the bake can hold densely, about 100 bytes a probe)
+  and refused over it with the spacing that would fit.
+
+  The grid is dense but not every probe is traced. `ProbeTraceDistance` (entity, component and
+  `BakeRequest::traceDistance`, world units, `--sparse` on the CLI) keeps the bake to the probes within
+  that distance of some surface: nothing samples a probe in open air directly, the shader
+  interpolates for surfaces, and a surface reads the probes of its cell, which are at most a cell
+  diagonal away - so the bake never uses less than a cell diagonal, whatever is asked. It used to be
+  in cells, which made a fine spacing trace only a thin skin around each surface and fill the middle
+  of every room from a neighbour. A probe farther out is filled from its nearest traced neighbour
+  instead. The validity mask is the record of what was traced - a filled probe keeps a zero in it.
+
+  The pool's sparsity is decided by the `surface` mask: a pre-pass (six axis rays a probe) marks the
+  probes within the trace distance of a surface before anything is traced, and a brick with one of
+  them earns a slot, whether that probe was then traced or dropped for being inside the geometry it
+  is near - a brick whose probes all sit in a building's wall or were pushed out as buried still has a
+  surface in it, and left out it sent that surface to the sky. Because the set is known up front,
+  `MemoryBudget` (MB, entity and component; `--budget` on the CLI) is checked against exactly the
+  pool the bake will write, and a bake over it is refused in about a second with the megabytes it
+  needs, instead of after the trace. The editor's point view reads the same pool back, so
   the points that appear are the ones a slotted brick actually holds. `VisualiseProbeStatus` colours
   them by coverage instead: green for a probe that carries a value (traced or filled, the pool does
   not keep the difference) and red for one the shader drops. That is how a bake's holes and the
@@ -1142,7 +1157,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   and `EvaluateProbeValidity` casts them through the same `Bvh` the tracer uses, walking past the
   materials that pass light. It keeps the nearest front and back hit rather than only the verdict,
   because the next stage moves the probe through the surface it found. Probes far enough from every
-  surface for `ProbeTraceRadius` to skip are classified first and cost no rays, and the enclosure
+  surface for `ProbeTraceDistance` to skip are classified first and cost no rays, and the enclosure
   pre-check (`IsProbeEnclosed`, six axis rays) stays the latch for a probe in a wall thinner than a
   cell, which a sample of the sphere can miss. On `lightroom` at 30x17x34 that is 1491 of 17340
   probes (8.6%); on the battle royale level at a 0.12 m cell, 67029 of 327700 (20.5%).
@@ -1294,19 +1309,13 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   Even with the right mask, snapping by the fraction alone pointed a negative-facing face at the
   covered-but-behind probe; the side test then rejected every tap and the cell went dark.
 
-  The pool and the indirection are 3D textures, so a grid fits a device when
-  `poolGrid * SlabSize` and the brick grid are both within its largest 3D texture side.
-  `ProbeCapacity` picks that side by device class - 2048 is the GL ES 3.0 minimum, 4096 a typical
-  phone, 8192 a high end one, 16384 a desktop GPU, 32768 the largest current desktop parts report -
-  and is mirrored on the `LightProbe` entity with the rest of the bake settings. A grid over it is
-  **refused**, not scaled down: `ProbeGridAdvice` names the smallest capacity that would hold it
-  and, when a spacing also does, the `ProbeSpacing` that shrinks the grid into the selected one -
-  the spacing is found by bisecting the same rounding and per axis clamp the bake uses, so the
-  number it prints is the number that works. A bake that quietly covers a coarser grid than the
-  settings say is wrong in a way the inspector cannot show, and bisecting the spacing by hand is
-  what the advice exists to save. `ProbeBake` carries the same check as `--capacity` and refuses
-  with the numbers. The load-time device limit check stays as the backstop for a file baked for a
-  machine with a larger texture side.
+  `MemoryBudget` replaced `ProbeCapacity`, which checked the 3D texture side a grid would need as if
+  every brick were kept. With the per axis cap of 256 probes that side was at most 320 texels, under
+  every preset, so the check never fired and the parameter did nothing. A grid over `MaxBakeProbes`
+  is **refused**, not scaled down: `ProbeGridAdvice` names the `ProbeSpacing` that would fit, found by
+  bisecting the same lattice function the bake uses, so the number it prints is the number that
+  works. The load-time device limit check stays as the backstop for a pool wider than the device's
+  texture side.
 
   **The authoring half.** A `LightProbe` entity (`ToolKit/Entities/LightProbe.h`) owns a volume the
   way a primitive owns its mesh: it creates the component through the object factory, so an editor

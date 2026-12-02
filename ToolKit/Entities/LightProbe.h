@@ -60,10 +60,10 @@ namespace ToolKit
     TKDeclareParam(Vec3, PositionOffset);
     TKDeclareParam(String, BakeFile);
     TKDeclareParam(float, ProbeSpacing);
-    TKDeclareParam(float, ProbeTraceRadius);
+    TKDeclareParam(float, ProbeTraceDistance);
 
     /** Texture side the target device allows; a grid over it is refused. See the component. */
-    TKDeclareParam(MultiChoiceVariant, ProbeCapacity);
+    TKDeclareParam(float, MemoryBudget);
     TKDeclareParam(int, BakeSamples);
     TKDeclareParam(int, BakeBounces);
     TKDeclareParam(int, BakeSeed);

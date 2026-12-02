@@ -44,15 +44,24 @@ namespace ToolKit
       UVec3 resolution           = UVec3(8, 4, 8);
 
       /**
-       * Radius, in cells, around the scene in which probes are traced.
+       * Distance, in world units, from a surface within which probes are traced.
        *
        * A probe farther than this from every surface is filled from its nearest traced neighbour,
        * so the grid still interpolates everywhere and only the tracing is saved - in an open scene
-       * that is most of the work. A brick with no traced probe at all earns no pool slot, which is
-       * where the brick pool's sparsity comes from. Nothing samples a probe in open air directly; a
-       * surface sits within a cell diagonal of the probes it reads. Zero traces every probe.
+       * that is most of the work. A brick with no probe this near a surface earns no pool slot, which
+       * is where the brick pool's sparsity comes from. Nothing samples a probe in open air directly;
+       * a surface sits within a cell diagonal of the probes it reads, so the bake never uses less
+       * than a cell diagonal, whatever is asked. Zero traces every probe.
        */
-      float traceRadius          = 2.0f;
+      float traceDistance        = 1.0f;
+
+      /**
+       * Largest pool the bake may produce, in bytes; zero is no limit.
+       *
+       * Checked against the bricks near a surface before anything is traced, which is exactly the
+       * set the pool keeps, so a bake that would not fit is refused in seconds rather than after it.
+       */
+      size_t memoryBudgetBytes   = 0;
 
       /** Paths traced per probe. */
       int samples                = 512;
@@ -105,6 +114,9 @@ namespace ToolKit
       /** Bricks that earned a pool slot, and those left out because nothing was traced in them. */
       uint slottedBricks = 0;
       uint emptyBricks   = 0;
+
+      /** Pool bytes the surface pre-pass predicted, the number the budget is held against. */
+      size_t estimatedPoolBytes = 0;
 
       String error;
       /** Probes the trace actually sampled. */

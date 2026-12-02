@@ -122,6 +122,38 @@ namespace ToolKit
 
   UVec3 PackProbeBrickPoolGrid(size_t brickCount) { return PackPoolGrid(brickCount); }
 
+  size_t ProbeBrickPoolBytes(size_t slottedBricks)
+  {
+    if (slottedBricks == 0)
+    {
+      return 0;
+    }
+
+    const UVec3 grid           = PackPoolGrid(slottedBricks);
+    const size_t slabTexels    = (size_t) ProbeBrickPool::SlabSize * ProbeBrickPool::SlabSize * ProbeBrickPool::SlabSize;
+    const size_t texels        = (size_t) grid.x * grid.y * grid.z * slabTexels;
+    return texels * 4 * sizeof(uint16);
+  }
+
+  UVec3 ProbeLatticeFor(const Vec3& size, float spacing)
+  {
+    const uint brickProbes = ProbeBrickPool::BrickProbes;
+    spacing                = glm::max(spacing, 1.0e-4f);
+
+    UVec3 resolution;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+      // Enough cells to cover the box at exactly this spacing. The small tolerance keeps a box that
+      // is already a whole number of cells (the lattice a previous bake grew it to) from gaining a
+      // cell to float rounding.
+      const double cells = std::ceil((double) glm::max(size[axis], 0.0f) / (double) spacing - 1.0e-3);
+      const uint probes  = (uint) glm::max(cells, 1.0);
+      resolution[axis]   = ((probes + brickProbes - 1) / brickProbes) * brickProbes;
+    }
+
+    return resolution;
+  }
+
   uint16 ProbeHalfFromFloat(float value)
   {
     uint bits = 0;
@@ -303,16 +335,31 @@ namespace ToolKit
   namespace
   {
     /**
-     * Whether a probe earns its brick a pool slot: one the bake traced, or one it gave up on because
-     * geometry stood in the way (left inside a solid, or walled off from every traced neighbour).
-     * Either way there is geometry in the brick, and a surface there samples it. Leaving such a brick
-     * out because none of its probes ended up traced - a building's corner whose probes are all in
-     * the wall or pushed out as buried - sent every pixel whose nearest probe is in it to the sky.
-     * A brick whose probes were all filled across open air from far away is still left out.
+     * Whether a probe earns its brick a pool slot.
+     *
+     * When the bake recorded which probes stand near a surface, that is the rule: a surface in the
+     * brick samples it, whether the probe was then traced or dropped for being inside the geometry.
+     * Leaving such a brick out because none of its probes ended up traced - a building's corner whose
+     * probes are all in the wall or pushed out as buried - sent every pixel whose nearest probe is in
+     * it to the sky. The surface mask is known before anything is traced, which is what lets the bake
+     * hold its memory budget up front, and a probe walled off far out in open air does not add a
+     * brick of zeros.
+     *
+     * Without that mask, a traced probe or one dropped against geometry (the blocked mask) decides.
      */
     bool ProbeNeedsSlot(const ProbeVolumeData& data, size_t probe)
     {
-      return data.valid[probe] != 0 || (data.blocked.size() == data.valid.size() && data.blocked[probe] != 0);
+      if (data.valid[probe] != 0)
+      {
+        return true;
+      }
+
+      if (data.surface.size() == data.valid.size())
+      {
+        return data.surface[probe] != 0;
+      }
+
+      return data.blocked.size() == data.valid.size() && data.blocked[probe] != 0;
     }
   } // namespace
 

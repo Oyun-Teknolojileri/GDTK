@@ -92,41 +92,37 @@ namespace ToolKit
     DataTexturePtr GetIndirectionTexture() const { return m_indirectionTexture; }
 
     /**
-     * Probe grid a bake would produce for the current box and spacing, rounded up to whole bricks.
+     * Probe grid a bake would produce: the box covered at exactly ProbeSpacing, rounded up to whole
+     * 8 probe bricks per axis (ProbeLatticeFor). ComputeBakeSize is the box that grid spans, which
+     * the bake grows Size to, so the spacing the shader interpolates is the one that was typed.
      *
-     * Whether it fits the chosen ProbeCapacity is a separate question, answered by ProbeGridFits:
-     * the bake refuses a grid that does not, instead of silently covering a smaller one.
+     * Whether a bake can hold it is a separate question, answered by ProbeGridFits: the bake refuses
+     * a grid that does not, instead of silently covering a coarser one.
      */
     UVec3 ComputeBakeResolution() const;
 
-    /** Largest texture side the selected ProbeCapacity allows, in texels. */
-    int ProbeCapacityTexels() const;
+    /** Box, in local units, the bake grid spans: ComputeBakeResolution times ProbeSpacing. */
+    Vec3 ComputeBakeSize() const;
 
-    /**
-     * True when the pool and indirection textures this grid needs are within the selected
-     * capacity on every axis.
-     */
+    /** MemoryBudget in bytes: the largest pool a bake of this volume may produce. */
+    size_t MemoryBudgetBytes() const;
+
+    /** True when the grid is within the probe count a bake can hold (MaxBakeProbes). */
     bool ProbeGridFits(const UVec3& resolution) const;
 
-    /** Grid a spacing produces: the box divided by it, rounded and clamped per axis. */
+    /** Grid a spacing produces over the current box, per ProbeLatticeFor. */
     UVec3 GridForSpacing(float spacing) const;
 
     /**
-     * Smallest spacing whose grid fits the selected capacity, or -1 when none does.
+     * Smallest spacing whose grid a bake can hold, or -1 when none does.
      *
-     * Bisected over GridForSpacing rather than estimated: the rounding and the per axis clamp make
-     * the grid a step function of the spacing, so an estimate recommends a value that still does
-     * not fit and the author ends up bisecting it by hand.
+     * Bisected over GridForSpacing rather than estimated: the ceiling and the round up to whole
+     * bricks make the grid a step function of the spacing, so an estimate recommends a value that
+     * still does not fit and the author ends up bisecting it by hand.
      */
     float SmallestFittingSpacing() const;
 
-    /**
-     * One line naming what does not fit and what to set instead.
-     *
-     * Either a larger capacity that would hold the grid, or - when no preset is large enough - the
-     * smallest ProbeSpacing that shrinks it into the selected one. Naming the number is the point:
-     * a warning that only says "over budget" leaves the author bisecting the spacing by hand.
-     */
+    /** One line naming what does not fit and the spacing that would. */
     String ProbeGridAdvice(const UVec3& resolution) const;
 
     /**
@@ -184,34 +180,32 @@ namespace ToolKit
     /** Bake file, relative to the resource root. Empty means not baked. */
     TKDeclareParam(String, BakeFile);
 
-    /** Distance between neighbouring probes in world units; the probe grid follows from it. */
+    /**
+     * Distance between neighbouring probes, in the volume's local units (metres on an unscaled
+     * node). Kept exactly: a bake grows Size to a whole number of 8 probe bricks at this spacing
+     * rather than shrinking the spacing to fit the box.
+     */
     TKDeclareParam(float, ProbeSpacing);
 
     /**
-     * Radius, in cells, around the scene in which probes are traced.
+     * Distance from a surface, in world units, within which probes are traced and bricks are kept.
      *
      * Nothing samples a probe in open air directly: the shader interpolates for surfaces, and a
-     * surface sits within a cell diagonal of the probes it reads. So only the probes within this
-     * distance of some surface are traced; the rest are filled from their nearest traced neighbour
-     * and keep a zero in the validity mask, which is what keeps them out of the point view. Tracing
-     * every probe is what a bake spends its time on in an open scene. Zero traces every probe.
+     * surface reads the probes of the cell it is in. So only the probes this near some surface are
+     * traced; the rest are filled from their nearest traced neighbour, and a brick with none of them
+     * owns no pool memory. The bake never uses less than a cell diagonal, which is how far the
+     * probes a surface reads can be, so a small value is safe at any spacing. Zero traces every probe.
      */
-    TKDeclareParam(float, ProbeTraceRadius);
+    TKDeclareParam(float, ProbeTraceDistance);
 
     /**
-     * Largest texture side the target device allows, in texels.
+     * Largest brick pool a bake may produce, in megabytes.
      *
-     * The volume uploads as a 2D array of `res.x` by `res.y * res.z` texels, so a grid fits when
-     * both of those are within the device's largest texture side. Picking it by device class is
-     * what keeps a bake from being unusable on the machine it ships to: 2048 is the GL ES 3.0
-     * minimum, 4096 a typical phone, 8192 a high end one, 16384 a desktop GPU and 32768 the
-     * largest current desktop parts report.
-     *
-     * The bake does not scale a grid down to fit. A grid over this is refused, with the spacing
-     * that would fit, because a bake that quietly covers less than it says is what makes the
-     * lighting wrong in a way nobody can see from the settings.
+     * Checked before anything is traced, against exactly the bricks the pool will keep (those near a
+     * surface), so a bake over it is refused in seconds with the number it needs instead of running
+     * and producing a volume the target cannot hold.
      */
-    TKDeclareParam(MultiChoiceVariant, ProbeCapacity);
+    TKDeclareParam(float, MemoryBudget);
 
     /** Paths traced per probe. More is smoother and slower. */
     TKDeclareParam(int, BakeSamples);

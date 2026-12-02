@@ -106,15 +106,11 @@ namespace ToolKit
         return;
       }
 
-      // The bake traces world space radiance, so it gets the world box. A rotated node is the one
-      // case this does not represent exactly: the grid is traced axis aligned around the world
-      // bounds while the shader maps it back through the node's inverse transform.
-      const BoundingBox box  = GetBoundingBox();
       const UVec3 resolution = ComputeBakeResolution();
 
-      // A grid over the selected capacity is refused rather than scaled down: a bake that covers a
-      // coarser grid than the settings say is wrong in a way the author cannot see. The advice line
-      // names the capacity or the spacing that would fit, so nothing has to be bisected by hand.
+      // A grid a bake cannot hold is refused rather than scaled down: a bake that covers a coarser
+      // grid than the settings say is wrong in a way the author cannot see. The advice line names
+      // the spacing that would fit, so nothing has to be bisected by hand.
       if (!ProbeGridFits(resolution))
       {
         const String advice = ProbeGridAdvice(resolution);
@@ -124,6 +120,32 @@ namespace ToolKit
         m_status = "Bake refused. " + advice;
         return;
       }
+
+      // The spacing is kept as typed and the box grows to the grid it gives, around its own centre.
+      // The shader spreads the grid over Size, so this is what makes the probes it interpolates sit
+      // exactly ProbeSpacing apart. A box that already is that size is left as it is.
+      const Vec3 bakeSize = ComputeBakeSize();
+      if (glm::any(glm::greaterThan(glm::abs(bakeSize - GetSizeVal()), Vec3(1.0e-4f))))
+      {
+        TK_LOG("Light probe volume: grew Size from %.2f %.2f %.2f to %.2f %.2f %.2f, %ux%ux%u probes at "
+               "%.2f spacing.",
+               GetSizeVal().x,
+               GetSizeVal().y,
+               GetSizeVal().z,
+               bakeSize.x,
+               bakeSize.y,
+               bakeSize.z,
+               resolution.x,
+               resolution.y,
+               resolution.z,
+               GetProbeSpacingVal());
+        SetSizeVal(bakeSize);
+      }
+
+      // The bake traces world space radiance, so it gets the world box. A rotated node is the one
+      // case this does not represent exactly: the grid is traced axis aligned around the world
+      // bounds while the shader maps it back through the node's inverse transform.
+      const BoundingBox box       = GetBoundingBox();
 
       const String relativeFile   = ResolveBakeFile();
       const bool absoluteBakeFile = std::filesystem::path(relativeFile).is_absolute();
@@ -139,7 +161,8 @@ namespace ToolKit
       request.seed                    = (uint) glm::max(GetBakeSeedVal(), 0);
       request.denoiseIterations       = glm::max(GetBakeDenoiseVal(), 0);
       request.leak.visibilityStrength = glm::clamp(GetBakeVisibilityVal(), 0.0f, 1.0f);
-      request.traceRadius             = glm::max(GetProbeTraceRadiusVal(), 0.0f);
+      request.traceDistance           = glm::max(GetProbeTraceDistanceVal(), 0.0f);
+      request.memoryBudgetBytes       = MemoryBudgetBytes();
 
       // L1: the runtime reads four coefficients, and a quadratic bake measured no visible
       // difference on top of them for a 2.25x larger file.
@@ -204,7 +227,7 @@ namespace ToolKit
             else
             {
               m_status = Format("Baked %ux%ux%u probes in %.1f s (%u traced, %u filled, %u of %zu "
-                                "bricks slotted).",
+                                "bricks slotted, %.1f of %.1f MB).",
                                 resolution.x,
                                 resolution.y,
                                 resolution.z,
@@ -212,7 +235,9 @@ namespace ToolKit
                                 result.validProbes,
                                 result.filledProbes,
                                 result.slottedBricks,
-                                result.bricks.BrickCount());
+                                result.bricks.BrickCount(),
+                                (double) result.bricks.PoolBytes() / (1024.0 * 1024.0),
+                                (double) request.memoryBudgetBytes / (1024.0 * 1024.0));
             }
 
             m_bakeSucceeded = baked && saved;

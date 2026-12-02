@@ -158,6 +158,26 @@ namespace ToolKit
    */
   TK_API UVec3 PackProbeBrickPoolGrid(size_t brickCount);
 
+  /**
+   * Most probes a bake grid may have. The bake holds the grid densely while it traces - around a
+   * hundred bytes a probe across its working arrays - so this bounds the memory of the machine
+   * baking it to a couple of gigabytes, whatever the pool ends up keeping.
+   */
+  constexpr size_t MaxBakeProbes = (size_t) 1 << 24;
+
+  /** Bytes the pool texture takes for this many slotted bricks, packing included. */
+  TK_API size_t ProbeBrickPoolBytes(size_t slottedBricks);
+
+  /**
+   * Probes per axis of a lattice that covers `size` at exactly `spacing`.
+   *
+   * The spacing is what the author asked for and it is kept: each axis gets as many probes as it
+   * takes to cover the box, rounded up to a whole number of 8 probe bricks, and the box is what
+   * grows - to `resolution * spacing` - rather than the spacing shrinking to fit the box. A box that
+   * already is that size gets the same resolution back, so baking twice does not grow it twice.
+   */
+  TK_API UVec3 ProbeLatticeFor(const Vec3& size, float spacing);
+
   /** Bricks with no traced probe and none dropped against geometry, which own no pool slot. */
   TK_API size_t CountEmptyProbeBricks(const ProbeVolumeData& data);
 

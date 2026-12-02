@@ -101,6 +101,19 @@ namespace ToolKit
      */
     std::vector<uint8> blocked;
 
+    /**
+     * One entry per probe, non zero where the probe stands within the bake's trace distance of a
+     * surface - whether it was then traced, or dropped for being inside the geometry it is near.
+     *
+     * This is what decides the brick pool's sparsity: a brick with a surface probe is one a surface
+     * samples, so it earns a slot, and a brick with none is open air the pool leaves out. The bake
+     * knows it before it traces anything, which is what lets it hold a memory budget up front.
+     *
+     * Empty when the bake did not record it; the pool then falls back to the traced and blocked
+     * masks.
+     */
+    std::vector<uint8> surface;
+
     uint CoefficientCount() const { return (uint) quality; }
 
     size_t ProbeCount() const { return (size_t) resolution.x * resolution.y * resolution.z; }
@@ -108,7 +121,10 @@ namespace ToolKit
     /**
      * Bytes the coefficients and the two masks occupy, dense grid included.
      */
-    size_t AllocatedBytes() const { return coefficients.size() * sizeof(float) + valid.size() + blocked.size(); }
+    size_t AllocatedBytes() const
+    {
+      return coefficients.size() * sizeof(float) + valid.size() + blocked.size() + surface.size();
+    }
 
     /**
      * Probes the mask marks as traced.

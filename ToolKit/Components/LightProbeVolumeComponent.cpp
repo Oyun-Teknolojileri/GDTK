@@ -25,16 +25,19 @@ namespace ToolKit
   namespace
   {
     /**
-     * The probe grid is derived from the spacing, so these are the only numbers that keep a typo
+     * The spacing is kept exactly as typed and the box grows to a whole number of bricks at it, so
+     * the probe count follows from the two. MaxBakeProbes (ProbeBrickPool.h) is what keeps a typo
      * from asking for a billion probes: a 5 km box at 5 cm spacing is 8000^3 cells.
      */
-    constexpr float DefaultProbeSpacing     = 8.0f;
-    constexpr float MinProbeSpacing         = 0.05f;
-    constexpr float MaxProbeSpacing         = 1000.0f;
-    constexpr int MaxProbesPerAxis          = 256;
+    constexpr float DefaultProbeSpacing       = 1.0f;
+    constexpr float MinProbeSpacing           = 0.05f;
+    constexpr float MaxProbeSpacing           = 1000.0f;
 
-    constexpr float DefaultProbeTraceRadius = 2.0f;
-    constexpr float MaxProbeTraceRadius     = 16.0f;
+    constexpr float DefaultProbeTraceDistance = 1.0f;
+    constexpr float MaxProbeTraceDistance     = 100.0f;
+
+    constexpr float DefaultMemoryBudget       = 64.0f;
+    constexpr float MaxMemoryBudget           = 4096.0f;
 
     constexpr int DefaultBakeSamples        = 512;
     constexpr int MinBakeSamples            = 1;
@@ -43,32 +46,6 @@ namespace ToolKit
     constexpr int MaxBakeBounces            = 16;
     constexpr int DefaultBakeBounces        = 4;
     constexpr int MaxBakeSeed               = 1000000;
-
-    /** Brick grid a probe grid implies, rounded up to whole bricks. */
-    UVec3 BrickGridFor(const UVec3& resolution)
-    {
-      const uint brickProbes = ProbeBrickPool::BrickProbes;
-      return UVec3((resolution.x + brickProbes - 1) / brickProbes,
-                   (resolution.y + brickProbes - 1) / brickProbes,
-                   (resolution.z + brickProbes - 1) / brickProbes);
-    }
-
-    /**
-     * Largest 3D texture side a probe grid needs: the pool is `poolGrid * SlabSize` texels wide,
-     * and the indirection is one texel per brick, so the wider of the two decides.
-     */
-    uint ProbeGridTextureSide(const UVec3& resolution)
-    {
-      const UVec3 brickGrid = BrickGridFor(resolution);
-      const size_t bricks   = (size_t) brickGrid.x * brickGrid.y * brickGrid.z;
-      const UVec3 poolGrid  = PackProbeBrickPoolGrid(bricks);
-      const UVec3 poolSize(poolGrid.x * ProbeBrickPool::SlabSize,
-                           poolGrid.y * ProbeBrickPool::SlabSize,
-                           poolGrid.z * ProbeBrickPool::SlabSize);
-
-      return glm::max(glm::max(poolSize.x, poolSize.y),
-                      glm::max(poolSize.z, glm::max(brickGrid.x, glm::max(brickGrid.y, brickGrid.z))));
-    }
   } // namespace
 
   TKDefineClass(LightProbeVolumeComponent, Component);
@@ -176,21 +153,19 @@ namespace ToolKit
                         true,
                         {false, true, MinProbeSpacing, MaxProbeSpacing, 0.5f});
 
-    ProbeTraceRadius_Define(DefaultProbeTraceRadius,
-                            LightProbeVolumeCategory.Name,
-                            LightProbeVolumeCategory.Priority,
-                            true,
-                            true,
-                            {false, true, 0.0f, MaxProbeTraceRadius, 0.5f});
+    ProbeTraceDistance_Define(DefaultProbeTraceDistance,
+                              LightProbeVolumeCategory.Name,
+                              LightProbeVolumeCategory.Priority,
+                              true,
+                              true,
+                              {false, true, 0.0f, MaxProbeTraceDistance, 0.1f});
 
-    MultiChoiceVariant capacity;
-    capacity.Choices.push_back(CreateMultiChoiceParameter("2048 (ES 3.0 minimum)", 2048));
-    capacity.Choices.push_back(CreateMultiChoiceParameter("4096 (typical mobile)", 4096));
-    capacity.Choices.push_back(CreateMultiChoiceParameter("8192 (high end mobile)", 8192));
-    capacity.Choices.push_back(CreateMultiChoiceParameter("16384 (desktop)", 16384));
-    capacity.Choices.push_back(CreateMultiChoiceParameter("32768 (high end desktop)", 32768));
-    capacity.CurrentVal.Index = 3;
-    ProbeCapacity_Define(capacity, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, true, true);
+    MemoryBudget_Define(DefaultMemoryBudget,
+                        LightProbeVolumeCategory.Name,
+                        LightProbeVolumeCategory.Priority,
+                        true,
+                        true,
+                        {false, true, 1.0f, MaxMemoryBudget, 1.0f});
 
     BakeSamples_Define(DefaultBakeSamples,
                        LightProbeVolumeCategory.Name,
@@ -452,8 +427,8 @@ namespace ToolKit
       GetLogger()->Log(LogType::Error,
                        "Light probe volume: the %ux%ux%u probe grid needs a %u texel 3D texture "
                        "side for its %ux%ux%u pool, over this device's limit of %d. That is %zu of "
-                       "%zu bricks, up to %.1f MB of pool. Rebake it with a larger ProbeSpacing, or "
-                       "raise ProbeCapacity to a device class this grid actually fits.",
+                       "%zu bricks, up to %.1f MB of pool. Rebake it with a larger ProbeSpacing or a "
+                       "smaller ProbeTraceDistance, so fewer bricks are kept.",
                        bricks.probeGrid.x,
                        bricks.probeGrid.y,
                        bricks.probeGrid.z,
@@ -618,28 +593,16 @@ namespace ToolKit
 
   UVec3 LightProbeVolumeComponent::GridForSpacing(float spacing) const
   {
-    const Vec3 size    = glm::max(GetSizeVal(), Vec3(MinProbeSpacing));
-    spacing            = glm::clamp(spacing, MinProbeSpacing, MaxProbeSpacing);
-
-    // A box that is an exact multiple of the spacing lands a probe on both faces, so the cell
-    // count is rounded rather than ceiled; one probe per axis is the floor and MaxProbesPerAxis
-    // the ceiling, which a fine spacing over a large box reaches long before the capacity does.
-    const Vec3 cells   = glm::round(size / spacing);
-    const Vec3 clamped = glm::clamp(cells, Vec3(1.0f), Vec3((float) MaxProbesPerAxis));
-    return UVec3(clamped);
+    spacing = glm::clamp(spacing, MinProbeSpacing, MaxProbeSpacing);
+    return ProbeLatticeFor(glm::max(GetSizeVal(), Vec3(MinProbeSpacing)), spacing);
   }
 
-  UVec3 LightProbeVolumeComponent::ComputeBakeResolution() const
-  {
-    UVec3 resolution       = GridForSpacing(GetProbeSpacingVal());
+  UVec3 LightProbeVolumeComponent::ComputeBakeResolution() const { return GridForSpacing(GetProbeSpacingVal()); }
 
-    // The brick pool addresses probes through whole 8 probe bricks, so the bake rounds its grid up
-    // rather than leaving the last cell reaching past the box.
-    const uint brickProbes = ProbeBrickPool::BrickProbes;
-    resolution.x           = ((resolution.x + brickProbes - 1) / brickProbes) * brickProbes;
-    resolution.y           = ((resolution.y + brickProbes - 1) / brickProbes) * brickProbes;
-    resolution.z           = ((resolution.z + brickProbes - 1) / brickProbes) * brickProbes;
-    return resolution;
+  Vec3 LightProbeVolumeComponent::ComputeBakeSize() const
+  {
+    const float spacing = glm::clamp(GetProbeSpacingVal(), MinProbeSpacing, MaxProbeSpacing);
+    return Vec3(ComputeBakeResolution()) * spacing;
   }
 
   float LightProbeVolumeComponent::SmallestFittingSpacing() const
@@ -650,9 +613,9 @@ namespace ToolKit
       return current;
     }
 
-    // The grid a spacing produces is a rounding and a per axis clamp, so the fitting spacing is
-    // bisected over that same function. An estimate that ignores the clamp recommends a spacing
-    // that still does not fit, which is exactly how the author ends up bisecting it by hand.
+    // The grid is a step function of the spacing - a ceiling and a round up to whole bricks - so
+    // the fitting spacing is bisected over that same function. An estimate that ignores the steps
+    // recommends a spacing that still does not fit, and the author ends up bisecting it by hand.
     if (!ProbeGridFits(GridForSpacing(MaxProbeSpacing)))
     {
       return -1.0f;
@@ -678,81 +641,44 @@ namespace ToolKit
     return glm::min(std::ceil(high * 100.0f) / 100.0f, MaxProbeSpacing);
   }
 
-  int LightProbeVolumeComponent::ProbeCapacityTexels() const
+  size_t LightProbeVolumeComponent::MemoryBudgetBytes() const
   {
-    return glm::max(GetProbeCapacityVal().GetValue<int>(), 1);
+    const float megabytes = glm::clamp(GetMemoryBudgetVal(), 1.0f, MaxMemoryBudget);
+    return (size_t) ((double) megabytes * 1024.0 * 1024.0);
   }
 
   bool LightProbeVolumeComponent::ProbeGridFits(const UVec3& resolution) const
   {
-    return (size_t) ProbeGridTextureSide(resolution) <= (size_t) ProbeCapacityTexels();
+    return (size_t) resolution.x * resolution.y * resolution.z <= MaxBakeProbes;
   }
 
   String LightProbeVolumeComponent::ProbeGridAdvice(const UVec3& resolution) const
   {
-    const int capacity  = ProbeCapacityTexels();
-    const size_t needed = (size_t) ProbeGridTextureSide(resolution);
+    const size_t probes = (size_t) resolution.x * resolution.y * resolution.z;
     const float current = glm::clamp(GetProbeSpacingVal(), MinProbeSpacing, MaxProbeSpacing);
     const float spacing = SmallestFittingSpacing();
 
-    // The capacity first: it is one combo change, and the spacing the author typed stays. The
-    // spacing is still named when it also works, so a project locked to a device class can get
-    // there without raising the capacity past what it ships to.
-    for (int preset : {2048, 4096, 8192, 16384, 32768})
-    {
-      if (needed > (size_t) preset)
-      {
-        continue;
-      }
-
-      if (spacing > 0.0f)
-      {
-        return Format("%ux%ux%u probes need a %zu texel 3D texture side for the brick pool and its "
-                      "indirection; this volume's capacity is %d. Select the %d capacity, or raise "
-                      "ProbeSpacing from %.2f to %.2f.",
-                      resolution.x,
-                      resolution.y,
-                      resolution.z,
-                      needed,
-                      capacity,
-                      preset,
-                      current,
-                      spacing);
-      }
-
-      return Format("%ux%ux%u probes need a %zu texel 3D texture side for the brick pool and its "
-                    "indirection; this volume's capacity is %d. Select the %d capacity.",
-                    resolution.x,
-                    resolution.y,
-                    resolution.z,
-                    needed,
-                    capacity,
-                    preset);
-    }
-
-    // No preset reaches it, so the grid itself has to be coarser.
     if (spacing > 0.0f)
     {
-      return Format("%ux%ux%u probes need a %zu texel 3D texture side, over every capacity preset; "
-                    "this volume's is %d. Raise ProbeSpacing from %.2f to %.2f.",
+      return Format("%ux%ux%u is %zu probes, over the %zu a bake can hold. Raise ProbeSpacing from %.2f to "
+                    "%.2f, or shrink Size.",
                     resolution.x,
                     resolution.y,
                     resolution.z,
-                    needed,
-                    capacity,
+                    probes,
+                    MaxBakeProbes,
                     current,
                     spacing);
     }
 
-    return Format("%ux%ux%u probes need a %zu texel 3D texture side even at the coarsest "
-                  "ProbeSpacing (%.2f); the box is larger than the per axis limit of %d probes "
-                  "allows. Shrink Size, or raise ProbeCapacity if the target device has room for it.",
+    return Format("%ux%ux%u is %zu probes, over the %zu a bake can hold even at the coarsest ProbeSpacing "
+                  "(%.2f). Shrink Size.",
                   resolution.x,
                   resolution.y,
                   resolution.z,
-                  needed,
-                  MaxProbeSpacing,
-                  MaxProbesPerAxis);
+                  probes,
+                  MaxBakeProbes,
+                  MaxProbeSpacing);
   }
 
   String LightProbeVolumeComponent::ResolveBakeFile()

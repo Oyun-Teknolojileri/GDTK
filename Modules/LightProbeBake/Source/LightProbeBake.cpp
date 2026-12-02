@@ -477,6 +477,20 @@ namespace ToolKit
         return false;
       }
 
+      // The bake holds the whole grid densely while it traces, so the probe count is bounded by the
+      // memory of the machine baking it, whatever the pool ends up keeping.
+      if (probeCount > MaxBakeProbes)
+      {
+        result.error = Format("The %ux%ux%u grid is %zu probes, over the %zu a bake can hold. Use a larger "
+                              "ProbeSpacing or a smaller box.",
+                              resolution.x,
+                              resolution.y,
+                              resolution.z,
+                              probeCount,
+                              MaxBakeProbes);
+        return false;
+      }
+
       const Vec3 boxSize = request.boxMax - request.boxMin;
       if (glm::any(glm::lessThanEqual(boxSize, Vec3(0.0f))))
       {
@@ -519,20 +533,86 @@ namespace ToolKit
         }
       }
 
-      const float smallestCell = glm::min(glm::min(boxSize.x / (float) resolution.x, boxSize.y / (float) resolution.y),
-                                          boxSize.z / (float) resolution.z);
+      const Vec3 cellSize      = boxSize / Vec3(resolution);
+      const float smallestCell = glm::min(glm::min(cellSize.x, cellSize.y), cellSize.z);
 
-      // The axis ray test below reports a distance about 1.4 times the true one for a surface seen
-      // at an angle, so the radius is stretched to keep the probes a surface interpolates from
-      // inside the traced set.
+      // A surface reads the eight probes of the cell it is in, and those are at most a cell diagonal
+      // away from it. A trace distance under that left a surface interpolating probes that were only
+      // filled - at a fine spacing the whole middle of a room - so the distance never goes below it,
+      // whatever was asked. The axis ray test below reports a distance about 1.4 times the true one
+      // for a surface seen at an angle, so the distance it is given is stretched on top.
       constexpr float SparseAxisSafety = 1.5f;
-      const float traceDistance        = smallestCell * glm::max(request.traceRadius, 0.0f) * SparseAxisSafety;
+      const float cellDiagonal         = glm::length(cellSize);
+      const float surfaceDistance =
+          request.traceDistance > 0.0f ? glm::max(request.traceDistance, cellDiagonal) : 0.0f;
+      const float traceDistance = surfaceDistance * SparseAxisSafety;
 
-      if (request.traceRadius > 0.0f)
+      if (surfaceDistance > 0.0f)
       {
-        TK_LOG("Probe bake: tracing the probes within %.2f world units of a surface, filling the "
-               "rest from a neighbour.",
-               traceDistance);
+        TK_LOG("Probe bake: tracing the probes within %.2f world units of a surface (asked %.2f, a cell "
+               "diagonal is %.2f), filling the rest from a neighbour.",
+               surfaceDistance,
+               request.traceDistance,
+               cellDiagonal);
+      }
+
+      // Which probes stand near a surface. Cheap - six rays a probe - and it is the whole answer to
+      // what the pool will keep: a brick with a surface probe earns a slot, one without does not. So
+      // it runs first, and a bake over its memory budget is refused before the path tracing, not
+      // after it.
+      ProbeVolumeData& data = result.data;
+      data.surface.assign(probeCount, 1);
+      if (traceDistance > 0.0f)
+      {
+        using poolstl::iota_iter;
+
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<size_t>(0),
+                      iota_iter<size_t>(probeCount),
+                      [&](size_t index)
+                      { data.surface[index] = IsProbeFarFromGeometry(scene, positions[index], traceDistance) ? 0 : 1; });
+      }
+
+      {
+        const UVec3 brickGrid = resolution / brickProbes;
+        size_t surfaceBricks  = 0;
+        for (uint bz = 0; bz < brickGrid.z; ++bz)
+        {
+          for (uint by = 0; by < brickGrid.y; ++by)
+          {
+            for (uint bx = 0; bx < brickGrid.x; ++bx)
+            {
+              bool near = false;
+              for (uint p = 0; p < brickProbes * brickProbes * brickProbes && !near; ++p)
+              {
+                const uint x = bx * brickProbes + p % brickProbes;
+                const uint y = by * brickProbes + (p / brickProbes) % brickProbes;
+                const uint z = bz * brickProbes + p / (brickProbes * brickProbes);
+                near         = data.surface[((size_t) z * resolution.y + y) * resolution.x + x] != 0;
+              }
+
+              surfaceBricks += near ? 1 : 0;
+            }
+          }
+        }
+
+        result.estimatedPoolBytes = ProbeBrickPoolBytes(surfaceBricks);
+        TK_LOG("Probe bake: %zu of %zu bricks are near a surface, %.1f MB of pool.",
+               surfaceBricks,
+               (size_t) brickGrid.x * brickGrid.y * brickGrid.z,
+               (double) result.estimatedPoolBytes / (1024.0 * 1024.0));
+
+        if (request.memoryBudgetBytes > 0 && result.estimatedPoolBytes > request.memoryBudgetBytes)
+        {
+          result.error = Format("The pool needs %.1f MB (%zu bricks near a surface at %.2f spacing), over the "
+                                "%.1f MB budget. Use a larger ProbeSpacing, a smaller ProbeTraceDistance "
+                                "or a smaller box, or raise MemoryBudget.",
+                                (double) result.estimatedPoolBytes / (1024.0 * 1024.0),
+                                surfaceBricks,
+                                smallestCell,
+                                (double) request.memoryBudgetBytes / (1024.0 * 1024.0));
+          return false;
+        }
       }
 
       const int samples = glm::max(1, request.samples);
@@ -545,7 +625,6 @@ namespace ToolKit
       // rest of the bake converts from: a quadratic projection is trimmed to the coefficients the
       // quality stores, and each of them is independent of the others, so the stored values are
       // the ones the full set would have given.
-      ProbeVolumeData& data       = result.data;
       data.resolution             = resolution;
       data.transform              = request.volumeTransform;
       data.boxMin                 = request.boxMin;
@@ -590,11 +669,10 @@ namespace ToolKit
                           return;
                         }
 
-                        // Cheapest test first: a probe farther than the sparse radius from every
-                        // surface can not be inside anything, so it gets neither the validity rays
-                        // nor the trace, and the fill gives it a neighbour's value.
-                        const bool farFromGeometry =
-                            traceDistance > 0.0f && IsProbeFarFromGeometry(scene, positions[index], traceDistance);
+                        // A probe farther than the trace distance from every surface (the pre-pass
+                        // above) can not be inside anything, so it gets neither the validity rays nor
+                        // the trace, and the fill gives it a neighbour's value.
+                        const bool farFromGeometry = data.surface[index] == 0;
 
                         bool acceptable    = !farFromGeometry;
 
