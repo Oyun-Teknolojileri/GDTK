@@ -869,8 +869,6 @@ namespace ToolKit
       printf("  --sparse <m>       Trace only the probes within this distance of a surface, in world\n");
       printf("                     units and never under a cell diagonal, and fill the rest from a\n");
       printf("                     neighbour. Default 1, 0 traces them all.\n");
-      printf("  --visibility <n>   Dim a probe that sees less than its neighbours do, 0 to 1.\n");
-      printf("                     Default 0 keeps what the trace measured.\n");
       printf("  --budget <MB>      Largest pool the bake may produce. Refused before tracing when the\n");
       printf("                     bricks near a surface need more. Default 0, no limit.\n");
     }
@@ -1141,15 +1139,6 @@ namespace ToolKit
           return 1;
         }
         request.denoiseIterations = std::max(0, std::atoi(value));
-      }
-      else if (flag == "--visibility")
-      {
-        const char* value = next("--visibility");
-        if (value == nullptr)
-        {
-          return 1;
-        }
-        request.leak.visibilityStrength = glm::clamp((float) std::atof(value), 0.0f, 1.0f);
       }
       else if (flag == "--sparse")
       {

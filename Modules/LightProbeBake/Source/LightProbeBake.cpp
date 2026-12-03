@@ -85,104 +85,6 @@ namespace ToolKit
       }
 
       /**
-       * Dims a probe by how much more enclosed it is than the probes around it.
-       *
-       * A probe measures the light arriving at its own position, and a surface a few centimetres away
-       * usually sees less of the room than the probe does - the grid is too coarse to tell, and the
-       * surface comes out bright. Openness is what the validity rays already measured, so the pass
-       * has one thing to add: take it relative to the six neighbours rather than absolute. A room
-       * whose probes are all equally enclosed keeps every bit of the light it measured, which is the
-       * difference between a contact term and a second, wrong occlusion pass over the bake.
-       *
-       * The two directions of an axis are averaged together, so a probe against a wall is compared to
-       * the probes beside it and not to the ones behind the wall.
-       */
-      void ApplyProbeVisibility(ProbeVolumeData& data, const std::vector<float>& openness, float strength)
-      {
-        const UVec3 resolution  = data.resolution;
-        const size_t probeCount = data.ProbeCount();
-        const size_t stride     = (size_t) data.CoefficientCount() * 3;
-
-        if (strength <= 0.0f || probeCount == 0 || openness.size() != probeCount ||
-            data.coefficients.size() != probeCount * stride || data.valid.size() != probeCount)
-        {
-          return;
-        }
-
-        const float amount  = glm::clamp(strength, 0.0f, 1.0f);
-        float* coefficients = data.coefficients.data();
-
-        for (uint z = 0; z < resolution.z; ++z)
-        {
-          for (uint y = 0; y < resolution.y; ++y)
-          {
-            for (uint x = 0; x < resolution.x; ++x)
-            {
-              const size_t self = ((size_t) z * resolution.y + y) * resolution.x + x;
-              if (!data.valid[self] || openness[self] < 0.0f)
-              {
-                continue;
-              }
-
-              const auto neighbourOpenness = [&](uint nz, uint ny, uint nx) -> bool
-              {
-                const size_t index = ((size_t) nz * resolution.y + ny) * resolution.x + nx;
-                return data.valid[index] && openness[index] >= 0.0f;
-              };
-
-              float sum      = 0.0f;
-              int counted    = 0;
-              const auto add = [&](uint nz, uint ny, uint nx) -> void
-              {
-                if (!neighbourOpenness(nz, ny, nx))
-                {
-                  return;
-                }
-
-                sum += openness[((size_t) nz * resolution.y + ny) * resolution.x + nx];
-                ++counted;
-              };
-
-              if (x > 0)
-                add(z, y, x - 1);
-              if (x + 1 < resolution.x)
-                add(z, y, x + 1);
-              if (y > 0)
-                add(z, y - 1, x);
-              if (y + 1 < resolution.y)
-                add(z, y + 1, x);
-              if (z > 0)
-                add(z - 1, y, x);
-              if (z + 1 < resolution.z)
-                add(z + 1, y, x);
-
-              if (counted == 0)
-              {
-                continue;
-              }
-
-              const float company = sum / (float) counted;
-              if (company <= 1.0e-4f)
-              {
-                continue;
-              }
-
-              // Never brighter than the measurement: a probe more open than its company is what the
-              // bake is supposed to hold there.
-              const float relative = glm::clamp(openness[self] / company, 0.0f, 1.0f);
-              const float factor   = glm::mix(1.0f, relative, amount);
-
-              float* row           = &coefficients[self * stride];
-              for (size_t entry = 0; entry < stride; ++entry)
-              {
-                row[entry] *= factor;
-              }
-            }
-          }
-        }
-      }
-
-      /**
        * Relaxes the grid: every probe moves halfway to the mean of its in range neighbours.
        *
        * Each probe is an independent Monte Carlo estimate, so neighbouring probes of a smooth
@@ -677,10 +579,6 @@ namespace ToolKit
       std::atomic<uint> unplaceableCount {0};
       std::atomic<uint> buriedCount {0};
 
-      // How much of its sphere each probe sees empty. Negative marks a probe the bake did not measure
-      // (one skipped for being far from geometry), which has no opinion of its own.
-      std::vector<float> openness(probeCount, -1.0f);
-
       // Probes that are still inside geometry after every move the bake was allowed to make. They are
       // not traced and they are not copied over either: the runtime drops a probe it has no value for
       // through the coverage layer, which is the standard answer - a zero read as black would darken
@@ -728,8 +626,6 @@ namespace ToolKit
                           // rays, and the moves that look for a position close enough to the cell.
                           const ProbePlacementResult placed =
                               PlaceProbe(scene, positions[index], request.leak, smallestCell);
-
-                          openness[index] = placed.validity.openFraction;
 
                           switch (placed.placement)
                           {
@@ -852,7 +748,7 @@ namespace ToolKit
              result.buriedLatticeProbes,
              percent(result.buriedLatticeProbes));
 
-      // The six bit neighbour record keeps the denoise and the visibility dimming from blending
+      // The six bit neighbour record keeps the denoise from blending
       // across geometry. Cast it from the positions the probes were traced at (not the lattice),
       // before the fill touches the coefficients. The shader reads the walls instead
       // (BuildProbeWalls), which say where the geometry is and not only that it is there.
@@ -862,13 +758,6 @@ namespace ToolKit
       if (request.denoiseIterations > 0)
       {
         TK_LOG("Probe bake: denoised the grid with %d passes over the traced probes.", request.denoiseIterations);
-      }
-
-      ApplyProbeVisibility(data, openness, request.leak.visibilityStrength);
-      if (request.leak.visibilityStrength > 0.0f)
-      {
-        TK_LOG("Probe bake: dimmed the probes that see less than their neighbours do (strength %.2f).",
-               request.leak.visibilityStrength);
       }
 
       // One walk over the grid answers "which traced probe is nearest" for every probe, and both

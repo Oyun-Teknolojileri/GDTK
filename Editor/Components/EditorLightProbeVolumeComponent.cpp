@@ -162,7 +162,6 @@ namespace ToolKit
       request.bounces                 = GetBakeBouncesVal();
       request.seed                    = (uint) glm::max(GetBakeSeedVal(), 0);
       request.denoiseIterations       = glm::max(GetBakeDenoiseVal(), 0);
-      request.leak.visibilityStrength = glm::clamp(GetBakeVisibilityVal(), 0.0f, 1.0f);
       request.traceDistance           = glm::max(GetProbeTraceDistanceVal(), 0.0f);
       request.memoryBudgetBytes       = MemoryBudgetBytes();
 

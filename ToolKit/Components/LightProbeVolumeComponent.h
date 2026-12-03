@@ -31,6 +31,14 @@ namespace ToolKit
 
   static VariantCategory LightProbeVolumeCategory {"Light Probe Volume", 91};
 
+  /**
+   * Parameters the volume (and the LightProbe entity mirroring it) no longer declares. A scene saved
+   * before they were removed still carries them, and deserialization keeps an unknown parameter as
+   * custom data, so they are dropped on load instead of showing up there.
+   * BakeVisibility: contact dimming by openness, replaced by the L1 term.
+   */
+  TK_API void DropRetiredProbeVolumeParams(ParameterBlock& block);
+
   class TK_API LightProbeVolumeComponent : public Component
   {
    public:
@@ -165,6 +173,9 @@ namespace ToolKit
     void ParameterConstructor() override;
     void ParameterEventConstructor() override;
 
+    /** Drops the bake settings an older scene still carries, see RetiredProbeVolumeParams. */
+    XmlNode* DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent) override;
+
    private:
     void UpdateBoundingBoxCache();
 
@@ -221,16 +232,6 @@ namespace ToolKit
 
     /** Grid relaxation passes after tracing; 0 keeps the raw samples. */
     TKDeclareParam(int, BakeDenoise);
-
-    /**
-     * How much a probe that sees less than its neighbours do dims what it holds, 0 to 1; 0 keeps the
-     * measurement.
-     *
-     * A contact term, not physics: the surface next to a probe is usually more enclosed than the
-     * probe is, and a grid this coarse can not tell. Relative to the neighbouring probes, so a room
-     * whose probes are all equally enclosed keeps the light its bake measured. See ProbeLeakParams.
-     */
-    TKDeclareParam(float, BakeVisibility);
 
     /** Fits Size and PositionOffset to the scene bounds. Also on the LightProbe entity. */
     TKDeclareParam(VariantCallback, FitToScene);

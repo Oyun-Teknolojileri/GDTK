@@ -15,6 +15,7 @@
 #include "Texture.h"
 #include "ToolKit.h"
 
+#include <algorithm>
 #include <filesystem>
 
 #include <DebugNew.h>
@@ -132,6 +133,28 @@ namespace ToolKit
     return copy;
   }
 
+  void DropRetiredProbeVolumeParams(ParameterBlock& block)
+  {
+    static const StringArray retired = {"BakeVisibility"};
+
+    for (int i = (int) block.m_variants.size() - 1; i >= 0; --i)
+    {
+      const ParameterVariant& var = block.m_variants[i];
+      if (var.m_category.Name == CustomDataCategory.Name &&
+          std::find(retired.begin(), retired.end(), var.m_name) != retired.end())
+      {
+        block.Remove(i);
+      }
+    }
+  }
+
+  XmlNode* LightProbeVolumeComponent::DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent)
+  {
+    XmlNode* node = Super::DeSerializeImp(info, parent);
+    DropRetiredProbeVolumeParams(m_localData);
+    return node;
+  }
+
   void LightProbeVolumeComponent::ParameterConstructor()
   {
     Super::ParameterConstructor();
@@ -200,13 +223,6 @@ namespace ToolKit
                        true,
                        true,
                        {false, true, 0.0f, 8.0f, 1.0f});
-
-    BakeVisibility_Define(0.0f,
-                          LightProbeVolumeCategory.Name,
-                          LightProbeVolumeCategory.Priority,
-                          true,
-                          true,
-                          {false, true, 0.0f, 1.0f, 0.05f});
 
     LightProbeVolumeComponentWeakPtr weakSelf = Self<LightProbeVolumeComponent>();
     FitToScene_Define(

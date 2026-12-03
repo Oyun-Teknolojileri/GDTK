@@ -1252,18 +1252,13 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   as absent rather than as black. Nothing is invented for it: an average of its neighbours would have
   to come from one side of the wall or the other, and that is the leak this stage removes.
 
-  Openness is the last thing the bake measures and the first thing a grid this coarse can not
-  express: a probe sees its own surroundings from its cell centre, while the surface next to it sees
-  less, and the surface comes out bright. `EvaluateProbeValidity` counts the rays that leave the
-  probe's surroundings at all (no hit, or a hit past `visibilityDistance` cells) while it is casting
-  the validity rays for other reasons, so the measure costs no extra work. `BakeVisibility` - 0 to 1,
-  0 by default - then scales a probe's coefficients by its openness *against the six probes around
-  it*, never above one. Relative and not absolute on purpose: a room whose probes are all equally
-  enclosed keeps every bit of the light its bake measured, which is what separates a contact term
-  from a second, wrong occlusion pass. On `lightroom` at 30x17x34 with strength 1, 730 of 2508
-  traced probes darken and none brighten, mean DC 0.138 to 0.120. It is folded into the stored
-  coefficients, so it costs nothing at runtime and no format changed; changing the strength is a
-  re-bake.
+  `EvaluateProbeValidity` also counts the rays that leave the probe's surroundings at all (no hit,
+  or a hit past `visibilityDistance` cells) while it casts the validity rays, and a relocation keeps
+  the most open of its valid candidates. The bake used to dim a probe by that openness against its
+  six neighbours (`BakeVisibility`); it is gone. A probe in a corner whose rays all stop within a
+  cell read exactly zero, which split a lit wall into dark and bright patches, and the L1 term now
+  carries the near surface correction it approximated. A scene saved with the parameter drops it on
+  load (`DropRetiredProbeVolumeParams`) rather than keeping it as custom data.
 
   The runtime half used to be `NormalOffset`, which shifted the lookup along the surface normal so
   the trilinear footprint stayed on the side the pixel belonged to. The geometric side test below
@@ -2884,10 +2879,7 @@ version check and need a re-bake; the `MultiverseGo` probes used for the checks 
 still carries no settings hash, so an out of date bake looks current, and there is no fit to selection
 or probe budget. The Vulkan pool path is written but this tree is configured with `TK_VULKAN=OFF`, so
 it has not been run on a device. The pool carries DC and L1 (version 3); L2 is baked on request but
-not uploaded. `BakeVisibility` (contact dimming) multiplies a probe by its openness over its
-neighbours' and reaches exactly zero for a probe in a corner whose rays all stop within a cell: with
-L1 carrying the near surface correction it does more harm than good, and scenes should bake with 0.
-Phase 5 (dynamic probes) is untouched.
+not uploaded. Contact dimming (`BakeVisibility`) was removed with the L1 term. Phase 5 (dynamic probes) is untouched.
 
 **Texture compression.** Phases 0-4 shipped (see 5.2, 6.3 and 11). Open: the forced RGBA32 fallback was
 never exercised on desktop GL, there is no visual matrix for checker / arrow / normal / alpha cutout

@@ -100,7 +100,6 @@ namespace ToolKit
     SetBakeBouncesVal(probe->GetBakeBouncesVal());
     SetBakeSeedVal(probe->GetBakeSeedVal());
     SetBakeDenoiseVal(probe->GetBakeDenoiseVal());
-    SetBakeVisibilityVal(probe->GetBakeVisibilityVal());
     SetIntensityVal(probe->GetIntensityVal());
     SetAmbientOcclusionStrengthVal(probe->GetAmbientOcclusionStrengthVal());
     SetDirectionalStrengthVal(probe->GetDirectionalStrengthVal());
@@ -131,7 +130,6 @@ namespace ToolKit
     probe->SetBakeBouncesVal(GetBakeBouncesVal());
     probe->SetBakeSeedVal(GetBakeSeedVal());
     probe->SetBakeDenoiseVal(GetBakeDenoiseVal());
-    probe->SetBakeVisibilityVal(GetBakeVisibilityVal());
     probe->SetIntensityVal(GetIntensityVal());
     probe->SetAmbientOcclusionStrengthVal(GetAmbientOcclusionStrengthVal());
     probe->SetDirectionalStrengthVal(GetDirectionalStrengthVal());
@@ -168,8 +166,6 @@ namespace ToolKit
     BakeSeed_Define(0, category, priority, true, true, {false, true, 0.0f, 1000000.0f, 1.0f});
 
     BakeDenoise_Define(2, category, priority, true, true, {false, true, 0.0f, 8.0f, 1.0f});
-
-    BakeVisibility_Define(0.0f, category, priority, true, true, {false, true, 0.0f, 1.0f, 0.05f});
 
     Intensity_Define(1.0f, category, priority, true, true,
                      {false, true, 0.0f, 100000.0f, 0.1f});
@@ -233,7 +229,6 @@ namespace ToolKit
     ParamBakeBounces().m_onValueChangedFn.push_back(push);
     ParamBakeSeed().m_onValueChangedFn.push_back(push);
     ParamBakeDenoise().m_onValueChangedFn.push_back(push);
-    ParamBakeVisibility().m_onValueChangedFn.push_back(push);
     ParamIntensity().m_onValueChangedFn.push_back(push);
     ParamAmbientOcclusionStrength().m_onValueChangedFn.push_back(push);
     ParamDirectionalStrength().m_onValueChangedFn.push_back(push);
@@ -242,6 +237,7 @@ namespace ToolKit
   XmlNode* LightProbe::DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent)
   {
     XmlNode* node = Super::DeSerializeImp(info, parent);
+    DropRetiredProbeVolumeParams(m_localData);
 
     // The serialized component comes back after NativeConstruct ran, so the group is hidden again
     // here and the entity's mirror is refreshed from what the scene actually restored.

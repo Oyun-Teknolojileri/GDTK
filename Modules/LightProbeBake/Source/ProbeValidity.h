@@ -108,17 +108,9 @@ namespace ToolKit
       int relocationIterations = 3;
 
       /**
-       * How much a probe's own openness dims the light it carries: 0 keeps the measurement as it is.
-       *
-       * The bake already measured the light that reaches the probe, so this is not a physical term
-       * but a contact one: the surface next to a probe is usually more enclosed than the probe is,
-       * and a grid this coarse can not express that. It is applied relative to the neighbouring
-       * probes, so a room whose probes are all equally enclosed keeps the light it measured and only
-       * the ones that stand out against their company are dimmed.
+       * A hit farther than this many cells away counts as open when openness is measured; a
+       * relocation keeps the most open of its valid candidates.
        */
-      float visibilityStrength = 0.0f;
-
-      /** A hit farther than this many cells away counts as open when openness is measured. */
       float visibilityDistance = 1.0f;
     };
 
