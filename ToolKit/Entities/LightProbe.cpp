@@ -103,6 +103,7 @@ namespace ToolKit
     SetBakeVisibilityVal(probe->GetBakeVisibilityVal());
     SetIntensityVal(probe->GetIntensityVal());
     SetAmbientOcclusionStrengthVal(probe->GetAmbientOcclusionStrengthVal());
+    SetDirectionalStrengthVal(probe->GetDirectionalStrengthVal());
 
     m_syncing = false;
   }
@@ -133,6 +134,7 @@ namespace ToolKit
     probe->SetBakeVisibilityVal(GetBakeVisibilityVal());
     probe->SetIntensityVal(GetIntensityVal());
     probe->SetAmbientOcclusionStrengthVal(GetAmbientOcclusionStrengthVal());
+    probe->SetDirectionalStrengthVal(GetDirectionalStrengthVal());
   }
 
   void LightProbe::ParameterConstructor()
@@ -174,6 +176,8 @@ namespace ToolKit
 
     AmbientOcclusionStrength_Define(1.0f, category, priority, true, true,
                                     {false, true, 0.0f, 1.0f, 0.05f});
+
+    DirectionalStrength_Define(1.0f, category, priority, true, true, {false, true, 0.0f, 1.0f, 0.05f});
 
     LightProbeWeakPtr weakSelf = Self<LightProbe>();
 
@@ -232,6 +236,7 @@ namespace ToolKit
     ParamBakeVisibility().m_onValueChangedFn.push_back(push);
     ParamIntensity().m_onValueChangedFn.push_back(push);
     ParamAmbientOcclusionStrength().m_onValueChangedFn.push_back(push);
+    ParamDirectionalStrength().m_onValueChangedFn.push_back(push);
   }
 
   XmlNode* LightProbe::DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent)

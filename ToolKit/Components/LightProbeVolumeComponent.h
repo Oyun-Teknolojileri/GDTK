@@ -91,6 +91,9 @@ namespace ToolKit
     /** The R32F brick indirection texture, or null before EnsureShaderTextures. */
     DataTexturePtr GetIndirectionTexture() const { return m_indirectionTexture; }
 
+    /** The RGBA8 L1 texture, three slabs per slotted brick, or null before EnsureShaderTextures. */
+    DataTexturePtr GetL1Texture() const { return m_l1Texture; }
+
     /**
      * Probe grid a bake would produce: the box covered at exactly ProbeSpacing, rounded up to whole
      * 8 probe bricks per axis (ProbeLatticeFor). ComputeBakeSize is the box that grid spans, which
@@ -236,6 +239,13 @@ namespace ToolKit
     TKDeclareParam(float, AmbientOcclusionStrength);
 
     /**
+     * How much of the baked directional (L1) term the lookup applies, 0 to 1. 0 reads the DC term
+     * alone, the way the volume looked before L1 reached the GPU: a probe touching a wall then
+     * lights the wall with an average that half sees the wall itself.
+     */
+    TKDeclareParam(float, DirectionalStrength);
+
+    /**
      * Shifts the probe lookup along the surface normal before sampling, in cells.
      *
      * The trilinear filter reaches one cell past the sample point, so a surface next to a wall
@@ -270,6 +280,7 @@ namespace ToolKit
     /** Pool first, then the indirection that addresses it; see EnsureShaderTextures. */
     DataTexturePtr m_poolTexture;
     DataTexturePtr m_indirectionTexture;
+    DataTexturePtr m_l1Texture;
     bool m_texturesValid = false;
     bool m_baked         = false;
     bool m_initialized   = false;

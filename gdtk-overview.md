@@ -1121,6 +1121,21 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   cell, slot zero meaning "no brick". The bake packs a `ProbeBrickPool` from its dense grid and the
   runtime never builds the dense grid again; the `.pgi` reader and writer are retired.
 
+  **The directional term (L1).** The pool carries band one as well (`.pbs` version 3), in a second 3D
+  texture: RGBA8, three slabs per slotted brick, one per colour channel, packed in their own cube
+  rounded grid (`ProbeBrickPool::l1Grid`). A texel holds that channel's L1 vector divided by its DC
+  term and by `ProbeL1RatioMax` (2/sqrt 3, the largest ratio light that is never negative can have),
+  as `128 + 127 s`, so zero is exact. With that scale the shader evaluates `E / pi = DC * (1 + 2 s.n)`
+  per channel against the normal mapped world normal, folded into each tap as it is read, so the
+  blend and both fallbacks weight evaluated values; the sum is clamped at zero. Without it a probe
+  touching a surface - and the surface contact rule keeps many of them - averages a sphere half of
+  which is the surface itself, so the middle of a face read darker than its edges (Lucy's pillars:
+  0.093 in the middle of a face against 0.119 in open air 0.4 m out; with L1 0.119). It is one
+  sampler at slot 2 rather than three because the default fragment chain has only slots 2 and 3 free
+  on a 16 unit device (GL ES 3.0, WebGL 2). A texel costs 8 + 12 bytes, 2.5x the DC only pool.
+  `LightProbeVolumeComponent::DirectionalStrength` (also on the `LightProbe` entity, 0 to 1, default
+  1) scales the term through `probeParams.w`; 0 is the old DC only lookup, there to compare.
+
   **Spacing, trace distance and budget are all in world units.** `ProbeSpacing` is kept exactly as
   typed: `ProbeLatticeFor` gives each axis as many probes as cover the box at that spacing, rounded up
   to whole 8 probe bricks, and the editor's bake grows `Size` around its centre to `resolution *
@@ -1284,9 +1299,9 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   The sparsity is in the file and in the VRAM. The bake packs its dense grid into `ProbeBrickPool`
   and a brick with no traced probe (and none dropped against geometry) gets no slot: its indirection
   entry stays zero. A cell that straddles its face into a slotted brick reads that slab through its
-  border; only a pixel with no slotted brick at any corner of its cell falls back to the sky. The bricks that do get a slot pay 8 bytes per texel for a bordered
-  10x10x10 slab, i.e. about 15.6 bytes per probe against the dense path's 32 (four RGBA16F layers),
-  and an empty brick is free - at least a 2x saving everywhere, around 4x in sparse geometry. The
+  border; only a pixel with no slotted brick at any corner of its cell falls back to the sky. The bricks that do get a slot pay 20 bytes per texel for a bordered
+  10x10x10 slab (8 for the DC pool, 12 for the L1 texture), i.e. about 39 bytes per probe, and an
+  empty brick is free, which is what keeps a volume affordable: most of a box is air. The
   border still carries the untraced neighbour's filled value, so dropping an air brick opens no seam;
   it only stops paying for light nothing samples. The running time cost is comparable: eight
   `texelFetch` taps and one indirection read instead of roughly eight filtered `texture()` calls, with
@@ -1306,12 +1321,12 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   stops being a wall. Transmittance is not modelled: a blended surface passes light whole.
 
   The runtime half is `LightProbeVolumeComponent` (`ToolKit/Components/`), which loads the `.pbs`
-  brick pool, uploads two 3D textures and registers itself in `Scene::m_probeVolumeCache`.
+  brick pool, uploads three 3D textures and registers itself in `Scene::m_probeVolumeCache`.
   `RenderJobProcessor::AssignEnvironment` gives each job the smallest baked volume containing it, the
-  job carries it as `RenderJob::ProbeVolume`, and `Renderer::FeedUniforms` binds the pool and the
-  indirection at slots 6 and 15 and fills the `probe*` block of the `PerDrawData` UBO. The pool is
+  job carries it as `RenderJob::ProbeVolume`, and `Renderer::FeedUniforms` binds the pool, the L1
+  texture and the indirection at slots 6, 2 and 15 and fills the `probe*` block of the `PerDrawData` UBO. The pool is
   uploaded first, then the indirection: a frame that reads the table must already see the bricks it
-  names. `probeGI.shader` evaluates the DC term and `IBLPBR` (`ibl.shader`) reports the sky's diffuse
+  names. `probeGI.shader` evaluates the DC and L1 terms and `IBLPBR` (`ibl.shader`) reports the sky's diffuse
   through an out parameter, which `defaultFragment.shader` swaps for the probe where the volume is
   active; the specular term keeps coming from the sky and the local volume cubemaps.
 
@@ -2868,8 +2883,11 @@ wall's foot. All bakes on disk from before this change are refused by the
 version check and need a re-bake; the `MultiverseGo` probes used for the checks were re-baked. A bake
 still carries no settings hash, so an out of date bake looks current, and there is no fit to selection
 or probe budget. The Vulkan pool path is written but this tree is configured with `TK_VULKAN=OFF`, so
-it has not been run on a device; the pool carries the DC term only, which is a deliberate budget
-decision. Phase 5 (dynamic probes) is untouched.
+it has not been run on a device. The pool carries DC and L1 (version 3); L2 is baked on request but
+not uploaded. `BakeVisibility` (contact dimming) multiplies a probe by its openness over its
+neighbours' and reaches exactly zero for a probe in a corner whose rays all stop within a cell: with
+L1 carrying the near surface correction it does more harm than good, and scenes should bake with 0.
+Phase 5 (dynamic probes) is untouched.
 
 **Texture compression.** Phases 0-4 shipped (see 5.2, 6.3 and 11). Open: the forced RGBA32 fallback was
 never exercised on desktop GL, there is no visual matrix for checker / arrow / normal / alpha cutout

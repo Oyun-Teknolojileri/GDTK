@@ -74,6 +74,9 @@ namespace ToolKit
     TKDeclareParam(float, Intensity);
     TKDeclareParam(float, AmbientOcclusionStrength);
 
+    /** How much of the baked L1 term the lookup applies, 0 to 1. See the component. */
+    TKDeclareParam(float, DirectionalStrength);
+
     /** Shifts the probe lookup along the normal, in cells. See the component. */
 
     /** Fits the volume to the scene bounds. */

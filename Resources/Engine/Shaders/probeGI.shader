@@ -3,6 +3,7 @@
 	<include name = "vulkanCompatInc.shader" />
 	<include name = "perDrawDataInc.shader" />
 	<texture slot = "6" name = "s_probePool" viewType = "3d" />
+	<texture slot = "2" name = "s_probeL1" viewType = "3d" />
 	<texture slot = "15" name = "s_probeIndirection" viewType = "3d" />
 	<define name = "ProbeGIDebug" val="0,1" />
 	<source>
@@ -14,21 +15,22 @@
 // Baked diffuse global illumination from a sparse light probe brick pool.
 //
 // The bake stores, per probe, the irradiance arriving there divided by pi, expanded in spherical
-// harmonics and reduced to the DC term. A brick is 8x8x8 probes and the pool keeps it as a bordered
+// harmonics up to band one (L1). A brick is 8x8x8 probes and the pool keeps it as a bordered
 // 10x10x10 slab of RGBA16F texels (see ToolKit/Resources/ProbeBrickPool.h). rgb is the DC term and
-// alpha is one plus the packed six bit neighbour visibility mask divided by 1024; alpha zero means
-// the probe carries no value at all and is dropped instead of being read as black.
+// alpha is a bit pattern: its sign is the coverage and the rest the probe's walls (PackProbeAlpha);
+// an uncovered probe is dropped instead of being read as black.
 //
-// Two 3D textures carry the pool: the brick slabs (slot 6) and one R32F texel per brick cell saying
-// which slab holds it (slot 15). Slot zero means the brick is empty and the pixel falls back to the
-// sky; that is the sparseness the pool exists for.
+// Three 3D textures carry the pool: the brick slabs (slot 6), the L1 term (slot 2: RGBA8, three
+// slabs per brick, one per colour channel, each the channel's L1 vector over its DC term) and one
+// R32F texel per brick cell saying which slab holds it (slot 15). Slot zero means the brick is
+// empty and the pixel falls back to the sky; that is the sparseness the pool exists for.
 //
-// The sampler is NEAREST on purpose. The eight taps below are fetched with texelFetch and weighted
-// by hand, because the weight carries a coverage test, a normal side test and a visibility mask that
-// a hardware filter could not see. The alpha packing relies on it too: FP16 represents 1 + mask/1024
-// exactly for all 64 masks, and only an unfiltered fetch keeps that exactness.
+// The samplers are NEAREST on purpose. The eight taps below are fetched with texelFetch and weighted
+// by hand, because the weight carries a coverage test, a normal side test and the walls, which a
+// hardware filter could not see, and the alpha is only exact through an unfiltered fetch.
 
 TK_SAMPLER_BINDING(6) uniform sampler3D s_probePool;
+TK_SAMPLER_BINDING(2) uniform sampler3D s_probeL1;
 TK_SAMPLER_BINDING(15) uniform sampler3D s_probeIndirection;
 
 const int PROBE_BRICK_PROBES = 8;
@@ -67,6 +69,27 @@ bool g_probeGICorner     = false;
 const float PROBE_WALL_STEPS = 30.0;
 const float PROBE_WALL_BIAS  = 0.05;
 const float PROBE_FACE_AXIS_MIN = 0.5; // ProbeFaceAxisMin
+
+// What a probe's L1 term does to its DC term for a surface facing the world normal n, per channel.
+// The texture holds each channel's L1 vector over its DC term, divided by ProbeL1RatioMax and
+// written as 128 + 127 * s; with that scale the evaluation is DC * (1 + 2 * dot(s, n)).
+// l1Origins are the slot's three slabs, slabTexel the probe inside them, border included.
+vec3 ProbeL1Factor(ivec3 l1R, ivec3 l1G, ivec3 l1B, ivec3 slabTexel, vec3 n, float strength)
+{
+	const float scale = 255.0 / 127.0;
+	const float bias = 128.0 / 127.0;
+	vec3 r = texelFetch(s_probeL1, l1R + slabTexel, 0).xyz * scale - bias;
+	vec3 g = texelFetch(s_probeL1, l1G + slabTexel, 0).xyz * scale - bias;
+	vec3 b = texelFetch(s_probeL1, l1B + slabTexel, 0).xyz * scale - bias;
+	return vec3(1.0) + (2.0 * strength) * vec3(dot(r, n), dot(g, n), dot(b, n));
+}
+
+ivec3 ProbeL1SlabOrigin(int slab)
+{
+	ivec3 l1Bricks = textureSize(s_probeL1, 0) / PROBE_BRICK_SLAB;
+	return ivec3(slab % l1Bricks.x, (slab / l1Bricks.x) % l1Bricks.y, slab / (l1Bricks.x * l1Bricks.y)) *
+	       PROBE_BRICK_SLAB;
+}
 
 bool ProbeTapCovered(vec4 tap)
 {
@@ -199,12 +222,25 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	ivec3 origin = poolBrick * PROBE_BRICK_SLAB;
 	ivec3 brickOrigin = brick * PROBE_BRICK_PROBES;
 
+	// The directional term is folded into each tap's colour as it is read, so the blend and both
+	// fallbacks below weight already evaluated values. The world normal n, the normal mapped one:
+	// the coefficients were traced in world space.
+	float l1Strength = perDraw._drawCommand.probeParams.w;
+	ivec3 l1R = ProbeL1SlabOrigin(slotIndex * 3);
+	ivec3 l1G = ProbeL1SlabOrigin(slotIndex * 3 + 1);
+	ivec3 l1B = ProbeL1SlabOrigin(slotIndex * 3 + 2);
+
 	vec4 taps[8];
 	for (int i = 0; i < 8; ++i)
 	{
 		ivec3 bit = ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
 		ivec3 probe = clamp(cellIndex + bit, ivec3(0), grid - 1);
-		taps[i] = texelFetch(s_probePool, origin + (probe - brickOrigin) + PROBE_BRICK_BORDER, 0);
+		ivec3 slabTexel = (probe - brickOrigin) + PROBE_BRICK_BORDER;
+		taps[i] = texelFetch(s_probePool, origin + slabTexel, 0);
+		if (l1Strength > 0.0)
+		{
+			taps[i].rgb *= ProbeL1Factor(l1R, l1G, l1B, slabTexel, n, l1Strength);
+		}
 	}
 
 	// The fraction before any axis snaps, for the fallback below.
@@ -362,10 +398,16 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 					continue;
 				}
 
-				vec4 tap = texelFetch(s_probePool, origin + (probe - brickOrigin) + PROBE_BRICK_BORDER, 0);
+				ivec3 slabTexel = (probe - brickOrigin) + PROBE_BRICK_BORDER;
+				vec4 tap = texelFetch(s_probePool, origin + slabTexel, 0);
 				if (!ProbeTapCovered(tap))
 				{
 					continue;
+				}
+
+				if (l1Strength > 0.0)
+				{
+					tap.rgb *= ProbeL1Factor(l1R, l1G, l1B, slabTexel, n, l1Strength);
 				}
 
 				vec3 probeLocal = probeMin.xyz + (vec3(probe) + 0.5) / res * size;
@@ -388,8 +430,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		}
 	}
 
-	// Only the DC term travels in the pool; 0.282095 is Y00, the same constant the dense path
-	// applied to its first coefficient.
+	// The taps carry their L1 factor already, so this is the DC evaluation: 0.282095 is Y00.
 	vec3 irradiance = (sum / weightSum) * 0.282095;
 
 	// An L1 projection of a fully occluded direction can undershoot zero, and a negative

@@ -30,6 +30,14 @@
  * normal FP16 number, which a texelFetch returns exactly and packHalf2x16 turns back into the same
  * bits, so the shader never filters it. Alpha zero means an empty texel.
  *
+ * The directional (L1) term travels in a second texture, RGBA8: three slabs per slotted brick, one
+ * per colour channel, holding that channel's L1 vector divided by its DC term (see
+ * EncodeProbeL1). The shader evaluates E / pi = DC * (1 + 2 * dot(s, n)) per channel. Without it
+ * a probe touching a surface reads the surface itself in half its sphere and comes out darker
+ * than the room; with it the surface's normal weights the side the light comes from. It is a
+ * separate texture because the pool's alpha already carries the walls, and a single sampler
+ * because the default fragment shader has only two free sampler slots on a 16 unit device.
+ *
  * The indirection table is one R32F texel per brick cell, slot zero meaning "no brick". It is a
  * separate texture rather than another pool layer: a half float cannot hold a slot number above
  * 2048 without rounding to an even integer, which reads a neighbouring brick and shows up as a
@@ -53,8 +61,8 @@ namespace ToolKit
    */
   struct TK_API ProbeBrickPool
   {
-    /** Bump when the binary layout of `SaveProbeBrickPool` changes. */
-    static constexpr uint CurrentVersion = 2;
+    /** Bump when the binary layout of `SaveProbeBrickPool` changes. 3 added the L1 texture. */
+    static constexpr uint CurrentVersion = 3;
 
     /** Probes along one axis of a brick. */
     static constexpr uint BrickProbes    = 8;
@@ -67,6 +75,8 @@ namespace ToolKit
 
     /** Indirection value of a cell that owns no pool slot. */
     static constexpr uint SlotNone       = 0;
+    /** L1 slabs per slotted brick: one per colour channel, red first. */
+    static constexpr uint L1Channels     = 3;
 
     uint version                         = CurrentVersion;
 
@@ -98,6 +108,16 @@ namespace ToolKit
      */
     std::vector<uint16> pool;
 
+    /** Slabs along each axis of the packed L1 texture, which holds `L1Channels` slabs per slot. */
+    UVec3 l1Grid = UVec3(0);
+
+    /**
+     * RGBA8 texels of the L1 texture, laid out like `pool`. Slot `s`, channel `c` is slab
+     * `s * L1Channels + c` of `l1Grid`. xyz is the channel's L1 vector over its DC term, encoded by
+     * EncodeProbeL1; w is unused. Size is `L1Texels() * 4`.
+     */
+    std::vector<ubyte> l1;
+
     size_t BrickCount() const { return (size_t) brickGrid.x * brickGrid.y * brickGrid.z; }
 
     size_t SlottedBrickCount() const;
@@ -106,14 +126,21 @@ namespace ToolKit
 
     size_t PoolTexels() const { return (size_t) poolGrid.x * poolGrid.y * poolGrid.z * SlabSize * SlabSize * SlabSize; }
 
-    size_t PoolBytes() const { return PoolTexels() * 4 * sizeof(uint16); }
+    size_t L1Texels() const { return (size_t) l1Grid.x * l1Grid.y * l1Grid.z * SlabSize * SlabSize * SlabSize; }
+    /** GPU bytes of the probe data: the RGBA16F pool and the RGBA8 L1 texture. */
+    size_t PoolBytes() const { return PoolTexels() * 4 * sizeof(uint16) + L1Texels() * 4; }
+    /** Texels along each axis of the L1 3D texture. */
+    UVec3 L1TextureSize() const { return UVec3(l1Grid.x * SlabSize, l1Grid.y * SlabSize, l1Grid.z * SlabSize); }
 
     /** Texels along each axis of the pool 3D texture. */
     UVec3 PoolTextureSize() const { return UVec3(poolGrid.x * SlabSize, poolGrid.y * SlabSize, poolGrid.z * SlabSize); }
 
-    size_t StoredBytes() const { return indirection.size() * sizeof(uint) + pool.size() * sizeof(uint16); }
+    size_t StoredBytes() const
+    {
+      return indirection.size() * sizeof(uint) + pool.size() * sizeof(uint16) + l1.size();
+    }
 
-    bool Empty() const { return indirection.empty() || pool.empty(); }
+    bool Empty() const { return indirection.empty() || pool.empty() || l1.empty(); }
   };
 
   // Half float and packed alpha helpers
@@ -175,6 +202,23 @@ namespace ToolKit
    */
   TK_API bool UnpackProbeAlpha(uint16 alpha, uint16& walls);
 
+  /**
+   * Largest a channel's L1 vector can be against its DC term, for light that is never negative:
+   * |Y1| <= 0.488603 against Y00 = 0.282095, times the 2/3 the cosine convolution leaves on band
+   * one. Dividing by it puts every physical ratio in [-1, 1], and makes the evaluation
+   * DC * (1 + 2 * dot(s, n)), since 0.488603 / 0.282095 * ProbeL1RatioMax is exactly 2.
+   */
+  constexpr float ProbeL1RatioMax = 1.1547005f;
+
+  /**
+   * One component of a channel's L1 over DC ratio, already divided by ProbeL1RatioMax, as a byte:
+   * 128 + 127 * s, so zero is exact. Clamped to [-1, 1]; denoising or a noisy trace can overshoot.
+   */
+  TK_API ubyte EncodeProbeL1(float ratio);
+
+  /** The ratio EncodeProbeL1 wrote. The shader reads the byte as unorm and does the same. */
+  TK_API float DecodeProbeL1(ubyte value);
+
   /** Whether a pool alpha value belongs to a probe that carries a value. */
   TK_API bool ProbeAlphaCovered(uint16 alpha);
 
@@ -207,7 +251,7 @@ namespace ToolKit
    */
   constexpr size_t MaxBakeProbes = (size_t) 1 << 24;
 
-  /** Bytes the pool texture takes for this many slotted bricks, packing included. */
+  /** Bytes the pool and L1 textures take for this many slotted bricks, packing included. */
   TK_API size_t ProbeBrickPoolBytes(size_t slottedBricks);
 
   /**
@@ -264,10 +308,13 @@ namespace ToolKit
    * matters is that the shader arithmetic and this one agree on the same bytes.
    *
    * @param weightOut The edge fade the shader returns as the volume weight, 0 outside the box.
+   * @param directional How much of the L1 term applies, the shader's probeParams.w: 0 is the DC
+   *                    term alone. geoNormal stands in for the shading normal, there is no normal map.
    */
   TK_API Vec3 SampleProbeBrickPoolCPU(const ProbeBrickPool& pool,
                                       const Vec3& worldPos,
                                       const Vec3& geoNormal,
-                                      float* weightOut = nullptr);
+                                      float* weightOut  = nullptr,
+                                      float directional = 1.0f);
 
 } // namespace ToolKit

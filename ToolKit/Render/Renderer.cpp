@@ -1206,21 +1206,25 @@ namespace ToolKit
     m_drawCommand.SetProbeVolumeEnabled(false);
     m_drawCommand.SetProbeVolumeIntensity(0.0f);
     m_drawCommand.SetProbeVolumeAmbientOcclusion(1.0f);
+    m_drawCommand.SetProbeVolumeDirectional(0.0f);
 
     LightProbeVolumeComponent* probeComp = job.ProbeVolume;
     if (probeComp != nullptr && probeComp->EnsureShaderTextures())
     {
       const int poolSlot             = m_currentProgram->GetTextureSlot("s_probePool");
       const int indirectionSlot      = m_currentProgram->GetTextureSlot("s_probeIndirection");
+      const int l1Slot               = m_currentProgram->GetTextureSlot("s_probeL1");
       DataTexturePtr poolTexture     = probeComp->GetPoolTexture();
       DataTexturePtr indirectionTex  = probeComp->GetIndirectionTexture();
+      DataTexturePtr l1Texture       = probeComp->GetL1Texture();
 
-      if (poolSlot != -1 && indirectionSlot != -1 && poolTexture != nullptr &&
-          indirectionTex != nullptr)
+      if (poolSlot != -1 && indirectionSlot != -1 && l1Slot != -1 && poolTexture != nullptr &&
+          indirectionTex != nullptr && l1Texture != nullptr)
       {
         // Pool first, then the table that addresses it: a frame that reads the indirection with a
         // new slot list must already have the bricks those slots name.
         SetTexture((ubyte) poolSlot, poolTexture);
+        SetTexture((ubyte) l1Slot, l1Texture);
         SetTexture((ubyte) indirectionSlot, indirectionTex);
 
         const ProbeBrickPool& bricks = probeComp->GetBrickPool();
@@ -1243,6 +1247,7 @@ namespace ToolKit
         m_drawCommand.SetProbeVolumeEnabled(true);
         m_drawCommand.SetProbeVolumeIntensity(probeComp->GetIntensityVal());
         m_drawCommand.SetProbeVolumeAmbientOcclusion(probeComp->GetAmbientOcclusionStrengthVal());
+        m_drawCommand.SetProbeVolumeDirectional(probeComp->GetDirectionalStrengthVal());
         m_drawCommand.SetProbeVolumeMin(probeComp->GetPositionOffsetVal() - half);
         m_drawCommand.SetProbeVolumeMax(probeComp->GetPositionOffsetVal() + half);
         m_drawCommand.SetProbeVolumeResolution(Vec3(bricks.probeGrid));

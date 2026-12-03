@@ -14,6 +14,7 @@
 | 3D texture target (`Target3D`, `TextureSettings::Depth`, GL and Vulkan) | done | builds; probe pool capture |
 | `DataTexture` 3D upload and `sampler3D` / `viewType = "3d"` | done | RenderDoc shows `ProbePool` 10x10x10 and `ProbeIndirection` |
 | `.pbs` brick pool format (bordered slab, indirection, packed alpha) | done | `--selftest` round trip |
+| L1 in a second texture (RGBA8, three slabs per brick, `.pbs` version 3) | done | `--selftest` L1; Lucy pillars |
 | Sparse slot allocation (untraced brick gets no slot unless geometry dropped a probe in it) | done | `--selftest` empty brick, blocked brick |
 | Manual eight tap sampling with coverage renormalisation | done | `--selftest` tap addressing / eight taps |
 | Geometric normal side test | done | `--selftest` normal test; acceptance sample below |
@@ -284,9 +285,10 @@ Older `.pbs` files in a project are refused by the version check and must be re-
 
 - Vulkan was not exercised in this tree (`TK_VULKAN=OFF`); the code paths are written but need a
   device run.
-- The directional L1 terms are dropped by design: the pool stores the DC term only. If a surface
-  needs directional ambient, the pool needs another texture or a wider texel, which is a different
-  budget decision.
+- The directional L1 terms travel in a second texture since version 3 (`ProbeBrickPool::l1`): per
+  channel, the L1 vector over the DC term over `ProbeL1RatioMax`, as `128 + 127 s` in RGBA8, three
+  slabs per brick. Evaluated as `DC * (1 + 2 s.n)`; 20 bytes per texel in all, 2.5x the DC only pool.
+  One sampler (slot 2), because the default fragment chain has two free slots on a 16 unit device.
 - The 0.4 m spacing acceptance was checked through the CPU mirror and the bake; the visual
   acceptance in the editor is still to be walked through on the scene at that spacing.
 - The `feature/light-probe-apv` ladder (levels, budget, streaming) is not part of this slice and was

@@ -382,7 +382,10 @@ namespace ToolKit
         const UVec3 again = ProbeLatticeFor(Vec3(grown) * 0.5f, 0.5f);
         const UVec3 fine  = ProbeLatticeFor(Vec3(24.0f, 8.0f, 8.0f) * 0.1f, 0.1f);
         if (grown != UVec3(24, 8, 8) || again != grown || fine != UVec3(24, 8, 8) ||
-            ProbeBrickPoolBytes(1) != (size_t) 10 * 10 * 10 * 4 * sizeof(uint16) || ProbeBrickPoolBytes(0) != 0)
+            ProbeBrickPoolBytes(1) != (size_t) 10 * 10 * 10 * 4 * sizeof(uint16) +
+                                          (size_t) PackProbeBrickPoolGrid(3).x * PackProbeBrickPoolGrid(3).y *
+                                              PackProbeBrickPoolGrid(3).z * 10 * 10 * 10 * 4 ||
+            ProbeBrickPoolBytes(0) != 0)
         {
           printf("[selftest] FAIL: lattice %ux%ux%u, again %ux%ux%u, fine %ux%ux%u.\n",
                  grown.x,
@@ -762,6 +765,47 @@ namespace ToolKit
         }
       }
 
+      // 13d. The directional term. Every probe carries the same light, with a red L1 pointing down +x
+      // at a quarter of the largest a non negative light can have. A face looking +x has to read
+      // 1 + 2 * 0.25 of the DC term, one looking -x 1 - 2 * 0.25, and green, which has no L1, the DC
+      // term either way. The ratio travels as a byte, so a step of 1/127 is the tolerance.
+      {
+        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
+        for (size_t probe = 0; probe < grid.ProbeCount(); ++probe)
+        {
+          float* row = &grid.coefficients[probe * 12];
+          row[0]     = 1.0f;
+          row[1]     = 1.0f;
+          row[2]     = 1.0f;
+          row[3 * 3] = 0.25f * ProbeL1RatioMax;
+        }
+
+        ProbeBrickPool pool;
+        String error;
+        if (!BuildProbeBrickPool(grid, {}, pool, error))
+        {
+          printf("[selftest] FAIL: the L1 grid did not pack: %s\n", error.c_str());
+          failures++;
+        }
+        else
+        {
+          const Vec3 facing = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(1, 0, 0));
+          const Vec3 away   = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(-1, 0, 0));
+          const float tolerance = 2.0f * 0.282095f / 127.0f;
+          expectClose("L1 facing the light", facing.x, 1.5f * 0.282095f, tolerance);
+          expectClose("L1 facing away", away.x, 0.5f * 0.282095f, tolerance);
+          expectClose("L1 channel without a term", facing.y, 0.282095f, 1.0e-4f);
+
+          // Every byte decodes into [-1, 1] and zero is exact, so a probe with no L1 stays as it was.
+          if (DecodeProbeL1(EncodeProbeL1(0.0f)) != 0.0f || DecodeProbeL1(EncodeProbeL1(5.0f)) != 1.0f ||
+              DecodeProbeL1(EncodeProbeL1(-5.0f)) != -1.0f)
+          {
+            printf("[selftest] FAIL: the L1 byte encoding does not keep zero and its bounds.\n");
+            failures++;
+          }
+        }
+      }
+
       // 14. The .pbs round trip: every byte of the indirection and the pool has to come back.
       {
         const std::filesystem::path path =
@@ -776,7 +820,8 @@ namespace ToolKit
 
         const bool same = loaded && reloaded.probeGrid == sparsePool.probeGrid &&
                           reloaded.brickGrid == sparsePool.brickGrid && reloaded.poolGrid == sparsePool.poolGrid &&
-                          reloaded.indirection == sparsePool.indirection && reloaded.pool == sparsePool.pool;
+                          reloaded.indirection == sparsePool.indirection && reloaded.pool == sparsePool.pool &&
+                          reloaded.l1Grid == sparsePool.l1Grid && reloaded.l1 == sparsePool.l1;
 
         printf("[selftest] .pbs round trip: %s\n", same ? "passed" : "FAILED");
         if (!same)
@@ -804,6 +849,8 @@ namespace ToolKit
       printf("  --bounces <n>      Surface bounces per path. Default 4.\n");
       printf("  --box <minx,miny,minz,maxx,maxy,maxz>\n");
       printf("                     World space volume box. Default: the scene bounds, padded.\n");
+      printf("  --directional <s>  L1 strength --inspect and --pick sample with, 0 to 1. 0 reads the DC term\n");
+      printf("                     alone, as the volume's DirectionalStrength does. Default 1.\n");
       printf("  --hide <name>      Leave the entity with this name out of the bake, e.g. a marker cube.\n");
       printf("                     May repeat.\n");
       printf("  --pick <x,y,z,dx,dy,dz>\n");
@@ -816,7 +863,7 @@ namespace ToolKit
       printf("  --sample <x,y,z,nx,ny,nz>\n");
       printf("                     After the round trip, sample the loaded pool at that point and\n");
       printf("                     print the value and the volume weight.\n");
-      printf("  --quality <l1|l2>  Coefficients the bake projects. The pool uploads DC only. Default l1.\n");
+      printf("  --quality <l1|l2>  Coefficients the bake projects. The pool uploads DC and L1. Default l1.\n");
       printf("  --seed <n>         Sampling seed. Default 0.\n");
       printf("  --denoise <n>      Grid relaxation passes after tracing. Default 2, 0 keeps raw.\n");
       printf("  --sparse <m>       Trace only the probes within this distance of a surface, in world\n");
@@ -833,10 +880,13 @@ namespace ToolKit
      * the 4x4x4 block around the cell, with its coverage, value and walls, so a band or a
      * leak can be read probe by probe instead of guessed at from the frame.
      */
+    /** --directional: the L1 strength --inspect and --pick sample with, the volume's DirectionalStrength. */
+    float g_inspectDirectional = 1.0f;
+
     void InspectProbeBrickPool(const ProbeBrickPool& pool, const Vec3& position, const Vec3& normal)
     {
       float weight   = 0.0f;
-      const Vec3 lit = SampleProbeBrickPoolCPU(pool, position, normal, &weight);
+      const Vec3 lit = SampleProbeBrickPoolCPU(pool, position, normal, &weight, g_inspectDirectional);
       printf("Sample (%.3f %.3f %.3f) n (%.2f %.2f %.2f): %.4f %.4f %.4f (weight %.3f).\n",
              position.x,
              position.y,
@@ -1139,6 +1189,15 @@ namespace ToolKit
         }
         sampleGiven = true;
         inspectSamples.push_back({samplePosition, sampleNormal});
+      }
+      else if (flag == "--directional")
+      {
+        const char* value = next("--directional");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        g_inspectDirectional = glm::clamp((float) std::atof(value), 0.0f, 1.0f);
       }
       else if (flag == "--hide")
       {

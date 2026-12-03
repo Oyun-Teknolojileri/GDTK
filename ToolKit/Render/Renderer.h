@@ -122,6 +122,9 @@ namespace ToolKit
 
     void SetProbeVolumeAmbientOcclusion(float strength) { probeParams.z = strength; }
 
+    /** How much of the probe pool's L1 term the lookup applies; 0 reads the DC term alone. */
+    void SetProbeVolumeDirectional(float strength) { probeParams.w = strength; }
+
     void SetProbeVolumeMin(const Vec3& minVal) { probeMin = Vec4(minVal, 0.0f); }
 
     void SetProbeVolumeMax(const Vec3& maxVal) { probeMax = Vec4(maxVal, 0.0f); }

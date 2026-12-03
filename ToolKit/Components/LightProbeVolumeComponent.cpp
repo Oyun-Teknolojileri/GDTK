@@ -111,6 +111,12 @@ namespace ToolKit
       m_indirectionTexture = nullptr;
     }
 
+    if (m_l1Texture != nullptr)
+    {
+      m_l1Texture->UnInit();
+      m_l1Texture = nullptr;
+    }
+
     m_texturesValid = false;
   }
 
@@ -229,6 +235,13 @@ namespace ToolKit
                                     true,
                                     true,
                                     {false, true, 0.0f, 1.0f, 0.05f});
+
+    DirectionalStrength_Define(1.0f,
+                               LightProbeVolumeCategory.Name,
+                               LightProbeVolumeCategory.Priority,
+                               true,
+                               true,
+                               {false, true, 0.0f, 1.0f, 0.05f});
 
   }
 
@@ -393,7 +406,7 @@ namespace ToolKit
 
   bool LightProbeVolumeComponent::EnsureShaderTextures()
   {
-    if (m_texturesValid && m_poolTexture != nullptr && m_indirectionTexture != nullptr)
+    if (m_texturesValid && m_poolTexture != nullptr && m_indirectionTexture != nullptr && m_l1Texture != nullptr)
     {
       return true;
     }
@@ -405,6 +418,7 @@ namespace ToolKit
 
     const ProbeBrickPool& bricks = m_bricks;
     const UVec3 poolSize         = bricks.PoolTextureSize();
+    const UVec3 l1Size           = bricks.L1TextureSize();
     const UVec3 brickGrid        = bricks.brickGrid;
 
     // The pool and the indirection are 3D textures now, so their sides are what has to fit. A pair
@@ -419,8 +433,9 @@ namespace ToolKit
       }
     }
 
-    const uint neededSide = glm::max(glm::max(poolSize.x, poolSize.y),
-                                     glm::max(poolSize.z, glm::max(brickGrid.x, glm::max(brickGrid.y, brickGrid.z))));
+    const uint neededSide = glm::max(glm::max(glm::max(poolSize.x, poolSize.y), glm::max(l1Size.x, l1Size.y)),
+                                     glm::max(glm::max(poolSize.z, l1Size.z),
+                                              glm::max(brickGrid.x, glm::max(brickGrid.y, brickGrid.z))));
 
     if (maxTextureSize > 0 && neededSide > (uint) maxTextureSize)
     {
@@ -498,20 +513,41 @@ namespace ToolKit
 
     slotTexture->Init(slots.data());
 
+    // The directional term: RGBA8, three slabs per slot, read with texelFetch like the pool.
+    TextureSettings l1Settings  = poolSettings;
+    l1Settings.Depth            = (int) l1Size.z;
+    l1Settings.InternalFormat   = GraphicTypes::FormatRGBA8;
+    l1Settings.Format           = GraphicTypes::FormatRGBA;
+    l1Settings.Type             = GraphicTypes::TypeUnsignedByte;
+
+    DataTexturePtr l1Texture = MakeNewPtr<DataTexture>((int) l1Size.x, (int) l1Size.y, l1Settings, "ProbeL1");
+    if (l1Texture == nullptr)
+    {
+      poolTexture->UnInit();
+      slotTexture->UnInit();
+      return false;
+    }
+
+    l1Texture->Init((void*) bricks.l1.data());
+
     m_poolTexture        = poolTexture;
     m_indirectionTexture = slotTexture;
+    m_l1Texture          = l1Texture;
     m_texturesValid      = true;
 
     // Log() rather than TK_LOG: this line is how a device build proves the 3D upload happened, so
     // it has to reach Log.txt and not only the editor console.
     GetLogger()->Log(LogType::Memo,
-                     "Light probe volume: uploaded %zu of %zu bricks as a %ux%ux%u RGBA16F pool with "
-                     "a %ux%ux%u R32F indirection (%.1f MB).",
+                     "Light probe volume: uploaded %zu of %zu bricks as a %ux%ux%u RGBA16F pool, a "
+                     "%ux%ux%u RGBA8 L1 texture and a %ux%ux%u R32F indirection (%.1f MB).",
                      bricks.SlottedBrickCount(),
                      bricks.BrickCount(),
                      poolSize.x,
                      poolSize.y,
                      poolSize.z,
+                     l1Size.x,
+                     l1Size.y,
+                     l1Size.z,
                      brickGrid.x,
                      brickGrid.y,
                      brickGrid.z,
