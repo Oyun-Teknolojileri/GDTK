@@ -266,11 +266,53 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	{
 		uint tapBit = 1u << axis;
 
-		// The pair the surface straddles on this axis is described by its lower probe: where the
-		// first surface stands on the way to the upper one, or open. It is read whether or not the
-		// probe carries a value - the geometry is there either way.
-		uint wall = ProbeTapWall(taps[int(chosen & ~tapBit)], axis);
-		if (wall == 0u)
+		// Where the first surface stands between the pair, read from the lower probe of each of the
+		// cell's four pairs along this axis that the pixel draws on, whether or not the probe carries
+		// a value. An axis the face separates keeps the column in front of the face; an axis the
+		// surface runs along takes every column the pixel blends. The pixel goes to the upper probe
+		// only past the farthest of those walls: one column read a sloped roof's height at the
+		// probe's line rather than at the pixel and stepped across the slope in whole cells, and an
+		// average placed a wall nowhere where the columns hit different surfaces.
+		bool faceAxis = abs(nLocal[axis]) >= PROBE_FACE_AXIS_MIN;
+		float walledWeight = 0.0;
+		float wallFraction = 0.0;
+		for (int i = 0; i < 8; ++i)
+		{
+			if ((uint(i) & tapBit) != 0u)
+			{
+				continue;
+			}
+
+			float weight = 1.0;
+			for (int other = 0; other < 3; ++other)
+			{
+				if (other == axis)
+				{
+					continue;
+				}
+
+				int bit = (i >> other) & 1;
+				if (abs(nLocal[other]) >= PROBE_FACE_AXIS_MIN)
+				{
+					weight *= bit == int((chosen >> uint(other)) & 1u) ? 1.0 : 0.0;
+				}
+				else
+				{
+					weight *= bit == 1 ? frac[other] : 1.0 - frac[other];
+				}
+			}
+
+			uint field = ProbeTapWall(taps[i], axis);
+			if (weight > 0.0 && field != 0u)
+			{
+				walledWeight += weight;
+				wallFraction = max(wallFraction, (float(field) - 0.5) / PROBE_WALL_STEPS);
+			}
+		}
+
+		// A face on this axis crosses the pair at the pixel, so any wall in the cell is its own. A
+		// surface running along the axis only respects a wall most of the pixel's columns find.
+		if (walledWeight <= 0.0 || (!faceAxis && walledWeight < 0.5))
 		{
 			continue;
 		}
@@ -291,10 +333,17 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		if (lowerFront != upperFront)
 		{
 			frac[axis] = upperFront ? 1.0 : 0.0;
-			if (abs(nLocal[axis]) >= PROBE_FACE_AXIS_MIN)
+			if (faceAxis)
 			{
 				snapSide[axis] = upperFront ? 1 : 0;
 			}
+		}
+		else if (faceAxis)
+		{
+			// The face separates the pair but its plane, carried to the probes, puts both on one side:
+			// a ridge or a crease. The probe the normal points to is the one in front of the face.
+			frac[axis] = nLocal[axis] > 0.0 ? 1.0 : 0.0;
+			snapSide[axis] = nLocal[axis] > 0.0 ? 1 : 0;
 		}
 		else
 		{
@@ -303,7 +352,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 			// on its own side of it. Deciding that at the middle of the cell handed the strip between
 			// the wall and the middle the light of the far side: a flat band along a wall's foot.
 			float pixel = frac[axis] + nLocal[axis] * PROBE_WALL_BIAS;
-			frac[axis] = pixel < (float(wall) - 0.5) / PROBE_WALL_STEPS ? 0.0 : 1.0;
+			frac[axis] = pixel < wallFraction ? 0.0 : 1.0;
 		}
 
 		// Record the side this axis took, so an axis decided after it reads the pair the surface

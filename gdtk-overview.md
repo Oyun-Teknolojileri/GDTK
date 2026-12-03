@@ -1358,12 +1358,22 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   stands, as one of 30 slices of the cell, or open. The pool packs the three fields into the alpha
   (`PackProbeAlpha`: the 31^3 combinations numbered as a normal FP16 pattern, the sign the coverage),
   so an uncovered probe keeps its walls too - the geometry is there whether or not light could be
-  measured at the probe. The pair a surface straddles on an axis is described by its lower probe,
-  read on the side the normal points to. When it is walled, the shader stops blending along that axis
-  and snaps the fraction: to the probe **in front of the geometric normal** when the normal separates
-  the two (the face is the wall), and otherwise - a floor beside a wall, a wall above a floor, both
-  probes in front - to the probe on the pixel's own side of the wall, by comparing the pixel's
-  fraction of the cell (nudged `ProbeWallBias` along its normal) with the wall's.
+  measured at the probe. The pair a surface straddles on an axis is described by the lower probes of
+  the cell's four pairs along it: on an axis the face separates (|n| >= `ProbeFaceAxisMin`) the column
+  in front of the face, on an axis the surface runs along every column the pixel blends. When one of
+  them is walled (on a running axis, columns carrying at least half the pixel's weight), the shader
+  stops blending along that axis and snaps the fraction: to the probe **in front of the geometric
+  normal** when the normal separates the two (the face is the wall) - or, where the face's plane
+  carried to the probes puts both on one side (a roof's underside at its ridge), to the probe the
+  normal points to - and otherwise - a floor beside a wall, a wall above a floor, both probes in
+  front - to the probe on the pixel's own side of the wall, by comparing the pixel's fraction of the
+  cell (nudged `ProbeWallBias` along its normal) with the farthest of the columns' walls. One column
+  picked by the normal's sign read a sloped roof's height at the probe's line rather than at the
+  pixel, and the light outside stepped across a gable's top in whole cells; an average of the
+  columns placed a wall nowhere where they hit different surfaces (a roof in one row, an end wall in
+  the next, a ladder rail in front of a wall). Thin geometry that a probe line runs inside - a
+  gable 17 cm thick on a 0.6 m lattice - still gives walls that belong to different objects per
+  column; that is a lattice resolution limit, not something the rule can read past.
 
   That last case is why the bake records where the wall is and not only that it is there. With a six
   bit "something is between them" mask the shader had to split the cell at its middle, and the strip

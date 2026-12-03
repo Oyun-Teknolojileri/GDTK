@@ -700,6 +700,60 @@ namespace ToolKit
         }
       }
 
+      // 13e. A surface running along an axis reads the wall of every column it blends. A roof
+      // crossing the y pair at 0.25 of the cell in the z = 3 column and at 0.75 in the z = 4 column
+      // stands at about 0.55 where a wall pixel at z frac 0.6 is; the pixel at 0.4 is under it and
+      // reads the lower layer (G 3.5). The column the normal's sign picked (z = 3) put it above the
+      // roof, on the upper layer (4.5) - the stepped light across a gable.
+      {
+        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
+        std::vector<uint16> walls(grid.ProbeCount(), 0);
+        walls[probeIndex(grid.resolution, 3, 3, 3)] = PackProbeWalls(0, ProbeWallFieldFromFraction(0.25f), 0);
+        walls[probeIndex(grid.resolution, 3, 3, 4)] = PackProbeWalls(0, ProbeWallFieldFromFraction(0.75f), 0);
+
+        ProbeBrickPool pool;
+        String error;
+        if (!BuildProbeBrickPool(grid, walls, pool, error))
+        {
+          printf("[selftest] FAIL: the sloped wall grid did not pack: %s\n", error.c_str());
+          failures++;
+        }
+        else
+        {
+          const Vec3 under = SampleProbeBrickPoolCPU(pool, Vec3(3.6f, 3.9f, 4.1f), Vec3(-1, 0, 0));
+          expectClose("under a sloped roof", under.y, 3.5f * 0.282095f, 1.0e-4f);
+        }
+      }
+
+      // 13f. A face the normal separates goes to the probe the normal points to even where its plane,
+      // carried to the probes, puts both in front: a roof's underside at its ridge. The wall test
+      // read 0.8 there and handed the pixel at 0.9 the probe above the roof (G 4.5).
+      {
+        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
+        std::vector<uint16> walls(grid.ProbeCount(), 0);
+        for (uint z = 3; z <= 4; ++z)
+        {
+          for (uint x = 3; x <= 4; ++x)
+          {
+            walls[probeIndex(grid.resolution, x, 3, z)] = PackProbeWalls(0, ProbeWallFieldFromFraction(0.8f), 0);
+          }
+        }
+
+        ProbeBrickPool pool;
+        String error;
+        if (!BuildProbeBrickPool(grid, walls, pool, error))
+        {
+          printf("[selftest] FAIL: the ridge grid did not pack: %s\n", error.c_str());
+          failures++;
+        }
+        else
+        {
+          const Vec3 normal  = glm::normalize(Vec3(0.0f, -0.94f, -0.34f));
+          const Vec3 ceiling = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 4.4f, 4.0f), normal);
+          expectClose("ridge underside", ceiling.y, 3.5f * 0.282095f, 1.0e-4f);
+        }
+      }
+
       // 13c. A lattice point lying on a face is on the surface, not inside the solid behind it: it is
       // moved out to the side the face looks at and kept, not dropped as buried. A point a quarter
       // of a cell inside still crosses the face on its way out and stays buried. A 1.2 x 3 x 1.2

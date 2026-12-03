@@ -119,18 +119,24 @@ For a world point and geometric normal:
    - A tap whose probe sits behind the offset-less surface point gets weight zero:
      `side = dot(probeLocal - surfaceLocal, nLocal)`, ramped with
      `smoothstep(0, 0.25 * cell, side)`.
-   - For each axis whose pair is walled (the lower probe's wall field on that axis is not 0), snap
-     the fraction to one side so no weight crosses the wall, covered or not. When the geometric
-     normal separates the two probes, the face is the wall: snap to the one in front of it. Snapping
+   - For each axis whose pair is walled, snap the fraction to one side so no weight crosses the
+     wall, covered or not. The wall is read from the lower probes of the cell's pairs along the axis:
+     the column in front of the face on an axis the normal separates (|n| >= `ProbeFaceAxisMin`),
+     every column the pixel blends on an axis the surface runs along (walled if they carry at least
+     half its weight), and the farthest of their walls is the one compared. When the geometric
+     normal separates the two probes, the face is the wall: snap to the one in front of it; where
+     the face's plane carried to the probes puts both on one side (a ridge), snap to the one the
+     normal points to. Snapping
      by the fraction alone sent a negative-facing face onto the relocated probe behind it; the side
      test then dropped every tap and the cell went dark. When both probes are in front (a floor next
      to a perpendicular wall, a wall above a floor), snap to the probe on the pixel's own side of the
      wall: the pixel's fraction of the cell, nudged `ProbeWallBias` (0.05 cells) along its normal,
      against the wall's. A six bit "blocked" mask could only split the cell at its middle there, and
      the strip between the wall and the middle read the far side - the band along a wall's foot.
-     The walls are cast along the lattice lines (that is what the fraction is measured on); the pair
-     is read on the normal side, so a wall on a line the surface does not sample cannot cut a flat
-     face into patches.
+     The walls are cast along the lattice lines (that is what the fraction is measured on). Reading
+     one column, picked by the normal's sign, stepped the light outside across a sloped gable in
+     whole cells; averaging the columns placed a wall nowhere where they hit different surfaces.
+     Selftests 13e (slope) and 13f (ridge) cover both.
 6. Weight each tap by `trilinear * coverage * normalWeight` and divide by the sum. The
    renormalisation is what makes an uncovered tap behave as an absent probe instead of a black one.
    Only an exactly empty sum counts as nothing left: an absolute cut (it was `1e-3`) threw away real

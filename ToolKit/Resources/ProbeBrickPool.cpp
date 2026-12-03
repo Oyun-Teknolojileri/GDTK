@@ -1103,14 +1103,60 @@ namespace ToolKit
       {
         const uint tapBit = 1u << axis;
 
-        // The pair the surface straddles on this axis is described by its lower probe: where the
-        // first surface stands on the way to the upper one, or open. It is read whether or not the
-        // probe carries a value - the geometry is there either way, and an uncovered end used to
-        // skip the test and let the cell blend across the wall it stood in.
-        uint16 lowerWalls = 0;
-        UnpackProbeAlpha(alphas[chosen & ~tapBit], lowerWalls);
-        const uint wall = ProbeWallField(lowerWalls, axis);
-        if (wall == 0)
+        // Where the first surface stands between the pair, read from the lower probe of each of the
+        // cell's four pairs along this axis that the pixel draws on, whether or not the probe carries
+        // a value - the geometry is there either way. An axis the face separates keeps the column in
+        // front of the face; an axis the surface runs along takes every column the pixel blends.
+        //
+        // The pixel goes to the upper probe only past the farthest of those walls. One column, picked
+        // by the normal's sign, read a sloped roof's height at the probe's line rather than at the
+        // pixel, and the side test stepped across the slope in whole cells, handing a gable's top
+        // the light outside. Averaging the columns does not help where they hit different surfaces -
+        // the roof in one row, the end wall in the next, a ladder rail in front of a wall - and places
+        // a wall where there is none.
+        const bool faceAxis = std::fabs(nLocal[axis]) >= ProbeFaceAxisMin;
+        float walledWeight  = 0.0f;
+        float wallFraction  = 0.0f;
+        for (int i = 0; i < 8; ++i)
+        {
+          if ((i & (int) tapBit) != 0)
+          {
+            continue;
+          }
+
+          float weight = 1.0f;
+          for (int other = 0; other < 3; ++other)
+          {
+            if (other == axis)
+            {
+              continue;
+            }
+
+            const int bit = (i >> other) & 1;
+            if (std::fabs(nLocal[other]) >= ProbeFaceAxisMin)
+            {
+              weight *= bit == (int) ((chosen >> other) & 1u) ? 1.0f : 0.0f;
+            }
+            else
+            {
+              weight *= bit ? frac[other] : 1.0f - frac[other];
+            }
+          }
+
+          uint16 columnWalls = 0;
+          UnpackProbeAlpha(alphas[i], columnWalls);
+          const uint field = ProbeWallField(columnWalls, axis);
+          if (weight > 0.0f && field != 0)
+          {
+            walledWeight += weight;
+            wallFraction  = glm::max(wallFraction, ProbeWallFraction(field));
+          }
+        }
+
+        // A face on this axis crosses the pair at the pixel, so any wall in the cell is its own. A
+        // surface running along the axis only has a wall to respect where most of the pixel's
+        // columns find one: past the end of a slope the pair is on one side of it.
+        if (walledWeight <= 0.0f || (!faceAxis && walledWeight < 0.5f))
         {
           continue;
         }
@@ -1129,10 +1175,19 @@ namespace ToolKit
         if (lowerFront != upperFront)
         {
           frac[axis] = upperFront ? 1.0f : 0.0f;
-          if (std::fabs(nLocal[axis]) >= ProbeFaceAxisMin)
+          if (faceAxis)
           {
             snapSide[axis] = upperFront ? 1 : 0;
           }
+        }
+        else if (faceAxis)
+        {
+          // The face separates the pair, but its plane, carried to the probes, puts both on one
+          // side: a ridge or a crease, where the plane is not the surface a cell away. The probe the
+          // normal points to is the one in front of the face; the wall test read the far slope's
+          // height and handed a roof's underside the light above it.
+          frac[axis]     = nLocal[axis] > 0.0f ? 1.0f : 0.0f;
+          snapSide[axis] = nLocal[axis] > 0.0f ? 1 : 0;
         }
         else
         {
@@ -1142,7 +1197,7 @@ namespace ToolKit
           // handed the strip between the wall and the middle the light of the far side: a flat band
           // up to half a cell wide along every wall's foot, ending in a hard edge.
           const float pixel = frac[axis] + nLocal[axis] * ProbeWallBias;
-          frac[axis]        = pixel < ProbeWallFraction(wall) ? 0.0f : 1.0f;
+          frac[axis]        = pixel < wallFraction ? 0.0f : 1.0f;
         }
 
         // Record the side this axis took, so an axis decided after it reads the pair the surface
