@@ -88,6 +88,18 @@ namespace ToolKit
       float relocationEpsilon = 0.05f;
 
       /**
+       * A lattice position closer than this to the face it was moved out through lies ON that
+       * surface rather than inside the geometry behind it, in cells.
+       *
+       * Such a probe is kept, not dropped as buried: the light it measured belongs to the side the
+       * surface faces, which is the side that samples it. Geometry laid out on the same grid as the
+       * probes puts whole columns of lattice points exactly on its faces - Lucy's pillars on a 0.4
+       * grid - and dropping them left every face without a probe column of its own, read as flat
+       * strips from the probes at its edges.
+       */
+      float surfaceContact = 0.05f;
+
+      /**
        * Times a buried probe may be moved and re-tested before the bake gives up.
        *
        * Giving up does not throw the probe away: it is traced where it stands, the way a bake
@@ -214,6 +226,9 @@ namespace ToolKit
        * through, and its lattice texel is inside a wall - keeping that texel covered is what put the
        * far side's light into the cell the shader interpolates for the near side. See
        * LightProbeBake.cpp, which drops such a probe instead of covering it.
+       *
+       * A lattice position within ProbeLeakParams::surfaceContact of the face it left through is
+       * on the surface, not inside it, and is not buried.
        */
       bool latticeBuried = false;
     };

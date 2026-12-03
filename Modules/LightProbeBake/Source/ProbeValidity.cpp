@@ -93,6 +93,23 @@ namespace ToolKit
       }
 
       /**
+       * Whether a probe moved from `from` to `to` passed through a surface other than one it was
+       * touching: a hit within `contact` of the start is the face the probe lay on, not a crossing.
+       */
+      bool MoveCrossesSurface(const BakeScene& scene, const Vec3& from, const Vec3& to, float contact)
+      {
+        const Vec3 move    = to - from;
+        const float length = glm::length(move);
+        if (length <= contact)
+        {
+          return false;
+        }
+
+        const Vec3 direction = move / length;
+        return scene.bvh.Occluded(from + direction * contact, direction, length - contact, &scene.materialsPassingLight);
+      }
+
+      /**
        * The move for a probe too close to a surface: back off along that face's normal by exactly
        * the distance it is short of.
        */
@@ -318,6 +335,58 @@ namespace ToolKit
         if (!candidate.bad)
         {
           result.placement = ProbePlacement::Relocated;
+
+          // A lattice position that only sat on a surface (within the contact distance of it) left
+          // through that surface and nothing else: the side it landed on is the side the face looks
+          // at, so it measured the right light. One that was inside crosses a face farther in.
+          if (result.latticeBuried)
+          {
+            const float contact  = glm::max(params.surfaceContact, 0.0f) * cell;
+            result.latticeBuried = MoveCrossesSurface(scene, latticePosition, candidatePosition, contact);
+          }
+
+          return result;
+        }
+      }
+
+      // A lattice position lying on a surface may have had no move at all: the rays do not see the
+      // face they start on, the back of the solid is farther than the clamp, and no front face is
+      // near. Step off it along each axis by the front face clearance and keep the most open
+      // position that did not pass through anything but the face it touched.
+      const float contact = glm::max(params.surfaceContact, 0.0f) * cell;
+      if (contact > 0.0f && scene.bvh.AnyWithin(latticePosition, contact))
+      {
+        const float step = glm::min(glm::max(params.minFrontDistance, params.relocationEpsilon) * cell + contact, maxOffset);
+        bool found       = false;
+        ProbeValidity best;
+        Vec3 bestPosition(0.0f);
+
+        for (int direction = 0; direction < 6; ++direction)
+        {
+          Vec3 axis(0.0f);
+          axis[direction / 2]     = (direction % 2 == 0) ? 1.0f : -1.0f;
+          const Vec3 candidatePosition = latticePosition + axis * step;
+          if (MoveCrossesSurface(scene, latticePosition, candidatePosition, contact))
+          {
+            continue;
+          }
+
+          const ProbeValidity candidate = EvaluateProbeValidity(scene, candidatePosition, params, cell);
+          if (!candidate.bad && (!found || candidate.openFraction > best.openFraction))
+          {
+            found        = true;
+            best         = candidate;
+            bestPosition = candidatePosition;
+          }
+        }
+
+        if (found)
+        {
+          result.placement     = ProbePlacement::Relocated;
+          result.position      = bestPosition;
+          result.offset        = bestPosition - latticePosition;
+          result.validity      = best;
+          result.latticeBuried = false;
           return result;
         }
       }

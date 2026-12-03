@@ -18,8 +18,10 @@
 #include "FileManager.h"
 #include "LightProbeBake.h"
 #include "Logger.h"
+#include "BakeScene.h"
 #include "Bvh.h"
 #include "PathTracer.h"
+#include "ProbeValidity.h"
 #include "RenderSystem.h"
 #include "Scene.h"
 #include "Sh.h"
@@ -663,6 +665,103 @@ namespace ToolKit
         }
       }
 
+      // 13b. The fallbacks keep to the side the snap chose. A face just inside a wall (normal -x, the
+      // wall at 0.1 of the cell) snaps to the probes inside, and here those are all empty - too close
+      // to the wall to carry a value, as the bake leaves them. The cell fallback used to take the
+      // covered taps behind the wall instead (4.5, the light outside); it has to go on to the ring
+      // on its own side and read the probes one step further in (2.5).
+      {
+        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
+        std::vector<uint16> walls(grid.ProbeCount(), 0);
+        for (uint z = 0; z < 8; ++z)
+        {
+          for (uint y = 0; y < 8; ++y)
+          {
+            const size_t inside = probeIndex(grid.resolution, 3, y, z);
+            walls[inside]       = PackProbeWalls(ProbeWallFieldFromFraction(0.1f), 0, 0);
+            grid.blocked[inside] = 1;
+          }
+        }
+
+        ProbeBrickPool pool;
+        String error;
+        if (!BuildProbeBrickPool(grid, walls, pool, error))
+        {
+          printf("[selftest] FAIL: the empty side grid did not pack: %s\n", error.c_str());
+          failures++;
+        }
+        else
+        {
+          const Vec3 kept = SampleProbeBrickPoolCPU(pool, Vec3(3.55f, 3.5f, 3.5f), Vec3(-1, 0, 0));
+          expectClose("fallback keeps its side", kept.x, 2.5f * 0.282095f, 1.0e-4f);
+        }
+      }
+
+      // 13c. A lattice point lying on a face is on the surface, not inside the solid behind it: it is
+      // moved out to the side the face looks at and kept, not dropped as buried. A point a quarter
+      // of a cell inside still crosses the face on its way out and stays buried. A 1.2 x 3 x 1.2
+      // box on a 0.4 grid puts lattice points exactly on its faces - Lucy's pillars.
+      {
+        const Vec3 lo(0.0f, 0.0f, 0.0f);
+        const Vec3 hi(1.2f, 3.0f, 1.2f);
+        std::vector<Triangle> triangles;
+        const auto addQuad = [&](const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, const Vec3& n)
+        {
+          Triangle t;
+          t.p0 = a;
+          t.p1 = b;
+          t.p2 = c;
+          t.n0 = t.n1 = t.n2 = n;
+          triangles.push_back(t);
+          t.p1 = c;
+          t.p2 = d;
+          triangles.push_back(t);
+        };
+
+        addQuad(Vec3(hi.x, lo.y, lo.z), Vec3(hi.x, hi.y, lo.z), Vec3(hi.x, hi.y, hi.z), Vec3(hi.x, lo.y, hi.z), Vec3(1, 0, 0));
+        addQuad(Vec3(lo.x, lo.y, lo.z), Vec3(lo.x, lo.y, hi.z), Vec3(lo.x, hi.y, hi.z), Vec3(lo.x, hi.y, lo.z), Vec3(-1, 0, 0));
+        addQuad(Vec3(lo.x, hi.y, lo.z), Vec3(lo.x, hi.y, hi.z), Vec3(hi.x, hi.y, hi.z), Vec3(hi.x, hi.y, lo.z), Vec3(0, 1, 0));
+        addQuad(Vec3(lo.x, lo.y, lo.z), Vec3(hi.x, lo.y, lo.z), Vec3(hi.x, lo.y, hi.z), Vec3(lo.x, lo.y, hi.z), Vec3(0, -1, 0));
+        addQuad(Vec3(lo.x, lo.y, hi.z), Vec3(hi.x, lo.y, hi.z), Vec3(hi.x, hi.y, hi.z), Vec3(lo.x, hi.y, hi.z), Vec3(0, 0, 1));
+        addQuad(Vec3(lo.x, lo.y, lo.z), Vec3(lo.x, hi.y, lo.z), Vec3(hi.x, hi.y, lo.z), Vec3(hi.x, lo.y, lo.z), Vec3(0, 0, -1));
+
+        BakeScene scene;
+        scene.materials.push_back(SurfaceMaterial());
+        scene.bvh.Build(std::move(triangles));
+
+        const float cell = 0.4f;
+        const ProbeLeakParams params;
+        const struct
+        {
+          const char* name;
+          Vec3 position;
+          bool buried;
+        } cases[] = {
+            {"on the face", Vec3(1.2f, 1.5f, 0.6f), false},
+            {"a hair inside the face", Vec3(1.2f - 1.0e-4f, 1.5f, 0.6f), false},
+            {"a quarter cell inside", Vec3(1.1f, 1.5f, 0.6f), true},
+        };
+
+        for (const auto& test : cases)
+        {
+          const ProbePlacementResult placed = PlaceProbe(scene, test.position, params, cell);
+          const bool kept = placed.placement == ProbePlacement::Relocated && !placed.latticeBuried;
+          const bool ok   = test.buried ? placed.latticeBuried : kept;
+          printf("[selftest] surface contact, %s: placement %d, buried %d, moved to %.3f %.3f %.3f\n",
+                 test.name,
+                 (int) placed.placement,
+                 placed.latticeBuried ? 1 : 0,
+                 placed.position.x,
+                 placed.position.y,
+                 placed.position.z);
+          if (!ok)
+          {
+            printf("[selftest] FAIL: %s should %sbe dropped as buried.\n", test.name, test.buried ? "" : "not ");
+            failures++;
+          }
+        }
+      }
+
       // 14. The .pbs round trip: every byte of the indirection and the pool has to come back.
       {
         const std::filesystem::path path =
@@ -705,6 +804,12 @@ namespace ToolKit
       printf("  --bounces <n>      Surface bounces per path. Default 4.\n");
       printf("  --box <minx,miny,minz,maxx,maxy,maxz>\n");
       printf("                     World space volume box. Default: the scene bounds, padded.\n");
+      printf("  --hide <name>      Leave the entity with this name out of the bake, e.g. a marker cube.\n");
+      printf("                     May repeat.\n");
+      printf("  --pick <x,y,z,dx,dy,dz>\n");
+      printf("                     Cast a ray into the scene instead of baking and print the surface it hits:\n");
+      printf("                     point and geometric normal. With --inspect, inspect the pool there too.\n");
+      printf("                     Needs --root and --scene, not --out. May repeat.\n");
       printf("  --inspect <file>   Read a baked .pbs instead of baking, and for every --sample print the\n");
       printf("                     value and the 4x4x4 probes around its cell: coverage, walls, value.\n");
       printf("                     Needs only --sample; --sample may repeat.\n");
@@ -867,6 +972,10 @@ namespace ToolKit
     /** --inspect reads this file instead of baking, and dumps every --sample given. */
     String inspectFile;
     std::vector<std::pair<Vec3, Vec3>> inspectSamples;
+
+    /** --hide: entities left out of the bake. --pick: rays cast into the scene instead of a bake. */
+    StringArray hiddenEntities;
+    std::vector<std::pair<Vec3, Vec3>> picks;
 
     /** Probe spacing to bake at; zero keeps --res. */
     float spacing    = 0.0f;
@@ -1031,6 +1140,27 @@ namespace ToolKit
         sampleGiven = true;
         inspectSamples.push_back({samplePosition, sampleNormal});
       }
+      else if (flag == "--hide")
+      {
+        const char* value = next("--hide");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        hiddenEntities.push_back(value);
+      }
+      else if (flag == "--pick")
+      {
+        const char* value = next("--pick");
+        Vec3 origin(0.0f);
+        Vec3 direction(0.0f);
+        if (value == nullptr || !ParseFloat6(value, origin, direction) || glm::length(direction) <= 0.0f)
+        {
+          printf("--pick expects x,y,z,dx,dy,dz with a non zero direction.\n");
+          return 1;
+        }
+        picks.push_back({origin, glm::normalize(direction)});
+      }
       else if (flag == "--inspect")
       {
         const char* value = next("--inspect");
@@ -1048,7 +1178,7 @@ namespace ToolKit
       }
     }
 
-    if (!inspectFile.empty())
+    if (!inspectFile.empty() && picks.empty())
     {
       ProbeBrickPool pool;
       if (!LoadProbeBrickPool(inspectFile, pool))
@@ -1076,7 +1206,7 @@ namespace ToolKit
       return 0;
     }
 
-    if (resourceRoot.empty() || sceneFile.empty() || outFile.empty())
+    if (resourceRoot.empty() || sceneFile.empty() || (outFile.empty() && picks.empty()))
     {
       PrintUsage();
       return 1;
@@ -1154,6 +1284,87 @@ namespace ToolKit
       return 1;
     }
     printf("[ProbeBake] scene loaded, %zu entities\n", scene->GetEntities().size());
+
+    for (const String& name : hiddenEntities)
+    {
+      EntityPtr hidden = scene->GetFirstByName(name);
+      if (hidden == nullptr)
+      {
+        printf("--hide: no entity named '%s'.\n", name.c_str());
+        return 1;
+      }
+
+      hidden->SetVisibility(false, true);
+      printf("[ProbeBake] left '%s' out of the bake.\n", name.c_str());
+    }
+
+    if (!picks.empty())
+    {
+      LightProbeBake::BakeScene bakeScene;
+      String error;
+      if (!LightProbeBake::BuildBakeScene(scene.get(), bakeScene, error))
+      {
+        printf("The scene does not flatten: %s\n", error.c_str());
+        return 1;
+      }
+
+      ProbeBrickPool pool;
+      const bool havePool = !inspectFile.empty() && LoadProbeBrickPool(inspectFile, pool);
+      if (!inspectFile.empty() && !havePool)
+      {
+        printf("'%s' does not load as a probe brick pool.\n", inspectFile.c_str());
+        return 1;
+      }
+
+      for (const std::pair<Vec3, Vec3>& pick : picks)
+      {
+        LightProbeBake::RayHit hit;
+        if (!bakeScene.bvh.Intersect(pick.first, pick.second, 1.0e4f, hit))
+        {
+          printf("Pick (%.3f %.3f %.3f) toward (%.2f %.2f %.2f): no hit.\n",
+                 pick.first.x,
+                 pick.first.y,
+                 pick.first.z,
+                 pick.second.x,
+                 pick.second.y,
+                 pick.second.z);
+          continue;
+        }
+
+        // The geometric normal, turned to face the ray: the side the pick looked at.
+        const LightProbeBake::Triangle& tri = bakeScene.bvh.Triangles()[hit.triangle];
+        Vec3 normal = glm::normalize(glm::cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
+        if (glm::dot(normal, pick.second) > 0.0f)
+        {
+          normal = -normal;
+        }
+
+        const Vec3 point = pick.first + pick.second * hit.t;
+        printf("Pick (%.3f %.3f %.3f) toward (%.2f %.2f %.2f): hit at %.3f, point %.3f,%.3f,%.3f normal "
+               "%.3f,%.3f,%.3f, material %u.\n",
+               pick.first.x,
+               pick.first.y,
+               pick.first.z,
+               pick.second.x,
+               pick.second.y,
+               pick.second.z,
+               hit.t,
+               point.x,
+               point.y,
+               point.z,
+               normal.x,
+               normal.y,
+               normal.z,
+               tri.material);
+
+        if (havePool)
+        {
+          InspectProbeBrickPool(pool, point, normal);
+        }
+      }
+
+      return 0;
+    }
 
     if (!boxGiven)
     {

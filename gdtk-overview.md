@@ -1105,7 +1105,12 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   (`probeCount * coefficientCount * 3` floats, probe major) and a per probe validity mask. The
   coefficients are the irradiance divided by pi and already convolved with the clamped cosine, i.e.
   the same quantity `Hdri::m_diffuseEnvMap` holds, which is what lets the shader multiply albedo with
-  either. `ProbeBake.exe` (`--selftest` for the analytic checks) runs the bake.
+  either. `ProbeBake.exe` (`--selftest` for the analytic checks) runs the bake. It is also the
+  diagnosis tool for a baked pool: `--inspect <pbs> --sample x,y,z,nx,ny,nz` prints the lookup at a
+  point with the 4x4x4 probes around its cell (coverage, walls, value); `--pick x,y,z,dx,dy,dz` with
+  `--root` and `--scene` casts a ray into the scene and, with `--inspect`, samples where it hits, so
+  a patch on a wall is found without knowing its coordinates; `--hide <name>` leaves an entity (a
+  marker cube placed to point at the problem) out of the bake scene.
 
   **`ProbeBrickPool` (`ProbeBrickPool.h`)** is the only probe representation the GPU sees, and the
   `.pbs` format it travels in. A brick is 8x8x8 probes and the pool stores it as a bordered
@@ -1167,6 +1172,14 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   | orange | ring fallback: nothing covered in the cell | probe | the cell is inside or against a mesh, read from the 4x4x4 ring |
   | magenta | nothing covered in the ring either | sky | a hole a cell wide; worth a look at the bake there |
 
+  Both fallbacks keep to the face's side of a wall the pixel stands on: an axis the geometric normal
+  crosses at `ProbeFaceAxisMin` (0.5) or more, and whose snap put the probe in front, admits no probe
+  behind it. Reading past that wall was the flat bright patch on a room's inner wall beside a window
+  in `unity-battle-royale`: the probes just inside the thick wall were too close to carry a value, and
+  the cell fallback took the covered ones outside it. A snap decided by wall position, on an axis the
+  face lies along, is not kept: a lattice line grazing the face finds walls on it that the fallback
+  must be free to read past.
+
   A probe colour fades towards blue by the edge fade - the share the box boundary hands to the sky.
   Dark diagonal stripes on top of any colour mark a pixel whose nearest probe's brick is empty and
   that read a neighbouring corner's brick instead. The view applies to the whole viewport while any
@@ -1205,6 +1218,17 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   merely a front face standing too close) and the bake drops such a probe instead of covering it;
   `BakeResult::buriedLatticeProbes` counts them. It matters most where the solid is thinner than a
   cell, because then no probe plane lands on the far side to answer for it.
+
+  A lattice point lying **on** a face is not buried. Geometry laid out on the probes' own grid (Lucy's
+  1.2 m pillars on a 0.4 m grid) puts whole columns of lattice points exactly on its faces, within
+  float rounding: half the validity rays run into the solid, so the point counted as buried, or - when
+  it sat a hair outside - had no move at all, since a ray does not see the face it starts on and the
+  solid's back is past the clamp. Either way the face lost its own probe column and read as flat
+  strips from the probes at its edges. Now a relocation that leaves through nothing but the face the
+  point touched (`ProbeLeakParams::surfaceContact`, 0.05 cells: a hit closer than that to the start is
+  the face it lay on) keeps the probe covered, and a point within that distance of a surface that found
+  no move steps off along each axis by the front face clearance, taking the most open position that
+  crosses nothing. A point really inside a solid still crosses a face farther in and is still dropped.
 
   What is left - the probes no move could save, and the buried-lattice ones above - has no position
   light can be measured at, and that is where the coverage does its work. The probe is not traced,

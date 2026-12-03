@@ -143,6 +143,15 @@ For a world point and geometric normal:
      the mesh and left untraced), the covered probes of the 4x4x4 ring around the cell, weighted by
      inverse squared distance in cells with the same front preference. Only what the slab holds is
      read; the part of the ring past the slab border, across a brick face, is skipped.
+   Both fallbacks keep to the side of a face that is itself the wall: on an axis whose snap the
+   normal decided (it separates the pair) and that the normal crosses at `ProbeFaceAxisMin` (0.5)
+   or more, no probe behind the face is read. Without that, a room's inner wall beside a window
+   read the outside: the probes just inside the thick wall were too close to it to carry a value,
+   the snap rightly emptied the sum, and the cell fallback then took the covered probes across the
+   wall - a flat bright patch, measured with `ProbeBake --pick` on `unity-battle-royale`. Snaps by
+   wall position are not kept for the fallbacks, and neither is a face axis the normal only grazes:
+   a wall face tilted a few degrees, or a lattice line running along it, otherwise left the fallback
+   nothing to read and handed the pixel to the sky.
    Only when the ring has no covered probe either does the sky keep the pixel, and the weight goes
    to zero with it.
 7. Evaluate the DC term (`0.282095 * rgb`) and scale by the volume intensity.
@@ -197,6 +206,10 @@ BinRelease\ProbeBake.exe --selftest
   the cell around a pixel at 0.5), the face rule (a face whose normal separates the pair takes the
   probe in front, whatever the wall says), the negative normal, and the visible-side pair (a wall on
   the base corner's line must not snap a surface that samples the line above)
+- surface contact: a lattice point on a box's face, or a hair inside it, is relocated to the face's
+  open side and kept; one a quarter cell inside is still dropped as buried
+- the fallback keeping its side (a face just inside a wall whose own probes are empty reads the
+  ring one step further in, not the covered taps behind the wall)
 - `.pbs` round trip of the indirection and the pool bytes
 
 ### 7.2 Scene bake and sample

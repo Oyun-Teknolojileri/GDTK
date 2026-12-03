@@ -75,6 +75,24 @@ namespace ToolKit
       return UVec3(glm::max(x, 1u), glm::max(y, 1u), glm::max(z, 1u));
     }
 
+    /**
+     * Whether a probe at `offset` from the cell's lower corner lies on the side each axis snapped
+     * to: at or below the lower probe for 0, at or above the upper one for 1. An axis that did not
+     * snap (-1) lets every probe through.
+     */
+    bool OnSnappedSide(const glm::ivec3& snapSide, const glm::ivec3& offset)
+    {
+      for (int axis = 0; axis < 3; ++axis)
+      {
+        if ((snapSide[axis] == 0 && offset[axis] > 0) || (snapSide[axis] == 1 && offset[axis] < 1))
+        {
+          return false;
+        }
+      }
+
+      return true;
+    }
+
     size_t BrickIndex(const UVec3& brickGrid, uint x, uint y, uint z)
     {
       return ((size_t) z * brickGrid.y + y) * brickGrid.x + x;
@@ -340,7 +358,7 @@ namespace ToolKit
     uint16 alpha           = 0;
     ReadPoolTexel(pool.pool, pool.PoolTextureSize(), texel, dc, alpha);
     coverage = UnpackProbeAlpha(alpha, walls);
-    return coverage;
+    return true;
   }
 
   size_t ProbeBrickPool::SlottedBrickCount() const
@@ -934,6 +952,12 @@ namespace ToolKit
     // The fraction before any axis snaps, for the fallback below.
     const Vec3 fracRaw = frac;
 
+    // The side each axis snapped to when the face itself is the wall (its normal separates the
+    // pair): 0 lower, 1 upper, -1 otherwise. The fallbacks below keep to it, since that wall is
+    // still there when the taps on its side turn out empty. A snap by wall position is not kept: a
+    // lattice line grazing the face finds walls on it that a fallback has to be free to read past.
+    glm::ivec3 snapSide(-1);
+
     {
       const glm::ivec3 chosenBit(nLocal.x > 0.0f ? 1 : 0, nLocal.y > 0.0f ? 1 : 0, nLocal.z > 0.0f ? 1 : 0);
 
@@ -971,6 +995,10 @@ namespace ToolKit
         if (lowerFront != upperFront)
         {
           frac[axis] = upperFront ? 1.0f : 0.0f;
+          if (std::fabs(nLocal[axis]) >= ProbeFaceAxisMin)
+          {
+            snapSide[axis] = upperFront ? 1 : 0;
+          }
         }
         else
         {
@@ -1038,12 +1066,12 @@ namespace ToolKit
       // small floor on the trilinear term keeps a covered corner the fraction zeroes in play.
       for (int i = 0; i < 8; ++i)
       {
-        if (!ProbeAlphaCovered(alphas[i]))
+        const glm::ivec3 bit(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+        if (!ProbeAlphaCovered(alphas[i]) || !OnSnappedSide(snapSide, bit))
         {
           continue;
         }
 
-        const glm::ivec3 bit(i & 1, (i >> 1) & 1, (i >> 2) & 1);
         const float trilinear = (bit.x ? fracRaw.x : 1.0f - fracRaw.x) * (bit.y ? fracRaw.y : 1.0f - fracRaw.y) *
                                 (bit.z ? fracRaw.z : 1.0f - fracRaw.z);
         const glm::ivec3 probe = glm::clamp(cellIndex + bit, glm::ivec3(0), baseGrid);
@@ -1070,7 +1098,8 @@ namespace ToolKit
       for (int i = 0; i < 64; ++i)
       {
         const glm::ivec3 probe = cellIndex + glm::ivec3(i & 3, (i >> 2) & 3, (i >> 4) & 3) - 1;
-        if (glm::any(glm::lessThan(probe, slabLo)) || glm::any(glm::greaterThan(probe, slabHi)))
+        if (glm::any(glm::lessThan(probe, slabLo)) || glm::any(glm::greaterThan(probe, slabHi)) ||
+            !OnSnappedSide(snapSide, probe - cellIndex))
         {
           continue;
         }

@@ -137,6 +137,14 @@ namespace ToolKit
    */
   constexpr float ProbeWallBias = 0.05f;
 
+  /**
+   * The smallest normal component on an axis for a face to count as a wall across that axis when
+   * the lookup falls back: the fallbacks then keep to the face's side of it. A wall face tilted a few
+   * degrees also separates the pair on the axes it lies along, and keeping to those sides left a
+   * fallback with nothing to read.
+   */
+  constexpr float ProbeFaceAxisMin = 0.5f;
+
   /** Wall field for a surface `fraction` of a cell past the probe; 0 (open) at 1 and beyond. */
   TK_API uint ProbeWallFieldFromFraction(float fraction);
 
@@ -170,7 +178,11 @@ namespace ToolKit
   /** Whether a pool alpha value belongs to a probe that carries a value. */
   TK_API bool ProbeAlphaCovered(uint16 alpha);
 
-  /** Reads one probe's value out of the pool, following the indirection and the slab border. */
+  /**
+   * Reads one probe's value out of the pool, following the indirection and the slab border.
+   * @return Whether the probe's brick holds a slot. `coverage` says whether the probe carries a
+   * value; an uncovered probe in a slotted brick still reads its walls.
+   */
   TK_API bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool,
                                       const UVec3& probe,
                                       Vec3& dc,

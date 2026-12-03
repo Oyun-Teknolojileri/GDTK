@@ -66,6 +66,7 @@ bool g_probeGICorner     = false;
 // probe's +axis neighbours. It is always a normal half, so packHalf2x16 gives back the exact bits.
 const float PROBE_WALL_STEPS = 30.0;
 const float PROBE_WALL_BIAS  = 0.05;
+const float PROBE_FACE_AXIS_MIN = 0.5; // ProbeFaceAxisMin
 
 bool ProbeTapCovered(vec4 tap)
 {
@@ -83,6 +84,21 @@ uint ProbeTapWall(vec4 tap, int axis)
 
 	uint number = ((bits >> 10) - 1u) * 1024u + (bits & 1023u);
 	return axis == 0 ? number % 31u : (axis == 1 ? (number / 31u) % 31u : number / 961u);
+}
+
+// Whether a probe at `offset` from the cell's lower corner lies on the side each axis snapped to:
+// at or below the lower probe for 0, at or above the upper one for 1, anything for -1.
+bool ProbeOnSnappedSide(ivec3 snapSide, ivec3 offset)
+{
+	for (int axis = 0; axis < 3; ++axis)
+	{
+		if ((snapSide[axis] == 0 && offset[axis] > 0) || (snapSide[axis] == 1 && offset[axis] < 1))
+		{
+			return false;
+		}
+	}
+
+	return true;
 }
 
 // Returns E / pi at worldPos for the world normal n. Writes the volume weight the caller uses
@@ -194,6 +210,14 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	// The fraction before any axis snaps, for the fallback below.
 	vec3 fracRaw = frac;
 
+	// The side each axis snapped to when the face itself is the wall (its normal separates the pair):
+	// 0 lower, 1 upper, -1 otherwise. The fallbacks keep to it: that wall is still there when the taps
+	// on its side are empty. A snap by wall position is not kept - a lattice line grazing the face
+	// finds walls on it that a fallback has to be free to read past.
+	// Reading past it was the flat bright patch on a room's wall beside a window, lit by the probes
+	// outside because the ones just inside the wall were too close to it to carry a value.
+	ivec3 snapSide = ivec3(-1);
+
 	ivec3 chosenBit = ivec3(nLocal.x > 0.0 ? 1 : 0,
 	                        nLocal.y > 0.0 ? 1 : 0,
 	                        nLocal.z > 0.0 ? 1 : 0);
@@ -231,6 +255,10 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		if (lowerFront != upperFront)
 		{
 			frac[axis] = upperFront ? 1.0 : 0.0;
+			if (abs(nLocal[axis]) >= PROBE_FACE_AXIS_MIN)
+			{
+				snapSide[axis] = upperFront ? 1 : 0;
+			}
 		}
 		else
 		{
@@ -294,12 +322,12 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		PROBE_GI_MARK(PROBE_GI_CELL);
 		for (int i = 0; i < 8; ++i)
 		{
-			if (!ProbeTapCovered(taps[i]))
+			ivec3 bit = ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+			if (!ProbeTapCovered(taps[i]) || !ProbeOnSnappedSide(snapSide, bit))
 			{
 				continue;
 			}
 
-			ivec3 bit = ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
 			float trilinear = (bit.x == 1 ? fracRaw.x : 1.0 - fracRaw.x) *
 			                  (bit.y == 1 ? fracRaw.y : 1.0 - fracRaw.y) *
 			                  (bit.z == 1 ? fracRaw.z : 1.0 - fracRaw.z);
@@ -328,7 +356,8 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 			for (int i = 0; i < 64; ++i)
 			{
 				ivec3 probe = cellIndex + ivec3(i & 3, (i >> 2) & 3, (i >> 4) & 3) - 1;
-				if (any(lessThan(probe, slabLo)) || any(greaterThan(probe, slabHi)))
+				if (any(lessThan(probe, slabLo)) || any(greaterThan(probe, slabHi)) ||
+				    !ProbeOnSnappedSide(snapSide, probe - cellIndex))
 				{
 					continue;
 				}
