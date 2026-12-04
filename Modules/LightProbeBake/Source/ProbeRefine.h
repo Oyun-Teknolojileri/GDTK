@@ -99,11 +99,21 @@ namespace ToolKit
       float errorRatio              = 1.8f;
 
       /**
-       * Surface an octant has to read wrong before it is kept, in square world units. The points are
-       * spread evenly over the faces, so a count of wrong points is an area; a quarter of a square
-       * metre is a patch a player notices, and a few stray points are the noise of the trace.
+       * Surface an octant has to read wrong before it is kept, in square world units, each wrong
+       * point weighted by how wrong it is (see maxErrorWeight). The points are spread evenly over the
+       * faces, so a count of wrong points is an area; a quarter of a square metre is a patch a player
+       * notices, and a few stray points are the noise of the trace.
        */
       float minWrongArea            = 0.25f;
+
+      /**
+       * Most a wrong point weighs in the area above. A point weighs the contrast between the coarse
+       * and the fine read in steps of errorRatio, at least 1, so a narrow corner that leaks light
+       * ten times too bright counts as a patch several times its size; a point the coarse level
+       * hands to the sky weighs the most. Measured on battle-min's marked corners: unweighted, the
+       * 0.3 m level that reads them right was never kept, their wrong area 0.13 to 0.2 m2.
+       */
+      float maxErrorWeight          = 4.0f;
 
       /**
        * Most bricks the levels may add together; zero is no limit. The octants that passed are
@@ -148,6 +158,13 @@ namespace ToolKit
 
       /** With a reference, also list the points the levels read wrong. */
       bool keepWrongPoints          = false;
+
+      /** List every octant the verification measured, kept or not, in ProbeRefineReport::verified. */
+      bool keepVerified             = false;
+
+      /** Diagnostics: with a positive radius, every verified point this close to probePoint is logged. */
+      Vec3 probePoint               = Vec3(0.0f);
+      float probeRadius             = 0.0f;
 
       /**
        * When not null, receives the base pool with every kept brick added as a level
@@ -201,6 +218,10 @@ namespace ToolKit
       uint wrongPoints = 0;
       /** Square world units of surface the level above reads wrong in the octant. */
       float wrongArea  = 0.0f;
+      /** Wrong points that also read a probe they can not see. */
+      uint occludedWrongPoints = 0;
+      /** Whether the octant passed the keep rule. */
+      bool kept        = true;
     };
 
     /** A graded point the levels read wrong, kept when ProbeRefineParams::keepWrongPoints asks for them. */
@@ -218,6 +239,8 @@ namespace ToolKit
     {
       std::vector<ProbeRefineLevel> levels;
       std::vector<ProbeRefinedRegion> regions;
+      /** With keepVerified: every octant the verification measured. */
+      std::vector<ProbeRefinedRegion> verified;
 
       /** Bricks every level adds together, and the pool bytes they would take on their own. */
       size_t addedBricks = 0;

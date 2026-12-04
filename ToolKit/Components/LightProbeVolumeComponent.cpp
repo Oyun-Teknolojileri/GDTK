@@ -364,8 +364,8 @@ namespace ToolKit
         if (glm::any(glm::greaterThan(drift, Vec3(0.05f))))
         {
           TK_WRN("Light probe volume: the bake '%s' was traced for a %.2f x %.2f x %.2f volume but "
-                 "this one is %.2f x %.2f x %.2f. Re-bake it, or the probes will be sampled where "
-                 "the grid has no data.",
+                 "this one is %.2f x %.2f x %.2f. The probes stay where they were baked; re-bake "
+                 "to cover the new box.",
                  path.c_str(),
                  fileSize.x,
                  fileSize.y,
@@ -404,6 +404,48 @@ namespace ToolKit
            m_bricks.PoolTextureSize().z);
 
     return true;
+  }
+
+  bool LightProbeVolumeComponent::GetBakedBox(Vec3& boxMin, Vec3& boxMax, Mat4& transform) const
+  {
+    if (!m_baked || !glm::all(glm::greaterThan(m_bricks.boxMax, m_bricks.boxMin)))
+    {
+      return false;
+    }
+
+    boxMin    = m_bricks.boxMin;
+    boxMax    = m_bricks.boxMax;
+    transform = m_bricks.transform;
+    return true;
+  }
+
+  BoundingBox LightProbeVolumeComponent::GetSampledBoundingBox()
+  {
+    Vec3 bakedMin, bakedMax;
+    Mat4 bakedTransform;
+    if (!GetBakedBox(bakedMin, bakedMax, bakedTransform))
+    {
+      return GetBoundingBox();
+    }
+
+    BoundingBox local;
+    local.min = bakedMin;
+    local.max = bakedMax;
+
+    Vec3Array corners;
+    GetCorners(local, corners);
+
+    BoundingBox world;
+    world.min = Vec3(FLT_MAX);
+    world.max = Vec3(-FLT_MAX);
+    for (const Vec3& corner : corners)
+    {
+      const Vec3 worldCorner = Vec3(bakedTransform * Vec4(corner, 1.0f));
+      world.min              = glm::min(world.min, worldCorner);
+      world.max              = glm::max(world.max, worldCorner);
+    }
+
+    return world;
   }
 
   void LightProbeVolumeComponent::UnloadBake()

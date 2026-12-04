@@ -69,6 +69,8 @@ namespace ToolKit
         float coarse  = 0.0f;
         /** The level being split had no value here and handed the point to the sky. */
         bool missing  = false;
+        /** The lookup puts occludedTapShare or more of its weight on probes the point can not see. */
+        bool occluded = false;
       };
 
       struct OctantScan
@@ -314,6 +316,7 @@ namespace ToolKit
 
           if (total > 0.0f && hidden > params.occludedTapShare * total)
           {
+            point.occluded = true;
             ++octant.flagged;
           }
 
@@ -338,6 +341,26 @@ namespace ToolKit
         const float low  = glm::min(coarse, fine);
         const float high = glm::max(coarse, fine);
         return high - low > params.errorAbsolute && high > params.errorRatio * low;
+      }
+
+      /**
+       * How many times the smallest error a wrong read counts: the contrast between the two reads in
+       * steps of errorRatio, so a corner read twelve times too bright weighs about four times a patch
+       * read twice too bright. The eye judges a change in light by its ratio, which is why the log;
+       * without the weight a narrow corner leaking the sun never reached minWrongArea, however bright.
+       */
+      float ErrorWeight(float coarse, float fine, bool missing, const ProbeRefineParams& params)
+      {
+        const float maxWeight = glm::max(params.maxErrorWeight, 1.0f);
+        if (missing)
+        {
+          return maxWeight;
+        }
+
+        const float low   = glm::max(glm::min(coarse, fine), 1.0e-4f);
+        const float high  = glm::max(coarse, fine);
+        const float steps = std::log(high / low) / std::log(glm::max(params.errorRatio, 1.01f));
+        return glm::clamp(steps, 1.0f, maxWeight);
       }
 
       double SecondsSince(const std::chrono::steady_clock::time_point& start)
@@ -712,12 +735,35 @@ namespace ToolKit
               continue;
             }
 
-            uint wrong   = 0;
-            uint counted = 0;
+            uint wrong          = 0;
+            uint counted        = 0;
+            uint occludedWrong  = 0;
+            float weightedWrong = 0.0f;
             for (const SurfacePoint& point : scan.points)
             {
               float weight     = 0.0f;
               const Vec3 value = SampleProbeBrickPoolCPU(*finePool, point.position, point.normal, &weight);
+              if (params.probeRadius > 0.0f && glm::distance(point.position, params.probePoint) < params.probeRadius)
+              {
+                std::printf("Probe refine point: level %d octant (%.2f %.2f %.2f) at (%.3f %.3f %.3f) n (%.2f %.2f %.2f) "
+                       "coarse %.3f fine %.3f weight %.2f missing %d occluded %d\n",
+                       level,
+                       scan.boxMin.x,
+                       scan.boxMin.y,
+                       scan.boxMin.z,
+                       point.position.x,
+                       point.position.y,
+                       point.position.z,
+                       point.normal.x,
+                       point.normal.y,
+                       point.normal.z,
+                       point.coarse,
+                       MeanIrradiance(value),
+                       weight,
+                       point.missing ? 1 : 0,
+                       point.occluded ? 1 : 0);
+              }
+
               if (weight < MinLookupWeight)
               {
                 // Neither level has a value: nothing here for a finer level to fix.
@@ -725,26 +771,43 @@ namespace ToolKit
               }
 
               ++counted;
-              wrong += (point.missing || Wrong(point.coarse, MeanIrradiance(value), params)) ? 1 : 0;
+              const float fine   = MeanIrradiance(value);
+              const bool isWrong = point.missing || Wrong(point.coarse, fine, params);
+              if (!isWrong)
+              {
+                continue;
+              }
+
+              ++wrong;
+              occludedWrong += (point.occluded || point.missing) ? 1 : 0;
+              weightedWrong += ErrorWeight(point.coarse, fine, point.missing, params);
             }
 
             stats.wrongPoints    += wrong;
-            const float wrongArea = (float) wrong * scan.areaPerPoint;
+            const float wrongArea = weightedWrong * scan.areaPerPoint;
             const bool largeArea  = wrongArea >= params.minWrongArea;
             const bool largeShare = counted > 0 && wrong >= params.minWrongPointsForShare &&
                                     (float) wrong >= params.minWrongShare * (float) counted;
-            if (!largeArea && !largeShare)
+
+            Passed entry;
+            entry.region.boxMin              = scan.boxMin;
+            entry.region.boxMax              = scan.boxMax;
+            entry.region.level               = level;
+            entry.region.points              = counted;
+            entry.region.wrongPoints         = wrong;
+            entry.region.wrongArea           = wrongArea;
+            entry.region.occludedWrongPoints = occludedWrong;
+            entry.region.kept                = largeArea || largeShare;
+            if (params.keepVerified)
+            {
+              report.verified.push_back(entry.region);
+            }
+
+            if (!entry.region.kept)
             {
               continue;
             }
 
-            Passed entry;
-            entry.region.boxMin      = scan.boxMin;
-            entry.region.boxMax      = scan.boxMax;
-            entry.region.level       = level;
-            entry.region.points      = counted;
-            entry.region.wrongPoints = wrong;
-            entry.region.wrongArea   = wrongArea;
             entry.next.boxMin        = scan.boxMin;
             entry.next.boxMax        = scan.boxMax;
             entry.next.pool          = finePool;

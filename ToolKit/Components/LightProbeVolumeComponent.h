@@ -93,6 +93,23 @@ namespace ToolKit
 
     const ProbeBrickPool& GetBrickPool() const { return m_bricks; }
 
+    /**
+     * The box the loaded bake was traced in, and the transform that box is in (the bake's own, the
+     * identity for a box traced in world space). The probes are read through this box, never
+     * through Size and PositionOffset: those say what the next bake covers and can drift from the
+     * file - a box edited or fitted after the bake, a bake that grew Size and was cancelled - and
+     * mapping the grid through them slid every probe toward the box centre.
+     * @return False when no bake with a valid box is loaded.
+     */
+    bool GetBakedBox(Vec3& boxMin, Vec3& boxMax, Mat4& transform) const;
+
+    /**
+     * World bounds of what the volume lights: the baked box once a bake is loaded, the bounding box
+     * otherwise. Render jobs are assigned to a volume by this, so an object the bake covers gets
+     * its probes even when Size has since shrunk, and one outside it does not.
+     */
+    BoundingBox GetSampledBoundingBox();
+
     /** The RGBA16F brick pool texture, or null before EnsureShaderTextures. */
     DataTexturePtr GetPoolTexture() const { return m_poolTexture; }
 

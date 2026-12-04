@@ -561,7 +561,7 @@ namespace ToolKit
             continue;
           }
 
-          const BoundingBox& vbb = probe->GetBoundingBox();
+          const BoundingBox vbb = probe->GetSampledBoundingBox();
           if (BoxBoxIntersection(vbb, job.BoundingBox) == IntersectResult::Outside)
           {
             continue;

@@ -325,7 +325,14 @@ Older `.pbs` files in a project are refused by the version check and must be re-
   levels of thirds (2.7 / 0.9 / 0.3 / 0.1 m). Each level samples the visible faces of each child
   brick, traces the candidates at the finer spacing (128 paths, which picks the same bricks as 512)
   and keeps a child where 0.25 m2 or 20 percent of its faces read differently (more than 0.08 and
-  1.8x in mean irradiance), or where the coarser level has no probe at all. Graded against a 0.075 m
+  1.8x in mean irradiance), or where the coarser level has no probe at all. Each wrong point weighs
+  its contrast in steps of 1.8x, from 1 to `maxErrorWeight` (4): a narrow corner leaking light ten
+  times too bright otherwise never reached 0.25 m2. On six author-marked leaks in `battle-min` the
+  weight cleared the three corners the 0.3 m level reads right (2.77 -> 1.62 percent wrong over a
+  14 x 9 x 14 m region, 6.8 -> 10.9 MB); an unweighted 0.12 m2 threshold clears the same three at
+  1.73 percent / 9.9 MB but leaves more of the high contrast error. The other three are faces a few
+  centimetres wide (a beam edge, the side of a slab on the floor) that only the 0.1 m level reads
+  right, too small an area for any brick sized threshold. Graded against a 0.075 m
   bake of `battle-min.scene` (`--refine-reference`, region 16 x 14 x 16 m): 1.6 percent of the faces
   read wrong at 6.8 MB, against 9 percent for a fixed 0.6 m lattice at 3.5 MB. The rest is mostly
   10-15 cm gaps (a beam under a ceiling) the 0.1 m level reads right but the keep rule finds too
@@ -334,8 +341,14 @@ Older `.pbs` files in a project are refused by the version check and must be re-
   its sub table and slabs travel together.
   Diagnostics: `--refine-report` (kept bricks), `--refine-wrong` (wrong points), `--place x,y,z,cell`
   (the bake's placement verdict for one lattice position), `--inspect <pbs> --list-levels <file>`
-  (every level brick and its uncovered probes), `--where <name>` (world bounds of entities).
+  (every level brick and its uncovered probes), `--where <name>` (world bounds of entities),
+  `--refine-verified <file>` (every verified child with its wrong and occluded counts, kept or
+  not), `--refine-probe x,y,z,r` (prints every verified point near a position, both reads),
+  `--refine-weight <w>` (maxErrorWeight; 1 is unweighted).
   Editor: the bake reports each step (lattice, then scan and trace per level, then the write) with
   its own progress, VisualiseProbe draws the level bricks on their own lattices (blue in the status
-  view), and a finished bake saves the scene, because the bake grows Size and a scene reopened with
-  the old box squeezes the grid into it - the probes and their light slide toward its centre.
+  view). The shader, the probe display and the render job assignment read the grid in the box the
+  bake was traced in (`GetBakedBox`, `GetSampledBoundingBox`), not through Size / PositionOffset:
+  those describe the next bake and drift from the file (a box fitted or edited after the bake, a
+  bake that grew Size and was cancelled, a scene left unsaved), and mapping through them squeezed
+  the grid and slid every probe and its light toward the box centre.

@@ -1039,6 +1039,8 @@ namespace ToolKit
       printf("                     Most pool the levels may add; the octants that read the most surface\n");
       printf("                     wrong are kept first. Default 0, no limit.\n");
       printf("  --refine-report <path>\n");
+      printf("  --refine-weight <w>  most a wrong point weighs by its contrast (default 4, 1 = unweighted)\n");
+      printf("  --refine-verified <path>  every octant the verification measured, kept or not\n");
       printf("                     Write the regions --refine keeps, one per line: level, box min,\n");
       printf("                     box max (volume space), points, wrong points, wrong area.\n");
     }
@@ -1195,6 +1197,10 @@ namespace ToolKit
     float refineArea        = -1.0f;
     float refineShare       = -1.0f;
     String refineReportFile;
+    String refineVerifiedFile;
+    Vec3 refineProbePoint   = Vec3(0.0f);
+    float refineProbeRadius = 0.0f;
+    float refineWeight      = -1.0f;
 
     Vec3 samplePosition(0.0f);
     Vec3 sampleNormal(0.0f, 1.0f, 0.0f);
@@ -1341,6 +1347,40 @@ namespace ToolKit
           return 1;
         }
         refineBudgetMB = std::max(0.0, std::atof(value));
+      }
+      else if (flag == "--refine-weight")
+      {
+        const char* value = next("--refine-weight");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        refineWeight = (float) std::atof(value);
+      }
+      else if (flag == "--refine-probe")
+      {
+        const char* value = next("--refine-probe");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        float x = 0.0f, y = 0.0f, z = 0.0f, r = 0.0f;
+        if (std::sscanf(value, "%f,%f,%f,%f", &x, &y, &z, &r) != 4)
+        {
+          printf("--refine-probe takes x,y,z,radius.\n");
+          return 1;
+        }
+        refineProbePoint  = Vec3(x, y, z);
+        refineProbeRadius = r;
+      }
+      else if (flag == "--refine-verified")
+      {
+        const char* value = next("--refine-verified");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        refineVerifiedFile = value;
       }
       else if (flag == "--refine-report")
       {
@@ -1948,6 +1988,13 @@ namespace ToolKit
         refineParams.reference       = &referencePool;
         refineParams.keepWrongPoints = !refineWrongFile.empty();
       }
+      refineParams.keepVerified = !refineVerifiedFile.empty();
+      refineParams.probePoint   = refineProbePoint;
+      refineParams.probeRadius  = refineProbeRadius;
+      if (refineWeight > 0.0f)
+      {
+        refineParams.maxErrorWeight = refineWeight;
+      }
       if (refineBudgetMB > 0.0)
       {
         // Bytes to bricks through the pool's own packing, so the budget is in the unit an author reads.
@@ -2054,6 +2101,35 @@ namespace ToolKit
                        point.normal.z,
                        point.read,
                        point.truth);
+        }
+        std::fclose(file);
+      }
+
+      if (!refineVerifiedFile.empty())
+      {
+        FILE* file = std::fopen(refineVerifiedFile.c_str(), "w");
+        if (file == nullptr)
+        {
+          printf("Could not write '%s'.\n", refineVerifiedFile.c_str());
+          return 1;
+        }
+
+        for (const LightProbeBake::ProbeRefinedRegion& region : report.verified)
+        {
+          std::fprintf(file,
+                       "%d %.4f %.4f %.4f %.4f %.4f %.4f %u %u %u %.3f %d\n",
+                       region.level,
+                       region.boxMin.x,
+                       region.boxMin.y,
+                       region.boxMin.z,
+                       region.boxMax.x,
+                       region.boxMax.y,
+                       region.boxMax.z,
+                       region.points,
+                       region.wrongPoints,
+                       region.occludedWrongPoints,
+                       region.wrongArea,
+                       region.kept ? 1 : 0);
         }
         std::fclose(file);
       }

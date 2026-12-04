@@ -1248,16 +1248,28 @@ namespace ToolKit
         m_drawCommand.SetProbeVolumeIntensity(probeComp->GetIntensityVal());
         m_drawCommand.SetProbeVolumeAmbientOcclusion(probeComp->GetAmbientOcclusionStrengthVal());
         m_drawCommand.SetProbeVolumeDirectional(probeComp->GetDirectionalStrengthVal());
-        m_drawCommand.SetProbeVolumeMin(probeComp->GetPositionOffsetVal() - half);
-        m_drawCommand.SetProbeVolumeMax(probeComp->GetPositionOffsetVal() + half);
         m_drawCommand.SetProbeVolumeResolution(Vec3(bricks.probeGrid));
 
-        // The bakes were traced in world space, so the box is the only thing that needs the
-        // volume transform: the coefficients are already oriented.
-        if (const EntityPtr& owner = probeComp->OwnerEntity())
+        // The grid is read in the box it was traced in, the same mapping the CPU lookup
+        // (SampleProbeBrickPoolCPU) and the bake's own analysis use. Size and PositionOffset only
+        // describe the next bake; a volume with no usable baked box falls back to them.
+        Vec3 bakedMin, bakedMax;
+        Mat4 bakedTransform;
+        if (probeComp->GetBakedBox(bakedMin, bakedMax, bakedTransform))
         {
-          m_drawCommand.SetProbeVolumeInverseTransform(
-              glm::inverse(owner->m_node->GetTransform(TransformationSpace::TS_WORLD)));
+          m_drawCommand.SetProbeVolumeMin(bakedMin);
+          m_drawCommand.SetProbeVolumeMax(bakedMax);
+          m_drawCommand.SetProbeVolumeInverseTransform(glm::inverse(bakedTransform));
+        }
+        else
+        {
+          m_drawCommand.SetProbeVolumeMin(probeComp->GetPositionOffsetVal() - half);
+          m_drawCommand.SetProbeVolumeMax(probeComp->GetPositionOffsetVal() + half);
+          if (const EntityPtr& owner = probeComp->OwnerEntity())
+          {
+            m_drawCommand.SetProbeVolumeInverseTransform(
+                glm::inverse(owner->m_node->GetTransform(TransformationSpace::TS_WORLD)));
+          }
         }
       }
     }

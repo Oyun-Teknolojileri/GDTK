@@ -379,22 +379,6 @@ namespace ToolKit
       // suppresses it and loads the file exactly once; otherwise a re-bake of the same file kept
       // the previous bake on screen until the scene was reopened.
       ApplyBakeFile(ResolveBakeFile());
-
-      // The bake grows Size to whole bricks at the spacing and the file is traced for that box, so
-      // the scene is saved with it. A scene left unsaved reopens with the old box, and the volume
-      // then squeezes the baked grid into it: the probes and the light slide toward its centre.
-      if (EntityPtr owner = OwnerEntity())
-      {
-        if (ScenePtr scene = owner->m_scene.lock())
-        {
-          const String file = scene->GetFile();
-          if (!file.empty() && GetSceneManager()->GetDefaultResource(Scene::StaticClass()) != file)
-          {
-            scene->Save(false);
-            TK_LOG("Light probe volume: saved '%s' with the baked box.", file.c_str());
-          }
-        }
-      }
     }
 
   } // namespace Editor

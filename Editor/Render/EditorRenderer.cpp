@@ -809,9 +809,22 @@ namespace ToolKit
           continue;
         }
 
-        view.world        = probe->m_node->GetTransform(TransformationSpace::TS_WORLD);
-        view.size         = volume->GetSizeVal();
-        view.boxMin       = volume->GetPositionOffsetVal() - view.size * 0.5f;
+        // Drawn where the shader reads them: in the box the bake was traced in once there is one,
+        // otherwise in the box the next bake would cover.
+        Vec3 bakedMin, bakedMax;
+        Mat4 bakedTransform;
+        if (view.baked && volume->GetBakedBox(bakedMin, bakedMax, bakedTransform))
+        {
+          view.world  = bakedTransform;
+          view.size   = bakedMax - bakedMin;
+          view.boxMin = bakedMin;
+        }
+        else
+        {
+          view.world  = probe->m_node->GetTransform(TransformationSpace::TS_WORLD);
+          view.size   = volume->GetSizeVal();
+          view.boxMin = volume->GetPositionOffsetVal() - view.size * 0.5f;
+        }
         view.intensity    = volume->GetIntensityVal();
         view.markerRadius = editorVolume->GetVisualiseProbeSizeVal();
         view.showStatus   = editorVolume->GetVisualiseProbeStatusVal();
