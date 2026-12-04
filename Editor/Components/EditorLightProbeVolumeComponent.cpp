@@ -9,6 +9,7 @@
 
 #include <Entity.h>
 #include <LightProbe.h>
+#include <ProbeRefine.h>
 #include <Scene.h>
 #include <Threads.h>
 #include <ToolKit.h>
@@ -169,7 +170,18 @@ namespace ToolKit
       // difference on top of them for a 2.25x larger file.
       request.quality                 = ProbeVolumeQuality::L1;
       request.cancel                  = &m_cancel;
-      request.onProgress              = [this](float progress) -> void { m_progress = progress; };
+      // The bar shows the step in flight and the status names it, so a bake with levels does not
+      // sit at a full bar while the levels trace: step 1 is the lattice, each level is a scan and a
+      // verification, and the last step writes the pool.
+      const int refineSteps           = glm::clamp(GetRefineLevelsVal(), 0, (int) ProbeBrickPool::MaxLevels);
+      const int totalSteps            = refineSteps > 0 ? 2 + 2 * refineSteps : 1;
+      const float spacing             = GetProbeSpacingVal();
+      request.onProgress              = [this, totalSteps, spacing](float progress) -> void
+      {
+        m_progress = progress;
+        std::lock_guard<std::mutex> lock(m_statusMutex);
+        m_status = Format("Step 1 of %d: lattice at %.2f m, %.0f%%", totalSteps, spacing, 100.0f * progress);
+      };
 
       // The snapshot is taken here, on the frame thread: BuildBakeScene reads engine objects, and
       // doing that from the bake thread raced the frame loop - the coefficients came back as NaN,
@@ -194,16 +206,85 @@ namespace ToolKit
                           request.bounces);
       }
 
+      const int refineLevels = glm::clamp(GetRefineLevelsVal(), 0, (int) ProbeBrickPool::MaxLevels);
+
       m_progress   = 0.0f;
       m_cancel     = false;
       m_baking     = true;
 
       // Joined by Update on the main thread, or by the destructor when the component dies first.
       m_bakeThread = std::thread(
-          [this, snapshot, request, absoluteFile, resolution]() -> void
+          [this, snapshot, request, absoluteFile, resolution, refineLevels]() -> void
           {
             LightProbeBake::BakeResult result;
-            const bool baked = LightProbeBake::TraceBakeScene(*snapshot, request, result);
+            bool baked = LightProbeBake::TraceBakeScene(*snapshot, request, result);
+
+            // The levels: the regions the lattice reads wrong are traced again at a third of the
+            // spacing, level by level, with the bake's own samples, and kept as finer bricks.
+            size_t levelBricks = 0;
+            if (baked && refineLevels > 0 && !m_cancel.load())
+            {
+              m_progress = 0.0f;
+
+              LightProbeBake::ProbeRefineParams refine;
+              refine.levels     = refineLevels;
+              refine.split      = (int) ProbeBrickPool::LevelSplit;
+              refine.cancel     = &m_cancel;
+              const int steps   = 2 + 2 * refineLevels;
+              refine.onProgress = [this, steps](const LightProbeBake::ProbeRefineProgress& progress) -> void
+              {
+                m_progress = progress.progress;
+
+                String step;
+                switch (progress.stage)
+                {
+                case LightProbeBake::ProbeRefineStage::Scan:
+                  step = Format("Step %d of %d: level %d of %d at %.2f m, scanning %zu of %zu bricks, %.0f%%",
+                                2 * progress.level,
+                                steps,
+                                progress.level,
+                                progress.levels,
+                                progress.spacing,
+                                progress.done,
+                                progress.total,
+                                100.0f * progress.progress);
+                  break;
+                case LightProbeBake::ProbeRefineStage::Verify:
+                  step = Format("Step %d of %d: level %d of %d at %.2f m, tracing region %zu of %zu, %.0f%%",
+                                2 * progress.level + 1,
+                                steps,
+                                progress.level,
+                                progress.levels,
+                                progress.spacing,
+                                glm::min(progress.done + 1, progress.total),
+                                progress.total,
+                                100.0f * progress.progress);
+                  break;
+                case LightProbeBake::ProbeRefineStage::Write:
+                  step = Format("Step %d of %d: writing %zu level bricks into the pool", steps, steps, progress.total);
+                  break;
+                }
+
+                std::lock_guard<std::mutex> lock(m_statusMutex);
+                m_status = step;
+              };
+
+              ProbeBrickPool refined;
+              refine.output = &refined;
+
+              LightProbeBake::ProbeRefineReport report;
+              String refineError;
+              if (LightProbeBake::AnalyzeProbeRefinement(*snapshot, request, result, refine, report, refineError))
+              {
+                result.bricks = std::move(refined);
+                levelBricks   = report.addedBricks;
+              }
+              else
+              {
+                baked        = false;
+                result.error = refineError;
+              }
+            }
 
             bool saved       = false;
             if (baked)
@@ -228,7 +309,7 @@ namespace ToolKit
             else
             {
               m_status = Format("Baked %ux%ux%u probes in %.1f s (%u traced, %u filled, %u of %zu "
-                                "bricks slotted, %.1f of %.1f MB).",
+                                "bricks slotted, %zu level bricks, %.1f of %.1f MB).",
                                 resolution.x,
                                 resolution.y,
                                 resolution.z,
@@ -237,6 +318,7 @@ namespace ToolKit
                                 result.filledProbes,
                                 result.slottedBricks,
                                 result.bricks.BrickCount(),
+                                levelBricks,
                                 (double) result.bricks.PoolBytes() / (1024.0 * 1024.0),
                                 (double) request.memoryBudgetBytes / (1024.0 * 1024.0));
             }
@@ -297,6 +379,22 @@ namespace ToolKit
       // suppresses it and loads the file exactly once; otherwise a re-bake of the same file kept
       // the previous bake on screen until the scene was reopened.
       ApplyBakeFile(ResolveBakeFile());
+
+      // The bake grows Size to whole bricks at the spacing and the file is traced for that box, so
+      // the scene is saved with it. A scene left unsaved reopens with the old box, and the volume
+      // then squeezes the baked grid into it: the probes and the light slide toward its centre.
+      if (EntityPtr owner = OwnerEntity())
+      {
+        if (ScenePtr scene = owner->m_scene.lock())
+        {
+          const String file = scene->GetFile();
+          if (!file.empty() && GetSceneManager()->GetDefaultResource(Scene::StaticClass()) != file)
+          {
+            scene->Save(false);
+            TK_LOG("Light probe volume: saved '%s' with the baked box.", file.c_str());
+          }
+        }
+      }
     }
 
   } // namespace Editor

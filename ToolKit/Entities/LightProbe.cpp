@@ -100,6 +100,7 @@ namespace ToolKit
     SetBakeBouncesVal(probe->GetBakeBouncesVal());
     SetBakeSeedVal(probe->GetBakeSeedVal());
     SetBakeDenoiseVal(probe->GetBakeDenoiseVal());
+    SetRefineLevelsVal(probe->GetRefineLevelsVal());
     SetIntensityVal(probe->GetIntensityVal());
     SetAmbientOcclusionStrengthVal(probe->GetAmbientOcclusionStrengthVal());
     SetDirectionalStrengthVal(probe->GetDirectionalStrengthVal());
@@ -130,6 +131,7 @@ namespace ToolKit
     probe->SetBakeBouncesVal(GetBakeBouncesVal());
     probe->SetBakeSeedVal(GetBakeSeedVal());
     probe->SetBakeDenoiseVal(GetBakeDenoiseVal());
+    probe->SetRefineLevelsVal(GetRefineLevelsVal());
     probe->SetIntensityVal(GetIntensityVal());
     probe->SetAmbientOcclusionStrengthVal(GetAmbientOcclusionStrengthVal());
     probe->SetDirectionalStrengthVal(GetDirectionalStrengthVal());
@@ -166,6 +168,12 @@ namespace ToolKit
     BakeSeed_Define(0, category, priority, true, true, {false, true, 0.0f, 1000000.0f, 1.0f});
 
     BakeDenoise_Define(2, category, priority, true, true, {false, true, 0.0f, 8.0f, 1.0f});
+    RefineLevels_Define(0,
+                        category,
+                        priority,
+                        true,
+                        true,
+                        {false, true, 0.0f, (float) ProbeBrickPool::MaxLevels, 1.0f});
 
     Intensity_Define(1.0f, category, priority, true, true,
                      {false, true, 0.0f, 100000.0f, 0.1f});
@@ -229,6 +237,7 @@ namespace ToolKit
     ParamBakeBounces().m_onValueChangedFn.push_back(push);
     ParamBakeSeed().m_onValueChangedFn.push_back(push);
     ParamBakeDenoise().m_onValueChangedFn.push_back(push);
+    ParamRefineLevels().m_onValueChangedFn.push_back(push);
     ParamIntensity().m_onValueChangedFn.push_back(push);
     ParamAmbientOcclusionStrength().m_onValueChangedFn.push_back(push);
     ParamDirectionalStrength().m_onValueChangedFn.push_back(push);

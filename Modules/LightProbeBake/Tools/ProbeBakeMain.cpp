@@ -886,6 +886,97 @@ namespace ToolKit
         }
       }
 
+      // 15. Levels: a finer brick answers the cells it covers through the two level table, the base
+      // brick everything else, and both survive the .pbs round trip. The base DC term is the probe's
+      // position (cell 1); the level 1 brick's is a hundred times its own probe's position, so the x
+      // channel tells which brick answered and that its lattice is a third of the base one.
+      {
+        ProbeBrickPool levelPool;
+        String levelError;
+        bool ok = BuildProbeBrickPool(makeGrid(UVec3(8, 8, 8)), std::vector<uint16>(), levelPool, levelError);
+
+        const float fineScale = 100.0f;
+        const float fineCell  = 1.0f / (float) ProbeBrickPool::LevelSplit;
+        ProbeLevelBrick fine;
+        fine.level        = 1;
+        fine.brick        = UVec3(1, 1, 1);
+        const int slab    = (int) ProbeBrickPool::SlabSize;
+        const size_t size = (size_t) slab * slab * slab;
+        fine.texels.assign(size * 4, 0);
+        fine.l1.assign(size * 4 * ProbeBrickPool::L1Channels, 128);
+        for (int z = 0; z < slab; ++z)
+        {
+          for (int y = 0; y < slab; ++y)
+          {
+            for (int x = 0; x < slab; ++x)
+            {
+              const Vec3 probe = Vec3(fine.brick * ProbeBrickPool::BrickProbes) + Vec3((float) x, (float) y, (float) z) -
+                                 Vec3((float) ProbeBrickPool::BrickBorder);
+              const Vec3 position = (probe + Vec3(0.5f)) * fineCell;
+              const size_t at     = (((size_t) z * slab + y) * slab + x) * 4;
+              fine.texels[at + 0] = ProbeHalfFromFloat(position.x * fineScale);
+              fine.texels[at + 1] = ProbeHalfFromFloat(position.y * fineScale);
+              fine.texels[at + 2] = ProbeHalfFromFloat(position.z * fineScale);
+              fine.texels[at + 3] = PackProbeAlpha(true, 0);
+            }
+          }
+        }
+
+        ok = ok && AddProbeBrickLevels(levelPool, {fine}, levelError);
+        if (!ok)
+        {
+          printf("[selftest] FAIL: levels: %s\n", levelError.c_str());
+          failures++;
+        }
+        else
+        {
+          // Y00 times the interpolated position; x is linear in the taps whatever the side test keeps.
+          const float y00         = 0.282095f;
+          const Vec3 normal(0.0f, 1.0f, 0.0f);
+          const Vec3 inside(4.1f, 4.3f, 4.2f);
+          const Vec3 nearEdge(5.25f, 4.3f, 4.2f);
+          const Vec3 outside(1.2f, 4.3f, 4.2f);
+          expectClose("levels: x inside the level 1 brick",
+                      SampleProbeBrickPoolCPU(levelPool, inside, normal).x,
+                      inside.x * fineScale * y00,
+                      0.5f);
+          expectClose("levels: x at the level 1 brick's border",
+                      SampleProbeBrickPoolCPU(levelPool, nearEdge, normal).x,
+                      nearEdge.x * fineScale * y00,
+                      0.5f);
+          expectClose("levels: x outside the level 1 brick",
+                      SampleProbeBrickPoolCPU(levelPool, outside, normal).x,
+                      outside.x * y00,
+                      0.01f);
+
+          const std::filesystem::path path = std::filesystem::temp_directory_path() / "gdtk_probe_levels_selftest.pbs";
+          ProbeBrickPool reloaded;
+          const bool roundTrip = SaveProbeBrickPool(path.string(), levelPool) && LoadProbeBrickPool(path.string(), reloaded) &&
+                                 reloaded.refinedOf == levelPool.refinedOf &&
+                                 reloaded.refinedTable == levelPool.refinedTable && reloaded.pool == levelPool.pool &&
+                                 reloaded.l1 == levelPool.l1 && reloaded.levelCount == 1;
+          std::error_code removeError;
+          std::filesystem::remove(path, removeError);
+
+          std::vector<float> table;
+          UVec3 tableSize;
+          const bool packed = PackProbeIndirection(levelPool, table, tableSize) && table[0] == (float) (1 * 4 + 1) &&
+                              table[1] == (float) (1 * 4);
+          const std::vector<ProbeLevelBrickRef> listed = ListProbeLevelBricks(levelPool);
+          if (listed.size() != 1 || listed[0].level != 1 || listed[0].brick != UVec3(1, 1, 1) || listed[0].slot != 2)
+          {
+            printf("[selftest] FAIL: the level bricks do not list back (%zu).\n", listed.size());
+            failures++;
+          }
+          printf("[selftest] levels: %s\n", roundTrip && packed ? "passed" : "FAILED");
+          if (!roundTrip || !packed)
+          {
+            printf("[selftest] FAIL: the levels did not round trip or pack (%d %d).\n", roundTrip ? 1 : 0, packed ? 1 : 0);
+            failures++;
+          }
+        }
+      }
+
       printf("[selftest] %s\n", failures == 0 ? "passed" : "FAILED");
       return failures == 0 ? 0 : 1;
     }
@@ -1099,6 +1190,7 @@ namespace ToolKit
     double refineBudgetMB = 0.0;
     String refineReference;
     String refineWrongFile;
+    String listLevelsFile;
     bool refineOnlyOccluded = false;
     float refineArea        = -1.0f;
     float refineShare       = -1.0f;
@@ -1114,6 +1206,9 @@ namespace ToolKit
 
     /** --hide: entities left out of the bake. --pick: rays cast into the scene instead of a bake. */
     StringArray hiddenEntities;
+
+    /** --where: names whose world bounds to print, every entity whose name contains it. */
+    StringArray whereNames;
     std::vector<std::pair<Vec3, Vec3>> picks;
 
     /** --place: lattice positions to run the bake's probe placement on, x,y,z,cell each. */
@@ -1392,6 +1487,24 @@ namespace ToolKit
         }
         placements.push_back({position, cell});
       }
+      else if (flag == "--where")
+      {
+        const char* value = next("--where");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        whereNames.push_back(value);
+      }
+      else if (flag == "--list-levels")
+      {
+        const char* value = next("--list-levels");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        listLevelsFile = value;
+      }
       else if (flag == "--inspect")
       {
         const char* value = next("--inspect");
@@ -1430,6 +1543,83 @@ namespace ToolKit
              pool.boxMax.y,
              pool.boxMax.z);
 
+      // The levels: how many bricks each holds and how many of their probes carry a value. With
+      // --list-levels, every level brick's box and its uncovered probes, one line each.
+      const std::vector<ProbeLevelBrickRef> levelBricks = ListProbeLevelBricks(pool);
+      if (!levelBricks.empty())
+      {
+        FILE* list = listLevelsFile.empty() ? nullptr : std::fopen(listLevelsFile.c_str(), "w");
+        std::vector<size_t> bricksByLevel(ProbeBrickPool::MaxLevels + 1, 0);
+        std::vector<size_t> uncoveredByLevel(ProbeBrickPool::MaxLevels + 1, 0);
+        const Vec3 size = pool.boxMax - pool.boxMin;
+        for (const ProbeLevelBrickRef& brick : levelBricks)
+        {
+          uint scale = 1;
+          for (uint i = 0; i < brick.level; ++i)
+          {
+            scale *= ProbeBrickPool::LevelSplit;
+          }
+
+          const Vec3 resolution(pool.probeGrid * scale);
+          const UVec3 first = brick.brick * ProbeBrickPool::BrickProbes;
+          size_t uncovered  = 0;
+          for (uint i = 0; i < ProbeBrickPool::BrickProbes * ProbeBrickPool::BrickProbes * ProbeBrickPool::BrickProbes; ++i)
+          {
+            const UVec3 local(i % ProbeBrickPool::BrickProbes,
+                              (i / ProbeBrickPool::BrickProbes) % ProbeBrickPool::BrickProbes,
+                              i / (ProbeBrickPool::BrickProbes * ProbeBrickPool::BrickProbes));
+            Vec3 dc(0.0f);
+            bool coverage = false;
+            uint16 walls  = 0;
+            ReadProbeBrickPoolSlab(pool, brick.slot, local, dc, coverage, walls);
+            if (!coverage)
+            {
+              ++uncovered;
+              if (list != nullptr)
+              {
+                const Vec3 position = pool.boxMin + (Vec3(first + local) + Vec3(0.5f)) / resolution * size;
+                std::fprintf(list, "u %u %.4f %.4f %.4f\n", brick.level, position.x, position.y, position.z);
+              }
+            }
+          }
+
+          bricksByLevel[brick.level]    += 1;
+          uncoveredByLevel[brick.level] += uncovered;
+          if (list != nullptr)
+          {
+            const Vec3 lo = pool.boxMin + Vec3(first) / resolution * size;
+            const Vec3 hi = pool.boxMin + Vec3(first + UVec3(ProbeBrickPool::BrickProbes)) / resolution * size;
+            std::fprintf(list,
+                         "b %u %.4f %.4f %.4f %.4f %.4f %.4f %zu\n",
+                         brick.level,
+                         lo.x,
+                         lo.y,
+                         lo.z,
+                         hi.x,
+                         hi.y,
+                         hi.z,
+                         uncovered);
+          }
+        }
+
+        if (list != nullptr)
+        {
+          std::fclose(list);
+        }
+
+        for (uint level = 1; level <= ProbeBrickPool::MaxLevels; ++level)
+        {
+          if (bricksByLevel[level] > 0)
+          {
+            printf("  level %u: %zu bricks, %zu of %zu probes uncovered.\n",
+                   level,
+                   bricksByLevel[level],
+                   uncoveredByLevel[level],
+                   bricksByLevel[level] * 512);
+          }
+        }
+      }
+
       for (const std::pair<Vec3, Vec3>& sample : inspectSamples)
       {
         InspectProbeBrickPool(pool, sample.first, glm::normalize(sample.second));
@@ -1437,7 +1627,7 @@ namespace ToolKit
       return 0;
     }
 
-    if (resourceRoot.empty() || sceneFile.empty() || (outFile.empty() && picks.empty() && placements.empty()))
+    if (resourceRoot.empty() || sceneFile.empty() || (outFile.empty() && picks.empty() && placements.empty() && whereNames.empty()))
     {
       PrintUsage();
       return 1;
@@ -1527,6 +1717,35 @@ namespace ToolKit
 
       hidden->SetVisibility(false, true);
       printf("[ProbeBake] left '%s' out of the bake.\n", name.c_str());
+    }
+
+    if (!whereNames.empty())
+    {
+      for (const EntityPtr& entity : scene->GetEntities())
+      {
+        for (const String& name : whereNames)
+        {
+          if (entity->GetNameVal().find(name) == String::npos)
+          {
+            continue;
+          }
+
+          const BoundingBox box = entity->GetBoundingBox(true);
+          printf("Where '%s': (%.3f %.3f %.3f) to (%.3f %.3f %.3f).\n",
+                 entity->GetNameVal().c_str(),
+                 box.min.x,
+                 box.min.y,
+                 box.min.z,
+                 box.max.x,
+                 box.max.y,
+                 box.max.z);
+        }
+      }
+
+      if (placements.empty())
+      {
+        return 0;
+      }
     }
 
     if (!placements.empty())
@@ -1741,11 +1960,23 @@ namespace ToolKit
         refineParams.maxAddedBricks = std::max<size_t>(bricks, 1);
       }
 
+      // The pool keeps the levels when the split and depth are the ones it stores; another split is
+      // the analysis alone and the file holds the base level.
+      ProbeBrickPool refinedPool;
+      const bool writeLevels = refineSplit == (int) ProbeBrickPool::LevelSplit &&
+                               refineLevels <= (int) ProbeBrickPool::MaxLevels;
+      refineParams.output = writeLevels ? &refinedPool : nullptr;
+
       LightProbeBake::ProbeRefineReport report;
       if (!LightProbeBake::AnalyzeProbeRefinement(bakeScene, request, result, refineParams, report, error))
       {
         printf("Refinement failed: %s\n", error.c_str());
         return 1;
+      }
+
+      if (writeLevels)
+      {
+        result.bricks = std::move(refinedPool);
       }
 
       printf("Refinement over %u base bricks (%.1f MB of pool), %.1f s:\n",
@@ -1781,6 +2012,12 @@ namespace ToolKit
                100.0 * report.baseWrongArea / std::max(report.gradedArea, 1.0e-6f),
                report.compositeWrongArea,
                100.0 * report.compositeWrongArea / std::max(report.gradedArea, 1.0e-6f));
+        if (report.outputWrongArea >= 0.0f)
+        {
+          printf("    the written pool reads %.1f m2 wrong (%.2f%%).\n",
+                 report.outputWrongArea,
+                 100.0 * report.outputWrongArea / std::max(report.gradedArea, 1.0e-6f));
+        }
         for (size_t level = 0; level < report.gradedAreaByLevel.size(); ++level)
         {
           printf("    answered by level %zu: %.0f m2, %.1f m2 of it wrong (%.2f%%).\n",
@@ -1869,8 +2106,8 @@ namespace ToolKit
     std::error_code sizeError;
     const auto fileBytes = std::filesystem::file_size(outFile, sizeError);
 
-    printf("Wrote %s: %ux%ux%u probes, %u bricks (%u slotted, %u empty), %u traced, %u filled, "
-           "%u left zero, %.2f s, %.1f KB.\n",
+    printf("Wrote %s: %ux%ux%u probes, %u bricks (%u slotted, %u empty), %zu level bricks down to level %u, "
+           "%u traced, %u filled, %u left zero, %.2f s, %.1f KB.\n",
            outFile.c_str(),
            result.bricks.probeGrid.x,
            result.bricks.probeGrid.y,
@@ -1878,6 +2115,8 @@ namespace ToolKit
            (uint) result.bricks.BrickCount(),
            result.slottedBricks,
            result.emptyBricks,
+           result.bricks.UsedSlotCount() - result.bricks.SlottedBrickCount(),
+           result.bricks.levelCount,
            result.validProbes,
            result.filledProbes,
            result.invalidProbes,
@@ -1909,9 +2148,16 @@ namespace ToolKit
       return 1;
     }
 
-    if (reloaded.pool != result.bricks.pool)
+    if (reloaded.pool != result.bricks.pool || reloaded.l1 != result.bricks.l1)
     {
       printf("The written file loads back with different pool bytes.\n");
+      return 1;
+    }
+
+    if (reloaded.refinedOf != result.bricks.refinedOf || reloaded.refinedTable != result.bricks.refinedTable ||
+        reloaded.levelCount != result.bricks.levelCount)
+    {
+      printf("The written file loads back with different levels.\n");
       return 1;
     }
 

@@ -33,18 +33,45 @@
  *
  * A kept octant is a brick of the next level and the unit the next level splits again.
  *
- * This is the analysis alone: it reports what a refined bake would hold and costs, and the pool
- * format does not carry the levels yet.
+ * With ProbeRefineParams::output the kept bricks are written into the pool as levels; without it
+ * this is the analysis alone.
  */
 
 #include "LightProbeBake.h"
 
+#include <functional>
 #include <vector>
 
 namespace ToolKit
 {
   namespace LightProbeBake
   {
+
+    /** The step of a refinement a progress report is about. */
+    enum class ProbeRefineStage
+    {
+      /** Sampling the faces of every child brick and reading them in the level above. */
+      Scan,
+      /** Tracing the candidates at the finer spacing and comparing. */
+      Verify,
+      /** Copying the kept bricks into the pool. */
+      Write
+    };
+
+    struct ProbeRefineProgress
+    {
+      ProbeRefineStage stage = ProbeRefineStage::Scan;
+      /** The level being built, 1 for the first below the base; 0 while writing. */
+      int level              = 0;
+      int levels             = 0;
+      /** Spacing of the level being built. */
+      float spacing          = 0.0f;
+      /** 0 to 1 within the stage. */
+      float progress         = 0.0f;
+      /** Units of the stage done and in all: child bricks scanned, regions verified. */
+      size_t done            = 0;
+      size_t total           = 0;
+    };
 
     struct ProbeRefineParams
     {
@@ -122,6 +149,19 @@ namespace ToolKit
       /** With a reference, also list the points the levels read wrong. */
       bool keepWrongPoints          = false;
 
+      /**
+       * When not null, receives the base pool with every kept brick added as a level
+       * (AddProbeBrickLevels), each slab taken from the trace that verified it. Needs split ==
+       * ProbeBrickPool::LevelSplit and at most ProbeBrickPool::MaxLevels levels.
+       */
+      ProbeBrickPool* output        = nullptr;
+
+      /**
+       * Called as the refinement moves, from worker threads too, so it has to be thread safe. May be
+       * null.
+       */
+      std::function<void(const ProbeRefineProgress&)> onProgress = nullptr;
+
       /** Polled between regions. May be null. */
       std::atomic<bool>* cancel     = nullptr;
     };
@@ -187,6 +227,12 @@ namespace ToolKit
       float gradedArea         = 0.0f;
       float baseWrongArea      = 0.0f;
       float compositeWrongArea = 0.0f;
+      /**
+       * With ProbeRefineParams::output: what the written pool reads wrong through the runtime's
+       * lookup, the two level table included. It should match compositeWrongArea; a gap is a
+       * difference between the analysis and the pool, the border probes of a brick first.
+       */
+      float outputWrongArea    = -1.0f;
 
       /** The graded area and the wrong area by the level that answered, the base first. */
       std::vector<float> gradedAreaByLevel;

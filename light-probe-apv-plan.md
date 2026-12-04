@@ -26,7 +26,8 @@
 | `--selftest` coverage of the new pieces | done | `ProbeBake.exe --selftest` all pass |
 | Vulkan runtime path | written, not exercised | this tree is configured with `TK_VULKAN=OFF` |
 | Varying density: where finer levels are needed (`ProbeRefine.h`, analysis only) | done | `--refine 3 --refine-reference` on battle-min |
-| Varying density: pool format, indirection, shader, seams | open | section 9 |
+| Varying density: levels in the pool (`.pbs` version 4), two level indirection, shader and CPU mirror | done | `--selftest` levels; battle-min written pool grades as the analysis (1.65 vs 1.64 percent) |
+| Varying density: seams between levels, editor walkthrough | open | section 9 |
 
 ---
 
@@ -86,7 +87,23 @@ poolGrid.x/y/z
 transform[16], boxMin[3], boxMax[3]
 uint64 brickCount, uint32 indirection[brickCount]
 uint64 poolTexelCount, uint16 pool[poolTexelCount * 4]
+l1Grid.x/y/z, uint8 l1[l1Grid * SlabSize^3 * 4]                      (version 3)
+levelSplit (3), levelCount, uint64 n, uint32 refinedOf[n],           (version 4)
+uint64 m, uint32 refinedTable[m]
 ```
+
+Levels (version 4, version 3 files load as pools without levels). A finer brick is an ordinary
+bordered slab in the same pool, a third of the spacing of the level above (`LevelSplit`), at most
+`MaxLevels` (3) deep. The table that finds it is two levels deep: `refinedOf[b]` is 0 for a base
+brick read as it is, else `offset * 4 + depth`; the sub table at `offset` is a header (the base
+brick's own entry, `(slot + 1) * 4`) followed by `n^3` entries, `n = 3^depth`, each
+`(slot + 1) * 4 + level` for the finest brick covering that cell of the base brick. On the GPU
+(`PackProbeIndirection`) the base entries and the sub tables are one linear R32F array laid into a
+cube rounded 3D texture; a refined base entry becomes `(brickCount + offset) * 4 + depth`, the
+texture index of its header. A lookup is at most two dependent fetches, and the table only grows
+where the volume is refined (a flat table at 0.1 m would be 27^3 entries per 2.7 m base brick).
+After the fetch, the lookup runs the same code on the level's lattice; a brick reached through the
+corner fallback is read at its own level.
 
 `poolGrid` is the cube rounded packing of the slotted brick count
 (`PackProbeBrickPoolGrid`), so the pool texture is `poolGrid * SlabSize` on each axis. The file is
@@ -302,7 +319,9 @@ Older `.pbs` files in a project are refused by the version check and must be re-
 - The `feature/light-probe-apv` ladder (levels, budget, streaming) is not part of this slice and was
   not merged. If it returns, it has to be rebuilt on top of this pool, not beside it.
 - Varying density. `LightProbeBake::AnalyzeProbeRefinement` (`ProbeRefine.h`) decides where finer
-  levels go and reports what they hold; the pool still stores the base level only. Default: three
+  levels go and, with `ProbeRefineParams::output`, writes them into the pool (`AddProbeBrickLevels`),
+  each slab copied from the trace that verified it. `ProbeBake --refine 3` and the volume's
+  `RefineLevels` setting bake them. Default: three
   levels of thirds (2.7 / 0.9 / 0.3 / 0.1 m). Each level samples the visible faces of each child
   brick, traces the candidates at the finer spacing (128 paths, which picks the same bricks as 512)
   and keeps a child where 0.25 m2 or 20 percent of its faces read differently (more than 0.08 and
@@ -310,8 +329,13 @@ Older `.pbs` files in a project are refused by the version check and must be re-
   bake of `battle-min.scene` (`--refine-reference`, region 16 x 14 x 16 m): 1.6 percent of the faces
   read wrong at 6.8 MB, against 9 percent for a fixed 0.6 m lattice at 3.5 MB. The rest is mostly
   10-15 cm gaps (a beam under a ceiling) the 0.1 m level reads right but the keep rule finds too
-  small. Next: a single indirection at the finest brick granularity (slot + level), the shader and
-  CPU mirror, and seams (a fine brick's outer layer taken from the coarse interpolation where the
-  two agree). Streaming later, the format kept ready for it.
+  small. Next: seams (a fine brick's outer layer taken from the coarse interpolation where the
+  two agree) and the editor walkthrough. Streaming later; the base brick is the natural unit, since
+  its sub table and slabs travel together.
   Diagnostics: `--refine-report` (kept bricks), `--refine-wrong` (wrong points), `--place x,y,z,cell`
-  (the bake's placement verdict for one lattice position).
+  (the bake's placement verdict for one lattice position), `--inspect <pbs> --list-levels <file>`
+  (every level brick and its uncovered probes), `--where <name>` (world bounds of entities).
+  Editor: the bake reports each step (lattice, then scan and trace per level, then the write) with
+  its own progress, VisualiseProbe draws the level bricks on their own lattices (blue in the status
+  view), and a finished bake saves the scene, because the bake grows Size and a scene reopened with
+  the old box squeezes the grid into it - the probes and their light slide toward its centre.

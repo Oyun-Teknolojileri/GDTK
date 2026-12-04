@@ -69,6 +69,9 @@ namespace ToolKit
     TKDeclareParam(int, BakeSeed);
     TKDeclareParam(int, BakeDenoise);
 
+    /** Finer levels the bake adds where the lattice reads a surface wrong. See the component. */
+    TKDeclareParam(int, RefineLevels);
+
     TKDeclareParam(float, Intensity);
     TKDeclareParam(float, AmbientOcclusionStrength);
 

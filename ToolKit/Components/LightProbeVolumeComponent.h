@@ -233,6 +233,13 @@ namespace ToolKit
     /** Grid relaxation passes after tracing; 0 keeps the raw samples. */
     TKDeclareParam(int, BakeDenoise);
 
+    /**
+     * Finer levels the bake may add where the lattice reads a surface wrong, each a third of the
+     * spacing above it: 3 takes a 2.7 m spacing down to 0.1 m around detail. 0 bakes the lattice
+     * alone. Every level traces its candidate regions again, so it costs bake time.
+     */
+    TKDeclareParam(int, RefineLevels);
+
     /** Fits Size and PositionOffset to the scene bounds. Also on the LightProbe entity. */
     TKDeclareParam(VariantCallback, FitToScene);
 

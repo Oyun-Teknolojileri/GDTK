@@ -224,6 +224,13 @@ namespace ToolKit
                        true,
                        {false, true, 0.0f, 8.0f, 1.0f});
 
+    RefineLevels_Define(0,
+                        LightProbeVolumeCategory.Name,
+                        LightProbeVolumeCategory.Priority,
+                        true,
+                        true,
+                        {false, true, 0.0f, (float) ProbeBrickPool::MaxLevels, 1.0f});
+
     LightProbeVolumeComponentWeakPtr weakSelf = Self<LightProbeVolumeComponent>();
     FitToScene_Define(
         [weakSelf]() -> void
@@ -435,7 +442,20 @@ namespace ToolKit
     const ProbeBrickPool& bricks = m_bricks;
     const UVec3 poolSize         = bricks.PoolTextureSize();
     const UVec3 l1Size           = bricks.L1TextureSize();
-    const UVec3 brickGrid        = bricks.brickGrid;
+
+    // The indirection is a linear table (base entries, then the levels' sub tables) laid into a
+    // cube rounded 3D texture; see PackProbeIndirection.
+    std::vector<float> slots;
+    UVec3 brickGrid(0);
+    if (!PackProbeIndirection(bricks, slots, brickGrid))
+    {
+      GetLogger()->Log(LogType::Error,
+                       "Light probe volume: the indirection of %zu bricks and %zu level entries does not fit "
+                       "exact floats.",
+                       bricks.BrickCount(),
+                       bricks.refinedTable.size());
+      return false;
+    }
 
     // The pool and the indirection are 3D textures now, so their sides are what has to fit. A pair
     // the device cannot hold would come back incomplete and sample black, so name the limit and
@@ -501,12 +521,6 @@ namespace ToolKit
     // The indirection is R32F on purpose. A slot above 2048 does not survive a half float - it
     // rounds to the nearest even integer and the shader reads the neighbouring brick, which shows
     // up as a checkerboard exactly one brick wide.
-    std::vector<float> slots(bricks.indirection.size());
-    for (size_t index = 0; index < slots.size(); ++index)
-    {
-      slots[index] = (float) bricks.indirection[index];
-    }
-
     TextureSettings slotSettings;
     slotSettings.Target         = GraphicTypes::Target3D;
     slotSettings.Depth          = (int) brickGrid.z;
@@ -554,10 +568,11 @@ namespace ToolKit
     // Log() rather than TK_LOG: this line is how a device build proves the 3D upload happened, so
     // it has to reach Log.txt and not only the editor console.
     GetLogger()->Log(LogType::Memo,
-                     "Light probe volume: uploaded %zu of %zu bricks as a %ux%ux%u RGBA16F pool, a "
+                     "Light probe volume: uploaded %zu of %zu bricks and %zu level bricks as a %ux%ux%u RGBA16F pool, a "
                      "%ux%ux%u RGBA8 L1 texture and a %ux%ux%u R32F indirection (%.1f MB).",
                      bricks.SlottedBrickCount(),
                      bricks.BrickCount(),
+                     bricks.UsedSlotCount() - bricks.SlottedBrickCount(),
                      poolSize.x,
                      poolSize.y,
                      poolSize.z,
@@ -567,7 +582,7 @@ namespace ToolKit
                      brickGrid.x,
                      brickGrid.y,
                      brickGrid.z,
-                     (double) (bricks.PoolBytes() + bricks.indirection.size() * sizeof(float)) / (1024.0 * 1024.0));
+                     (double) (bricks.PoolBytes() + slots.size() * sizeof(float)) / (1024.0 * 1024.0));
 
     return true;
   }

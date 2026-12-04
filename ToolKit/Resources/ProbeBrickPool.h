@@ -42,6 +42,20 @@
  * separate texture rather than another pool layer: a half float cannot hold a slot number above
  * 2048 without rounding to an even integer, which reads a neighbouring brick and shows up as a
  * checkerboard exactly one brick wide.
+ *
+ * Levels. Where the base lattice reads a surface wrong, the bake adds finer bricks: each level
+ * divides the spacing by LevelSplit (3), so a base brick splits into 27 children of 8^3 probes, and
+ * so on down to MaxLevels. A finer brick is an ordinary slab in the same pool; only the table that
+ * finds it is two levels deep:
+ *
+ * - the base table, one entry per base brick: either the brick's slab (level 0), or a sub table of
+ *   its own when some of it is refined;
+ * - a sub table splits its base brick into n^3 cells, n = LevelSplit^depth for the deepest level
+ *   in that brick, and names for every cell the finest brick that covers it and its level.
+ *
+ * A lookup therefore costs at most two dependent fetches, and the table only grows where the volume
+ * is refined: a flat table at the finest spacing would be 27^3 entries per base brick everywhere.
+ * See PackProbeIndirection for the encoding the GPU reads.
  */
 
 #include "ProbeVolume.h"
@@ -61,8 +75,17 @@ namespace ToolKit
    */
   struct TK_API ProbeBrickPool
   {
-    /** Bump when the binary layout of `SaveProbeBrickPool` changes. 3 added the L1 texture. */
-    static constexpr uint CurrentVersion = 3;
+    /**
+     * Bump when the binary layout of `SaveProbeBrickPool` changes. 3 added the L1 texture, 4 the
+     * refinement levels. Version 3 files still load, as pools without levels.
+     */
+    static constexpr uint CurrentVersion = 4;
+
+    /** Children per axis a brick splits into at each level. The shader has the same constant. */
+    static constexpr uint LevelSplit     = 3;
+
+    /** Deepest level the table can name: the level and the sub table depth travel in two bits. */
+    static constexpr uint MaxLevels      = 3;
 
     /** Probes along one axis of a brick. */
     static constexpr uint BrickProbes    = 8;
@@ -118,6 +141,23 @@ namespace ToolKit
      */
     std::vector<ubyte> l1;
 
+    /**
+     * Per base brick, in the order of `indirection`: 0 when the brick is not refined, otherwise
+     * `offset * 4 + depth`, with `offset` the brick's sub table in `refinedTable` and `depth` the
+     * deepest level in it (1..MaxLevels). Empty when the pool has no levels.
+     */
+    std::vector<uint> refinedOf;
+
+    /**
+     * The sub tables, one after the other. A sub table is a header - the base brick's own entry,
+     * `(slot + 1) * 4` - and then n^3 entries in z, y, x order, n = LevelSplit^depth, each
+     * `(slot + 1) * 4 + level` for the finest brick that covers that cell.
+     */
+    std::vector<uint> refinedTable;
+
+    /** Deepest level any brick of the pool is at; 0 without levels. */
+    uint levelCount                      = 0;
+
     size_t BrickCount() const { return (size_t) brickGrid.x * brickGrid.y * brickGrid.z; }
 
     size_t SlottedBrickCount() const;
@@ -137,8 +177,12 @@ namespace ToolKit
 
     size_t StoredBytes() const
     {
-      return indirection.size() * sizeof(uint) + pool.size() * sizeof(uint16) + l1.size();
+      return (indirection.size() + refinedOf.size() + refinedTable.size()) * sizeof(uint) +
+             pool.size() * sizeof(uint16) + l1.size();
     }
+
+    /** Slots the pool uses, base and levels: the highest slot any table names. */
+    size_t UsedSlotCount() const;
 
     bool Empty() const { return indirection.empty() || pool.empty() || l1.empty(); }
   };
@@ -232,6 +276,69 @@ namespace ToolKit
                                       Vec3& dc,
                                       bool& coverage,
                                       uint16& walls);
+
+  /**
+   * The table the shader reads, as R32F values laid out linearly (z slice major) in a 3D texture of
+   * `size`: the base table first, one entry per base brick, then the sub tables.
+   *
+   * A base entry is `(slot + 1) * 4` for a brick read at level 0, `(BrickCount() + offset) * 4 + depth`
+   * for a refined one - the index of its sub table's header in this same texture, and the depth -
+   * and 0 for no brick. Sub table entries are copied as they are. Every value is an integer below
+   * 2^24, which a float holds exactly.
+   *
+   * @return False when the table is too large for exact floats.
+   */
+  TK_API bool PackProbeIndirection(const ProbeBrickPool& pool, std::vector<float>& values, UVec3& size);
+
+  /**
+   * One probe's raw texels, for copying a probe between pools: the RGBA16F pool texel and the three
+   * RGBA8 L1 texels. Probes outside the grid are clamped to it.
+   * @return Whether the probe's brick holds a slot; an empty texel and a neutral L1 otherwise.
+   */
+  TK_API bool ReadProbeBrickPoolTexels(const ProbeBrickPool& pool,
+                                       const glm::ivec3& probe,
+                                       uint16 texel[4],
+                                       ubyte l1[ProbeBrickPool::L1Channels][4]);
+
+  /** A level brick the pool holds: its table value (slot + 1), level and place on that level's lattice. */
+  struct ProbeLevelBrickRef
+  {
+    uint slot   = 0;
+    uint level  = 0;
+    UVec3 brick = UVec3(0);
+  };
+
+  /** Every brick of the pool's levels, each once, read back from the sub tables. */
+  TK_API std::vector<ProbeLevelBrickRef> ListProbeLevelBricks(const ProbeBrickPool& pool);
+
+  /**
+   * Reads one probe of a slab by its table value (slot + 1) and its place in the brick, 0..7 per
+   * axis: the level counterpart of ReadProbeBrickPoolProbe.
+   */
+  TK_API bool ReadProbeBrickPoolSlab(const ProbeBrickPool& pool,
+                                     uint slot,
+                                     const UVec3& local,
+                                     Vec3& dc,
+                                     bool& coverage,
+                                     uint16& walls);
+
+  /** A brick a refinement adds: the level, its brick coordinates on that level's lattice, its slab. */
+  struct ProbeLevelBrick
+  {
+    uint level = 0;
+    UVec3 brick = UVec3(0);
+    /** SlabSize^3 RGBA16F texels, z, y, x order. */
+    std::vector<uint16> texels;
+    /** L1Channels slabs of SlabSize^3 RGBA8 texels, red first. */
+    std::vector<ubyte> l1;
+  };
+
+  /**
+   * Adds finer bricks to a base pool: repacks the pool and L1 textures with the new slabs after the
+   * base ones (base slots keep their numbers) and builds the sub tables. A brick whose parent is not
+   * in the pool, or that lies outside the volume, is refused.
+   */
+  TK_API bool AddProbeBrickLevels(ProbeBrickPool& pool, const std::vector<ProbeLevelBrick>& bricks, String& error);
 
   // Bake side
   //////////////////////////////////////////

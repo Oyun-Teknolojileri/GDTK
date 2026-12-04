@@ -15,6 +15,7 @@
 #include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <atomic>
 #include <memory>
 
 namespace ToolKit
@@ -378,6 +379,7 @@ namespace ToolKit
                           const std::vector<std::vector<Unit>>& levelUnits,
                           const ProbeBrickPool& reference,
                           const ProbeRefineParams& params,
+                          const ProbeBrickPool* output,
                           ProbeRefineReport& report)
       {
         const Mat4 transform = basePool.transform;
@@ -388,6 +390,7 @@ namespace ToolKit
         std::vector<float> graded(boxCount, 0.0f);
         std::vector<float> baseWrong(boxCount, 0.0f);
         std::vector<float> compositeWrong(boxCount, 0.0f);
+        std::vector<float> outputWrong(boxCount, 0.0f);
 
         const size_t levels = levelUnits.size();
         std::vector<float> gradedByLevel(boxCount * levels, 0.0f);
@@ -435,6 +438,17 @@ namespace ToolKit
                                                                              answered));
                           gradedByLevel[index * levels + answered] += area;
 
+                          if (output != nullptr)
+                          {
+                            float outputWeight = 0.0f;
+                            const float read   = MeanIrradiance(
+                                SampleProbeBrickPoolCPU(*output, point.position, point.normal, &outputWeight));
+                            if (outputWeight < MinLookupWeight || Wrong(read, truth, params))
+                            {
+                              outputWrong[index] += area;
+                            }
+                          }
+
                           graded[index] += area;
                           // A point the volume hands to the sky is as wrong as a wrong read.
                           if (baseWeight < MinLookupWeight || Wrong(base, truth, params))
@@ -473,6 +487,8 @@ namespace ToolKit
           report.gradedArea         += graded[index];
           report.baseWrongArea      += baseWrong[index];
           report.compositeWrongArea += compositeWrong[index];
+          report.outputWrongArea     = (output != nullptr ? glm::max(report.outputWrongArea, 0.0f) : -1.0f) +
+                                   (output != nullptr ? outputWrong[index] : 0.0f);
         }
       }
     } // namespace
@@ -505,6 +521,25 @@ namespace ToolKit
                        cellSize.z);
         return false;
       }
+
+      if (params.output != nullptr && (params.split != (int) ProbeBrickPool::LevelSplit ||
+                                       params.levels > (int) ProbeBrickPool::MaxLevels))
+      {
+        error = Format("The pool stores levels of %u children per axis, at most %u deep; asked for %d and %d.",
+                       ProbeBrickPool::LevelSplit,
+                       ProbeBrickPool::MaxLevels,
+                       params.split,
+                       params.levels);
+        return false;
+      }
+
+      // The kept bricks, for the output pool.
+      struct KeptBrick
+      {
+        int level = 0;
+        Unit unit;
+      };
+      std::vector<KeptBrick> keptBricks;
 
       const Mat4 transform                = basePool.transform;
       const Mat4 inverse                  = glm::inverse(transform);
@@ -550,8 +585,28 @@ namespace ToolKit
         stats.units            = (uint) units.size();
         stats.octants          = stats.units * childCount;
 
+        const auto reportProgress = [&](ProbeRefineStage stage, size_t done, size_t total, float within)
+        {
+          if (params.onProgress == nullptr)
+          {
+            return;
+          }
+
+          ProbeRefineProgress progress;
+          progress.stage    = stage;
+          progress.level    = level;
+          progress.levels   = params.levels;
+          progress.spacing  = fineCell;
+          progress.done     = done;
+          progress.total    = total;
+          progress.progress = total > 0 ? glm::clamp(((float) done + within) / (float) total, 0.0f, 1.0f) : 1.0f;
+          params.onProgress(progress);
+        };
+
         // Scan: every unit's octants, in parallel; nothing here traces a path.
         const auto scanStart   = std::chrono::steady_clock::now();
+        std::atomic<size_t> scannedUnits {0};
+        reportProgress(ProbeRefineStage::Scan, 0, units.size(), 0.0f);
         std::vector<std::vector<OctantScan>> scans(units.size(), std::vector<OctantScan>(childCount));
 
         {
@@ -577,6 +632,8 @@ namespace ToolKit
                                 FindSurfacePoints(scene, transform, inverse, scan, fineCell, scan.points);
                             ScanOctant(scene, *unit.pool, params, cell, scan);
                           }
+
+                          reportProgress(ProbeRefineStage::Scan, ++scannedUnits, units.size(), 0.0f);
                         });
         }
 
@@ -606,6 +663,7 @@ namespace ToolKit
         }
 
         size_t verified = 0;
+        reportProgress(ProbeRefineStage::Verify, 0, verifyTotal, 0.0f);
         for (size_t index = 0; index < units.size(); ++index)
         {
           std::vector<OctantScan>& unitScans = scans[index];
@@ -630,7 +688,8 @@ namespace ToolKit
           fineRequest.memoryBudgetBytes = 0;
           fineRequest.samples        = params.verifySamples > 0 ? params.verifySamples : request.samples;
           fineRequest.verbose        = false;
-          fineRequest.onProgress     = nullptr;
+          fineRequest.onProgress     = [&](float within)
+          { reportProgress(ProbeRefineStage::Verify, verified, verifyTotal, within); };
           fineRequest.cancel         = params.cancel;
 
           BakeResult fineResult;
@@ -693,6 +752,7 @@ namespace ToolKit
           }
 
           ++verified;
+          reportProgress(ProbeRefineStage::Verify, verified, verifyTotal, 0.0f);
           if (verifyTotal >= 10 && verified % (verifyTotal / 10) == 0)
           {
             TK_LOG("Probe refine: level %d, verified %zu of %zu regions, %zu octants passed.",
@@ -724,6 +784,10 @@ namespace ToolKit
           stats.wrongArea += entry.region.wrongArea;
           report.regions.push_back(entry.region);
           nextUnits.push_back(entry.next);
+          if (params.output != nullptr)
+          {
+            keptBricks.push_back({level, entry.next});
+          }
         }
 
         report.levels.push_back(stats);
@@ -734,9 +798,77 @@ namespace ToolKit
       }
       levelUnits.push_back(units);
 
+      if (params.output != nullptr)
+      {
+        if (params.onProgress != nullptr)
+        {
+          ProbeRefineProgress progress;
+          progress.stage  = ProbeRefineStage::Write;
+          progress.levels = params.levels;
+          progress.total  = keptBricks.size();
+          params.onProgress(progress);
+        }
+
+        // Each kept brick's slab, border included, out of the trace that verified it: that trace
+        // covers the brick and a margin of VerifyMarginCells around it on the brick's own lattice.
+        std::vector<ProbeLevelBrick> levelBricks(keptBricks.size());
+        const float baseBrickSize = baseCell * ProbeBrickPool::BrickProbes;
+        for (size_t index = 0; index < keptBricks.size(); ++index)
+        {
+          const KeptBrick& kept     = keptBricks[index];
+          const ProbeBrickPool& src = *kept.unit.pool;
+          const float scale         = (float) std::pow((float) ProbeBrickPool::LevelSplit, (float) kept.level);
+          const float brickSize     = baseBrickSize / scale;
+          const float fineCell      = brickSize / (float) ProbeBrickPool::BrickProbes;
+
+          ProbeLevelBrick& out = levelBricks[index];
+          out.level            = (uint) kept.level;
+          const Vec3 brick     = glm::round((kept.unit.boxMin - basePool.boxMin) / brickSize);
+          out.brick            = UVec3((uint) brick.x, (uint) brick.y, (uint) brick.z);
+
+          const Vec3 offset = glm::round((kept.unit.boxMin - src.boxMin) / fineCell);
+          const glm::ivec3 first((int) offset.x, (int) offset.y, (int) offset.z);
+
+          const int slab        = (int) ProbeBrickPool::SlabSize;
+          const size_t texels   = (size_t) slab * slab * slab;
+          out.texels.assign(texels * 4, 0);
+          out.l1.assign(texels * 4 * ProbeBrickPool::L1Channels, 128);
+          for (int z = 0; z < slab; ++z)
+          {
+            for (int y = 0; y < slab; ++y)
+            {
+              for (int x = 0; x < slab; ++x)
+              {
+                uint16 texel[4];
+                ubyte l1[ProbeBrickPool::L1Channels][4];
+                const glm::ivec3 probe = first + glm::ivec3(x, y, z) - (int) ProbeBrickPool::BrickBorder;
+                ReadProbeBrickPoolTexels(src, probe, texel, l1);
+
+                const size_t at = ((size_t) z * slab + y) * slab + x;
+                for (int c = 0; c < 4; ++c)
+                {
+                  out.texels[at * 4 + c] = texel[c];
+                  for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
+                  {
+                    out.l1[(channel * texels + at) * 4 + c] = l1[channel][c];
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        *params.output = basePool;
+        if (!AddProbeBrickLevels(*params.output, levelBricks, error))
+        {
+          error = "Writing the levels into the pool failed: " + error;
+          return false;
+        }
+      }
+
       if (params.reference != nullptr)
       {
-        GradeComposite(scene, basePool, levelUnits, *params.reference, params, report);
+        GradeComposite(scene, basePool, levelUnits, *params.reference, params, params.output, report);
       }
 
       report.addedBytes = ProbeBrickPoolBytes(report.addedBricks);

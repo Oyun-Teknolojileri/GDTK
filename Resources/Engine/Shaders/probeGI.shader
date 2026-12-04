@@ -22,8 +22,15 @@
 //
 // Three 3D textures carry the pool: the brick slabs (slot 6), the L1 term (slot 2: RGBA8, three
 // slabs per brick, one per colour channel, each the channel's L1 vector over its DC term) and one
-// R32F texel per brick cell saying which slab holds it (slot 15). Slot zero means the brick is
-// empty and the pixel falls back to the sky; that is the sparseness the pool exists for.
+// R32F table saying which slab holds a brick (slot 15). Zero means the brick is empty and the pixel
+// falls back to the sky; that is the sparseness the pool exists for.
+//
+// The table is two levels deep (PackProbeIndirection in ProbeBrickPool.h), read as a linear array
+// laid into the 3D texture. A base brick's entry is (slot + 1) * 4 for a brick read as it is, or
+// header * 4 + depth for a refined one: the header is the brick's own slab, and the n^3 entries
+// after it (n = 3^depth) name, per cell of the base brick, the finest brick covering it as
+// (slot + 1) * 4 + level. Each level divides the spacing by three; a finer brick is an ordinary
+// bordered slab in the same pool, read with the same code on its own, finer lattice.
 //
 // The samplers are NEAREST on purpose. The eight taps below are fetched with texelFetch and weighted
 // by hand, because the weight carries a coverage test, a normal side test and the walls, which a
@@ -36,6 +43,28 @@ TK_SAMPLER_BINDING(15) uniform sampler3D s_probeIndirection;
 const int PROBE_BRICK_PROBES = 8;
 const int PROBE_BRICK_SLAB   = 10;
 const int PROBE_BRICK_BORDER = 1;
+const int PROBE_LEVEL_SPLIT  = 3; // ProbeBrickPool::LevelSplit
+
+// LevelSplit to the power `exponent`, 0..3.
+int ProbeLevelScale(int exponent)
+{
+	return exponent == 0 ? 1 : (exponent == 1 ? 3 : (exponent == 2 ? 9 : 27));
+}
+
+// One entry of the indirection table, which is a linear array laid into the 3D texture.
+int ProbeIndirectionAt(int index)
+{
+	ivec3 size = textureSize(s_probeIndirection, 0);
+	ivec3 texel = ivec3(index % size.x, (index / size.x) % size.y, index / (size.x * size.y));
+	return int(texelFetch(s_probeIndirection, texel, 0).r + 0.5);
+}
+
+// The base table entry of a brick of the base lattice.
+int ProbeBaseEntry(ivec3 brick, ivec3 grid)
+{
+	ivec3 bricks = grid / PROBE_BRICK_PROBES;
+	return ProbeIndirectionAt((brick.z * bricks.y + brick.y) * bricks.x + brick.x);
+}
 
 // Which path ProbeIrradiance took for the pixel, for a volume's VisualiseGIPath view. Only the
 // ProbeGIDebug variant tracks it; in every other build the marks expand to nothing, so the view
@@ -167,6 +196,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	}
 
 	vec3 nLocal = normalize((invTransform * vec4(geoNormal, 0.0)).xyz);
+	vec3 baseRes = res;
 	vec3 cellSize = size / res;
 	float cell = min(cellSize.x, min(cellSize.y, cellSize.z));
 
@@ -186,31 +216,68 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	// border texel, which holds that neighbour's real edge probe.
 	ivec3 nearest = clamp(ivec3(round(q)), ivec3(0), grid - 1);
 	ivec3 brick = nearest / ivec3(PROBE_BRICK_PROBES);
-	int slot = int(texelFetch(s_probeIndirection, brick, 0).r + 0.5);
+	int code = ProbeBaseEntry(brick, grid);
+	bool viaCorner = false;
 
 	// The nearest probe's brick can be empty while the cell straddles a face into one the pool
 	// holds. Any corner's brick serves: the other corners are one probe away from it, inside that
 	// slab's border, so the eight taps read the same values whichever slab they come from.
-	for (int i = 0; i < 8 && slot <= 0; ++i)
+	for (int i = 0; i < 8 && code <= 0; ++i)
 	{
 		ivec3 corner = clamp(cellIndex + ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1), ivec3(0), grid - 1);
 		ivec3 cornerBrick = corner / ivec3(PROBE_BRICK_PROBES);
-		int cornerSlot = int(texelFetch(s_probeIndirection, cornerBrick, 0).r + 0.5);
-		if (cornerSlot > 0)
+		int cornerCode = ProbeBaseEntry(cornerBrick, grid);
+		if (cornerCode > 0)
 		{
 			brick = cornerBrick;
-			slot = cornerSlot;
+			code = cornerCode;
+			viaCorner = true;
 			PROBE_GI_MARK_CORNER();
 		}
 	}
 
 	PROBE_GI_MARK(PROBE_GI_NO_BRICK);
-	if (slot <= 0)
+	if (code <= 0)
 	{
 		// No brick here: the pool is sparse, so the pixel falls back to the sky. The weight has to
 		// go to zero with it, or the caller keeps the volume's occlusion while it reads the sky.
 		weight = 0.0;
 		return vec3(0.0);
+	}
+
+	// A refined base brick hands the pixel to the finest brick covering it; a brick reached through
+	// the corner fallback is read at its own level, the pixel being outside it. The rest of the
+	// lookup is the same on every level, on that level's lattice: the slab's border holds the
+	// probes one cell past the brick, so the eight taps stay inside it.
+	int slot = code >> 2;
+	int depth = code & 3;
+	int level = 0;
+	if (depth > 0)
+	{
+		int table = code >> 2;
+		slot = ProbeIndirectionAt(table) >> 2;
+		if (!viaCorner)
+		{
+			int n = ProbeLevelScale(depth);
+			vec3 t = (clamped * baseRes / float(PROBE_BRICK_PROBES) - vec3(brick)) * float(n);
+			ivec3 c = clamp(ivec3(floor(t)), ivec3(0), ivec3(n - 1));
+			int entry = ProbeIndirectionAt(table + 1 + (c.z * n + c.y) * n + c.x);
+			slot = entry >> 2;
+			level = entry & 3;
+			if (level > 0)
+			{
+				int scale = ProbeLevelScale(level);
+				brick = brick * scale + c / (n / scale);
+				res = baseRes * float(scale);
+				grid = ivec3(res);
+				cell /= float(scale);
+
+				ivec3 first = brick * PROBE_BRICK_PROBES;
+				q = clamp(clamped * res - 0.5, vec3(0.0), res - 1.0);
+				cellIndex = clamp(ivec3(floor(q)), first - 1, first + PROBE_BRICK_PROBES - 1);
+				frac = clamp(q - vec3(cellIndex), 0.0, 1.0);
+			}
+		}
 	}
 
 	PROBE_GI_MARK(PROBE_GI_DIRECT);

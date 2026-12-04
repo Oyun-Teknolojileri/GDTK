@@ -682,6 +682,24 @@ namespace ToolKit
       const Vec3 TracedProbeColor(0.10f, 0.85f, 0.20f);
       const Vec3 InvalidProbeColor(0.95f, 0.15f, 0.15f);
 
+      /** Status colour of a covered probe of a refinement level, so the levels stand out from the base. */
+      const Vec3 LevelProbeColor(0.15f, 0.55f, 1.0f);
+
+      /** A level marker's radius at most this share of its own spacing. */
+      constexpr float LevelMarkerFraction = 0.3f;
+
+      /** LevelSplit to the power `level`: how much finer a level's lattice is than the base. */
+      uint ProbeLevelScale(uint level)
+      {
+        uint scale = 1;
+        for (uint i = 0; i < level; ++i)
+        {
+          scale *= ProbeBrickPool::LevelSplit;
+        }
+
+        return scale;
+      }
+
       /**
        * Colour of a baked probe: the DC term of its spherical harmonics, read back out of the pool.
        *
@@ -736,6 +754,9 @@ namespace ToolKit
         size_t volume = 0;
         UVec3 brick;
         float distance2 = 0.0f;
+        /** 0 for the base lattice; a level brick is read by its table value. */
+        uint level      = 0;
+        uint slot       = 0;
       };
 
       std::vector<VolumeView> volumes;
@@ -847,6 +868,37 @@ namespace ToolKit
             }
           }
         }
+
+        // The levels' bricks, on their own finer lattices. A base brick that is refined keeps its
+        // own probes too: the lookup still reads them in the cells no finer brick covers.
+        if (view.baked)
+        {
+          for (const ProbeLevelBrickRef& level : ListProbeLevelBricks(*view.bricks))
+          {
+            const uint scale       = ProbeLevelScale(level.level);
+            const UVec3 resolution = view.resolution * scale;
+            const UVec3 first      = level.brick * brickProbes;
+            const Vec3 lo = view.boxMin + (Vec3(first) + Vec3(0.5f)) / Vec3(resolution) * view.size;
+            const Vec3 hi = view.boxMin + (Vec3(first + brickProbes) - Vec3(0.5f)) / Vec3(resolution) * view.size;
+
+            BoundingBox box;
+            for (int corner = 0; corner < 8; ++corner)
+            {
+              const Vec3 local((corner & 1) ? hi.x : lo.x, (corner & 2) ? hi.y : lo.y, (corner & 4) ? hi.z : lo.z);
+              box.UpdateBoundary(Vec3(view.world * Vec4(local, 1.0f)));
+            }
+
+            box.min -= Vec3(view.markerRadius);
+            box.max += Vec3(view.markerRadius);
+            if (FrustumBoxIntersection(frustum, box) == IntersectResult::Outside)
+            {
+              continue;
+            }
+
+            const Vec3 toCentre = box.GetCenter() - eye;
+            visible.push_back({volumeIndex, level.brick, glm::dot(toCentre, toCentre), level.level, level.slot});
+          }
+        }
       }
 
       // Nearest first, whole bricks, until the budget is spent.
@@ -863,18 +915,59 @@ namespace ToolKit
 
         const VolumeView& view = volumes[brickView.volume];
 
+        // A level's lattice is LevelSplit^level times finer, and its markers shrink with it so the
+        // points of a 0.1 m brick do not merge into one blob.
+        const uint scale         = ProbeLevelScale(brickView.level);
+        const UVec3 resolution   = view.resolution * scale;
+        const float markerRadius = brickView.level == 0
+                                       ? view.markerRadius
+                                       : glm::min(view.markerRadius,
+                                                  LevelMarkerFraction * view.size.x / (float) resolution.x);
+
         const auto pushPoint = [&](const UVec3& probe, const Vec3& color)
         {
           // The same cell centres the baker traces, so a point sits where its probe is.
-          const Vec3 uvw((probe.x + 0.5f) / (float) view.resolution.x,
-                         (probe.y + 0.5f) / (float) view.resolution.y,
-                         (probe.z + 0.5f) / (float) view.resolution.z);
+          const Vec3 uvw((probe.x + 0.5f) / (float) resolution.x,
+                         (probe.y + 0.5f) / (float) resolution.y,
+                         (probe.z + 0.5f) / (float) resolution.z);
           const Vec3 local    = view.boxMin + uvw * view.size;
           const Vec3 position = Vec3(view.world * Vec4(local, 1.0f));
 
-          samples.push_back(Vec4(position, view.markerRadius));
+          samples.push_back(Vec4(position, markerRadius));
           samples.push_back(Vec4(color, 1.0f));
         };
+
+        if (brickView.level > 0)
+        {
+          const UVec3 first = brickView.brick * brickProbes;
+          for (uint z = 0; z < brickProbes.z; ++z)
+          {
+            for (uint y = 0; y < brickProbes.y; ++y)
+            {
+              for (uint x = 0; x < brickProbes.x; ++x)
+              {
+                Vec3 dc(0.0f);
+                bool coverage = false;
+                uint16 walls  = 0;
+                ReadProbeBrickPoolSlab(*view.bricks, brickView.slot, UVec3(x, y, z), dc, coverage, walls);
+                if (!coverage)
+                {
+                  if (view.showStatus)
+                  {
+                    pushPoint(first + UVec3(x, y, z), InvalidProbeColor);
+                  }
+                  continue;
+                }
+
+                pushPoint(first + UVec3(x, y, z),
+                          view.showStatus ? LevelProbeColor
+                                          : glm::clamp(dc * (0.282095f * view.intensity), Vec3(0.0f), Vec3(1.0f)));
+              }
+            }
+          }
+
+          continue;
+        }
 
         const UVec3 first = brickView.brick * brickProbes;
         const UVec3 last  = glm::min(first + brickProbes, view.resolution);
