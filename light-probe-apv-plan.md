@@ -25,6 +25,8 @@
 | `.pgi` reader/writer and the dense upload | removed | `ProbeVolume.h` keeps only the bake's dense grid |
 | `--selftest` coverage of the new pieces | done | `ProbeBake.exe --selftest` all pass |
 | Vulkan runtime path | written, not exercised | this tree is configured with `TK_VULKAN=OFF` |
+| Varying density: where finer levels are needed (`ProbeRefine.h`, analysis only) | done | `--refine 3 --refine-reference` on battle-min |
+| Varying density: pool format, indirection, shader, seams | open | section 9 |
 
 ---
 
@@ -299,3 +301,17 @@ Older `.pbs` files in a project are refused by the version check and must be re-
   acceptance in the editor is still to be walked through on the scene at that spacing.
 - The `feature/light-probe-apv` ladder (levels, budget, streaming) is not part of this slice and was
   not merged. If it returns, it has to be rebuilt on top of this pool, not beside it.
+- Varying density. `LightProbeBake::AnalyzeProbeRefinement` (`ProbeRefine.h`) decides where finer
+  levels go and reports what they hold; the pool still stores the base level only. Default: three
+  levels of thirds (2.7 / 0.9 / 0.3 / 0.1 m). Each level samples the visible faces of each child
+  brick, traces the candidates at the finer spacing (128 paths, which picks the same bricks as 512)
+  and keeps a child where 0.25 m2 or 20 percent of its faces read differently (more than 0.08 and
+  1.8x in mean irradiance), or where the coarser level has no probe at all. Graded against a 0.075 m
+  bake of `battle-min.scene` (`--refine-reference`, region 16 x 14 x 16 m): 1.6 percent of the faces
+  read wrong at 6.8 MB, against 9 percent for a fixed 0.6 m lattice at 3.5 MB. The rest is mostly
+  10-15 cm gaps (a beam under a ceiling) the 0.1 m level reads right but the keep rule finds too
+  small. Next: a single indirection at the finest brick granularity (slot + level), the shader and
+  CPU mirror, and seams (a fine brick's outer layer taken from the coarse interpolation where the
+  two agree). Streaming later, the format kept ready for it.
+  Diagnostics: `--refine-report` (kept bricks), `--refine-wrong` (wrong points), `--place x,y,z,cell`
+  (the bake's placement verdict for one lattice position).

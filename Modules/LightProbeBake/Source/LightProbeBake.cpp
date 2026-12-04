@@ -396,15 +396,18 @@ namespace ToolKit
 
       if (resolution != requested)
       {
-        TK_LOG("Probe bake: rounded the %ux%ux%u grid up to %ux%ux%u so it divides into %u probe "
-               "bricks.",
-               requested.x,
-               requested.y,
-               requested.z,
-               resolution.x,
-               resolution.y,
-               resolution.z,
-               brickProbes);
+        if (request.verbose)
+        {
+          TK_LOG("Probe bake: rounded the %ux%ux%u grid up to %ux%ux%u so it divides into %u probe "
+                 "bricks.",
+                 requested.x,
+                 requested.y,
+                 requested.z,
+                 resolution.x,
+                 resolution.y,
+                 resolution.z,
+                 brickProbes);
+        }
       }
 
       const size_t probeCount = (size_t) resolution.x * resolution.y * resolution.z;
@@ -436,20 +439,26 @@ namespace ToolKit
         return false;
       }
 
-      TK_LOG("Probe bake: %zu probes (%ux%ux%u), %zu triangles, %zu lights, %d samples, %d bounces.",
-             probeCount,
-             resolution.x,
-             resolution.y,
-             resolution.z,
-             scene.bvh.Triangles().size(),
-             scene.lights.size(),
-             request.samples,
-             request.bounces);
+      if (request.verbose)
+      {
+        TK_LOG("Probe bake: %zu probes (%ux%ux%u), %zu triangles, %zu lights, %d samples, %d bounces.",
+               probeCount,
+               resolution.x,
+               resolution.y,
+               resolution.z,
+               scene.bvh.Triangles().size(),
+               scene.lights.size(),
+               request.samples,
+               request.bounces);
+      }
 
       if (!scene.sky.enabled)
       {
-        TK_LOG("Probe bake: the scene has no sky the baker can sample, so paths that miss "
-               "contribute nothing.");
+        if (request.verbose)
+        {
+          TK_LOG("Probe bake: the scene has no sky the baker can sample, so paths that miss "
+                 "contribute nothing.");
+        }
       }
 
       // World positions of the cell centres.
@@ -484,11 +493,14 @@ namespace ToolKit
 
       if (surfaceDistance > 0.0f)
       {
-        TK_LOG("Probe bake: tracing the probes within %.2f world units of a surface (asked %.2f, a cell "
-               "diagonal is %.2f), filling the rest from a neighbour.",
-               surfaceDistance,
-               request.traceDistance,
-               cellDiagonal);
+        if (request.verbose)
+        {
+          TK_LOG("Probe bake: tracing the probes within %.2f world units of a surface (asked %.2f, a cell "
+                 "diagonal is %.2f), filling the rest from a neighbour.",
+                 surfaceDistance,
+                 request.traceDistance,
+                 cellDiagonal);
+        }
       }
 
       // Which probes stand near a surface: a probe in open air only serves the interpolation of its
@@ -538,10 +550,13 @@ namespace ToolKit
         }
 
         result.estimatedPoolBytes = ProbeBrickPoolBytes(surfaceBricks);
-        TK_LOG("Probe bake: %zu of %zu bricks are near a surface, %.1f MB of pool.",
-               surfaceBricks,
-               (size_t) brickGrid.x * brickGrid.y * brickGrid.z,
-               (double) result.estimatedPoolBytes / (1024.0 * 1024.0));
+        if (request.verbose)
+        {
+          TK_LOG("Probe bake: %zu of %zu bricks are near a surface, %.1f MB of pool.",
+                 surfaceBricks,
+                 (size_t) brickGrid.x * brickGrid.y * brickGrid.z,
+                 (double) result.estimatedPoolBytes / (1024.0 * 1024.0));
+        }
 
         if (request.memoryBudgetBytes > 0 && result.estimatedPoolBytes > request.memoryBudgetBytes)
         {
@@ -725,28 +740,37 @@ namespace ToolKit
       const auto percent         = [probeCount](uint count) -> double
       { return probeCount > 0 ? 100.0 * (double) count / (double) probeCount : 0.0; };
 
-      TK_LOG("Probe bake: %u of %zu probes (%.1f%%) hold a position light can not be measured at: "
-             "%d rays, back face threshold %.2f, front face distance %.2f cells.",
-             result.badProbes,
-             probeCount,
-             percent(result.badProbes),
-             request.leak.rayCount,
-             request.leak.backfaceThreshold,
-             request.leak.minFrontDistance);
+      if (request.verbose)
+      {
+        TK_LOG("Probe bake: %u of %zu probes (%.1f%%) hold a position light can not be measured at: "
+               "%d rays, back face threshold %.2f, front face distance %.2f cells.",
+               result.badProbes,
+               probeCount,
+               percent(result.badProbes),
+               request.leak.rayCount,
+               request.leak.backfaceThreshold,
+               request.leak.minFrontDistance);
+      }
 
-      TK_LOG("Probe bake: pushed %u of them (%.1f%% of the grid) out of the geometry and traced them "
-             "there; %u (%.1f%% of the grid) had no position light can be measured at and are left "
-             "without a value, for the runtime to drop.",
-             result.relocatedProbes,
-             percent(result.relocatedProbes),
-             result.stillInvalidProbes,
-             percent(result.stillInvalidProbes));
+      if (request.verbose)
+      {
+        TK_LOG("Probe bake: pushed %u of them (%.1f%% of the grid) out of the geometry and traced them "
+               "there; %u (%.1f%% of the grid) had no position light can be measured at and are left "
+               "without a value, for the runtime to drop.",
+               result.relocatedProbes,
+               percent(result.relocatedProbes),
+               result.stillInvalidProbes,
+               percent(result.stillInvalidProbes));
+      }
 
-      TK_LOG("Probe bake: %u of them (%.1f%% of the grid) sat inside geometry in a cell a solid "
-             "thinner than a cell could not be pushed out of, so their far side measurement is "
-             "dropped rather than written into the near side's cell.",
-             result.buriedLatticeProbes,
-             percent(result.buriedLatticeProbes));
+      if (request.verbose)
+      {
+        TK_LOG("Probe bake: %u of them (%.1f%% of the grid) sat inside geometry in a cell a solid "
+               "thinner than a cell could not be pushed out of, so their far side measurement is "
+               "dropped rather than written into the near side's cell.",
+               result.buriedLatticeProbes,
+               percent(result.buriedLatticeProbes));
+      }
 
       // The six bit neighbour record keeps the denoise from blending
       // across geometry. Cast it from the positions the probes were traced at (not the lattice),
@@ -757,7 +781,10 @@ namespace ToolKit
       DenoiseProbes(data, request.denoiseIterations, neighbourVisible);
       if (request.denoiseIterations > 0)
       {
-        TK_LOG("Probe bake: denoised the grid with %d passes over the traced probes.", request.denoiseIterations);
+        if (request.verbose)
+        {
+          TK_LOG("Probe bake: denoised the grid with %d passes over the traced probes.", request.denoiseIterations);
+        }
       }
 
       // One walk over the grid answers "which traced probe is nearest" for every probe, and both
@@ -800,25 +827,31 @@ namespace ToolKit
       const auto endTime   = std::chrono::steady_clock::now();
       result.seconds       = std::chrono::duration_cast<std::chrono::duration<double>>(endTime - startTime).count();
 
-      TK_LOG("Probe bake: %u traced, %u filled from a neighbour, %u left zero (%u of them walled "
-             "off from every traced neighbour, %u with nothing to copy from), %.2f seconds.",
-             result.validProbes,
-             result.filledProbes,
-             result.invalidProbes,
-             fill.blocked,
-             fill.unfillable,
-             result.seconds);
+      if (request.verbose)
+      {
+        TK_LOG("Probe bake: %u traced, %u filled from a neighbour, %u left zero (%u of them walled "
+               "off from every traced neighbour, %u with nothing to copy from), %.2f seconds.",
+               result.validProbes,
+               result.filledProbes,
+               result.invalidProbes,
+               fill.blocked,
+               fill.unfillable,
+               result.seconds);
+      }
 
-      TK_LOG("Probe bake: packed %u of %zu bricks into a %ux%ux%u pool (%u bricks left empty), "
-             "%.1f KB dense grid, %.1f KB pool.",
-             result.slottedBricks,
-             result.bricks.BrickCount(),
-             result.bricks.poolGrid.x,
-             result.bricks.poolGrid.y,
-             result.bricks.poolGrid.z,
-             result.emptyBricks,
-             (double) data.AllocatedBytes() / 1024.0,
-             (double) result.bricks.StoredBytes() / 1024.0);
+      if (request.verbose)
+      {
+        TK_LOG("Probe bake: packed %u of %zu bricks into a %ux%ux%u pool (%u bricks left empty), "
+               "%.1f KB dense grid, %.1f KB pool.",
+               result.slottedBricks,
+               result.bricks.BrickCount(),
+               result.bricks.poolGrid.x,
+               result.bricks.poolGrid.y,
+               result.bricks.poolGrid.z,
+               result.emptyBricks,
+               (double) data.AllocatedBytes() / 1024.0,
+               (double) result.bricks.StoredBytes() / 1024.0);
+      }
 
       return true;
     }

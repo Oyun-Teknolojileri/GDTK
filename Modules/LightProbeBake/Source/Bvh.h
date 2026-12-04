@@ -52,6 +52,13 @@ namespace ToolKit
        */
       bool AnyWithin(const Vec3& point, float distance) const;
 
+      /**
+       * Appends to `out` the index of every triangle whose bounds overlap the box. Conservative: a
+       * triangle whose bounds touch the box without the triangle itself reaching into it is listed
+       * too, and the caller rejects what it samples outside.
+       */
+      void TrianglesInBox(const Vec3& boxMin, const Vec3& boxMax, std::vector<uint>& out) const;
+
       const std::vector<Triangle>& Triangles() const { return m_triangles; }
 
       bool Empty() const { return m_triangles.empty(); }

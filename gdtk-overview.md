@@ -1109,7 +1109,9 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   diagnosis tool for a baked pool: `--inspect <pbs> --sample x,y,z,nx,ny,nz` prints the lookup at a
   point with the 4x4x4 probes around its cell (coverage, walls, value); `--pick x,y,z,dx,dy,dz` with
   `--root` and `--scene` casts a ray into the scene and, with `--inspect`, samples where it hits, so
-  a patch on a wall is found without knowing its coordinates; `--hide <name>` leaves an entity (a
+  a patch on a wall is found without knowing its coordinates; `--refine <levels>` runs the varying
+  density analysis (`ProbeRefine.h`) after a bake and `--place x,y,z,cell` prints the placement
+  verdict for one lattice position; `--hide <name>` leaves an entity (a
   marker cube placed to point at the problem) out of the bake scene.
 
   **`ProbeBrickPool` (`ProbeBrickPool.h`)** is the only probe representation the GPU sees, and the
@@ -2826,6 +2828,7 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Capture and its report tool (capture -> .rdc -> json / markdown / PNGs) | `Modules/RenderDoc/README.md` |
 | Baked probe data (dense bake grid + `.pbs` brick pool format) | `ToolKit/Resources/ProbeVolume.h`, `ToolKit/Resources/ProbeBrickPool.h` |
 | Probe bake entry point (snapshot, BVH, path tracer) | `Modules/LightProbeBake/Source/LightProbeBake.h` |
+| Probe refinement analysis (varying density levels) | `Modules/LightProbeBake/Source/ProbeRefine.h` |
 | Open work collected from the retired plan docs | `gdtk-overview.md` 16 |
 | Host / platform glue (exec paths, shortcuts, app icon) | `ToolKit/Common/PlatformHelper.h` |
 | Workspace (project and workspace management) | `Modules/Workspace/Source/Workspace.h` |

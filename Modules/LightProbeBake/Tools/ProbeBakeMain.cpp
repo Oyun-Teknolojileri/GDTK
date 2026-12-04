@@ -21,6 +21,7 @@
 #include "BakeScene.h"
 #include "Bvh.h"
 #include "PathTracer.h"
+#include "ProbeRefine.h"
 #include "ProbeValidity.h"
 #include "RenderSystem.h"
 #include "Scene.h"
@@ -911,6 +912,9 @@ namespace ToolKit
       printf("                     Cast a ray into the scene instead of baking and print the surface it hits:\n");
       printf("                     point and geometric normal. With --inspect, inspect the pool there too.\n");
       printf("                     Needs --root and --scene, not --out. May repeat.\n");
+      printf("  --place <x,y,z,cell>\n");
+      printf("                     Run the bake's probe placement at a lattice position for a cell size and\n");
+      printf("                     print the verdict. Needs --root and --scene. May repeat.\n");
       printf("  --inspect <file>   Read a baked .pbs instead of baking, and for every --sample print the\n");
       printf("                     value and the 4x4x4 probes around its cell: coverage, walls, value.\n");
       printf("                     Needs only --sample; --sample may repeat.\n");
@@ -925,6 +929,27 @@ namespace ToolKit
       printf("                     neighbour. Default 1, 0 traces them all.\n");
       printf("  --budget <MB>      Largest pool the bake may produce. Refused before tracing when the\n");
       printf("                     bricks near a surface need more. Default 0, no limit.\n");
+      printf("  --refine <levels>  After the bake, work out where finer levels (1 / split the spacing each)\n");
+      printf("                     are needed and report what they would hold and cost. The pool is\n");
+      printf("                     written at the base level only. Default 0, no analysis.\n");
+      printf("  --refine-samples <n>\n");
+      printf("                     Paths per probe the --refine verification traces. Default 128, 0 is as --samples.\n");
+      printf("  --refine-split <n> Children per axis a brick splits into, 2 or 3. Default 3.\n");
+      printf("  --refine-area <m2> Wrong face area that keeps a finer octant. Default 0.25.\n");
+      printf("  --refine-share <s> Share of an octant's faces read wrong that keeps it too. Default 0.2.\n");
+      printf("  --refine-occluded  Verify only the octants whose lookup reads a probe it can not see.\n");
+      printf("  --refine-reference <file>\n");
+      printf("                     A .pbs of the same volume at a fine spacing: grade the base and the levels\n");
+      printf("                     against it and report the face area each reads wrong.\n");
+      printf("  --refine-wrong <path>\n");
+      printf("                     With --refine-reference, list the points the levels read wrong: level,\n");
+      printf("                     position, normal, the value read, the reference's.\n");
+      printf("  --refine-budget <MB>\n");
+      printf("                     Most pool the levels may add; the octants that read the most surface\n");
+      printf("                     wrong are kept first. Default 0, no limit.\n");
+      printf("  --refine-report <path>\n");
+      printf("                     Write the regions --refine keeps, one per line: level, box min,\n");
+      printf("                     box max (volume space), points, wrong points, wrong area.\n");
     }
 
     /**
@@ -1067,6 +1092,18 @@ namespace ToolKit
     LightProbeBake::BakeRequest request;
     bool boxGiven = false;
 
+    /** --refine: levels the refinement analysis looks at, and where its regions are written. */
+    int refineLevels = 0;
+    int refineSamples = 128;
+    int refineSplit   = 3;
+    double refineBudgetMB = 0.0;
+    String refineReference;
+    String refineWrongFile;
+    bool refineOnlyOccluded = false;
+    float refineArea        = -1.0f;
+    float refineShare       = -1.0f;
+    String refineReportFile;
+
     Vec3 samplePosition(0.0f);
     Vec3 sampleNormal(0.0f, 1.0f, 0.0f);
     bool sampleGiven = false;
@@ -1078,6 +1115,9 @@ namespace ToolKit
     /** --hide: entities left out of the bake. --pick: rays cast into the scene instead of a bake. */
     StringArray hiddenEntities;
     std::vector<std::pair<Vec3, Vec3>> picks;
+
+    /** --place: lattice positions to run the bake's probe placement on, x,y,z,cell each. */
+    std::vector<std::pair<Vec3, float>> placements;
 
     /** Probe spacing to bake at; zero keeps --res. */
     float spacing    = 0.0f;
@@ -1139,6 +1179,82 @@ namespace ToolKit
           printf("--res expects x,y,z.\n");
           return 1;
         }
+      }
+      else if (flag == "--refine")
+      {
+        const char* value = next("--refine");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        refineLevels = std::max(0, std::atoi(value));
+      }
+      else if (flag == "--refine-samples")
+      {
+        const char* value = next("--refine-samples");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        refineSamples = std::max(0, std::atoi(value));
+      }
+      else if (flag == "--refine-split")
+      {
+        const char* value = next("--refine-split");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        refineSplit = std::max(2, std::atoi(value));
+      }
+      else if (flag == "--refine-area" || flag == "--refine-share")
+      {
+        const char* value = next(flag.c_str());
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        (flag == "--refine-area" ? refineArea : refineShare) = std::max(0.0f, (float) std::atof(value));
+      }
+      else if (flag == "--refine-occluded")
+      {
+        refineOnlyOccluded = true;
+      }
+      else if (flag == "--refine-wrong")
+      {
+        const char* value = next("--refine-wrong");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        refineWrongFile = value;
+      }
+      else if (flag == "--refine-reference")
+      {
+        const char* value = next("--refine-reference");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        refineReference = value;
+      }
+      else if (flag == "--refine-budget")
+      {
+        const char* value = next("--refine-budget");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        refineBudgetMB = std::max(0.0, std::atof(value));
+      }
+      else if (flag == "--refine-report")
+      {
+        const char* value = next("--refine-report");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        refineReportFile = value;
       }
       else if (flag == "--budget")
       {
@@ -1263,6 +1379,19 @@ namespace ToolKit
         }
         picks.push_back({origin, glm::normalize(direction)});
       }
+      else if (flag == "--place")
+      {
+        const char* value = next("--place");
+        Vec3 position(0.0f);
+        float cell = 0.0f;
+        if (value == nullptr || std::sscanf(value, "%f,%f,%f,%f", &position.x, &position.y, &position.z, &cell) != 4 ||
+            cell <= 0.0f)
+        {
+          printf("--place expects x,y,z,cell with a positive cell.\n");
+          return 1;
+        }
+        placements.push_back({position, cell});
+      }
       else if (flag == "--inspect")
       {
         const char* value = next("--inspect");
@@ -1280,7 +1409,7 @@ namespace ToolKit
       }
     }
 
-    if (!inspectFile.empty() && picks.empty())
+    if (!inspectFile.empty() && picks.empty() && placements.empty())
     {
       ProbeBrickPool pool;
       if (!LoadProbeBrickPool(inspectFile, pool))
@@ -1308,7 +1437,7 @@ namespace ToolKit
       return 0;
     }
 
-    if (resourceRoot.empty() || sceneFile.empty() || (outFile.empty() && picks.empty()))
+    if (resourceRoot.empty() || sceneFile.empty() || (outFile.empty() && picks.empty() && placements.empty()))
     {
       PrintUsage();
       return 1;
@@ -1398,6 +1527,48 @@ namespace ToolKit
 
       hidden->SetVisibility(false, true);
       printf("[ProbeBake] left '%s' out of the bake.\n", name.c_str());
+    }
+
+    if (!placements.empty())
+    {
+      LightProbeBake::BakeScene bakeScene;
+      String error;
+      if (!LightProbeBake::BuildBakeScene(scene.get(), bakeScene, error))
+      {
+        printf("The scene does not flatten: %s\n", error.c_str());
+        return 1;
+      }
+
+      const LightProbeBake::ProbeLeakParams leak;
+      for (const std::pair<Vec3, float>& placement : placements)
+      {
+        const LightProbeBake::ProbePlacementResult placed =
+            LightProbeBake::PlaceProbe(bakeScene, placement.first, leak, placement.second);
+        const LightProbeBake::ProbeValidity& validity = placed.validity;
+        const char* verdict = placed.placement == LightProbeBake::ProbePlacement::Valid       ? "valid"
+                              : placed.placement == LightProbeBake::ProbePlacement::Relocated ? "relocated"
+                                                                                               : "invalid";
+        printf("Place (%.3f %.3f %.3f) cell %.3f: %s%s, moved %.3f in %d moves to (%.3f %.3f %.3f). Validity there: "
+               "back face ratio %.2f, enclosed %d, nearest front %.3f, nearest back %.3f, open %.2f.\n",
+               placement.first.x,
+               placement.first.y,
+               placement.first.z,
+               placement.second,
+               verdict,
+               placed.latticeBuried ? " (lattice buried, dropped)" : "",
+               glm::length(placed.offset),
+               placed.moves,
+               placed.position.x,
+               placed.position.y,
+               placed.position.z,
+               validity.backfaceRatio,
+               validity.enclosed ? 1 : 0,
+               validity.nearestFrontDistance,
+               validity.nearestBackfaceDistance,
+               validity.openFraction);
+      }
+
+      return 0;
     }
 
     if (!picks.empty())
@@ -1507,10 +1678,175 @@ namespace ToolKit
     request.scene = scene.get();
 
     LightProbeBake::BakeResult result;
-    if (!LightProbeBake::Bake(request, result))
+    if (refineLevels == 0)
     {
-      printf("Bake failed: %s\n", result.error.c_str());
-      return 1;
+      if (!LightProbeBake::Bake(request, result))
+      {
+        printf("Bake failed: %s\n", result.error.c_str());
+        return 1;
+      }
+    }
+    else
+    {
+      // The analysis traces the same snapshot again at finer spacings, so it is taken once here
+      // rather than inside Bake.
+      LightProbeBake::BakeScene bakeScene;
+      String error;
+      if (!LightProbeBake::BuildBakeScene(scene.get(), bakeScene, error))
+      {
+        printf("The scene does not flatten: %s\n", error.c_str());
+        return 1;
+      }
+
+      if (!LightProbeBake::TraceBakeScene(bakeScene, request, result))
+      {
+        printf("Bake failed: %s\n", result.error.c_str());
+        return 1;
+      }
+
+      LightProbeBake::ProbeRefineParams refineParams;
+      refineParams.levels        = refineLevels;
+      refineParams.verifySamples = refineSamples;
+      refineParams.split         = refineSplit;
+      refineParams.onlyOccluded  = refineOnlyOccluded;
+      if (refineArea >= 0.0f)
+      {
+        refineParams.minWrongArea = refineArea;
+      }
+      if (refineShare >= 0.0f)
+      {
+        refineParams.minWrongShare = refineShare;
+      }
+
+      ProbeBrickPool referencePool;
+      if (!refineReference.empty())
+      {
+        if (!LoadProbeBrickPool(refineReference, referencePool))
+        {
+          printf("'%s' does not load as a probe brick pool.\n", refineReference.c_str());
+          return 1;
+        }
+        refineParams.reference       = &referencePool;
+        refineParams.keepWrongPoints = !refineWrongFile.empty();
+      }
+      if (refineBudgetMB > 0.0)
+      {
+        // Bytes to bricks through the pool's own packing, so the budget is in the unit an author reads.
+        const size_t budgetBytes = (size_t) (refineBudgetMB * 1024.0 * 1024.0);
+        size_t bricks            = 0;
+        while (ProbeBrickPoolBytes(bricks + 1) <= budgetBytes)
+        {
+          ++bricks;
+        }
+        refineParams.maxAddedBricks = std::max<size_t>(bricks, 1);
+      }
+
+      LightProbeBake::ProbeRefineReport report;
+      if (!LightProbeBake::AnalyzeProbeRefinement(bakeScene, request, result, refineParams, report, error))
+      {
+        printf("Refinement failed: %s\n", error.c_str());
+        return 1;
+      }
+
+      printf("Refinement over %u base bricks (%.1f MB of pool), %.1f s:\n",
+             result.slottedBricks,
+             (double) ProbeBrickPoolBytes(result.slottedBricks) / (1024.0 * 1024.0),
+             report.seconds);
+      for (size_t level = 0; level < report.levels.size(); ++level)
+      {
+        const LightProbeBake::ProbeRefineLevel& stats = report.levels[level];
+        printf("  level %zu at %.3f: %u bricks split into %u octants, %zu surface points (%zu read a probe "
+               "they can not see), %u candidates, %u read enough wrong, %u kept (%.1f m2 wrong), %zu probes traced, "
+               "scan %.1f s, verify %.1f s.\n",
+               level + 1,
+               stats.spacing,
+               stats.units,
+               stats.octants,
+               stats.points,
+               stats.flaggedPoints,
+               stats.candidates,
+               stats.passed,
+               stats.kept,
+               stats.wrongArea,
+               stats.tracedProbes,
+               stats.scanSeconds,
+               stats.verifySeconds);
+      }
+      if (refineParams.reference != nullptr)
+      {
+        printf("  graded %.0f m2 of faces against the reference: base reads %.1f m2 wrong (%.2f%%), with the "
+               "levels %.1f m2 (%.2f%%).\n",
+               report.gradedArea,
+               report.baseWrongArea,
+               100.0 * report.baseWrongArea / std::max(report.gradedArea, 1.0e-6f),
+               report.compositeWrongArea,
+               100.0 * report.compositeWrongArea / std::max(report.gradedArea, 1.0e-6f));
+        for (size_t level = 0; level < report.gradedAreaByLevel.size(); ++level)
+        {
+          printf("    answered by level %zu: %.0f m2, %.1f m2 of it wrong (%.2f%%).\n",
+                 level,
+                 report.gradedAreaByLevel[level],
+                 report.wrongAreaByLevel[level],
+                 100.0 * report.wrongAreaByLevel[level] / std::max(report.gradedAreaByLevel[level], 1.0e-6f));
+        }
+      }
+      printf("  adds %zu bricks, %.1f MB on their own; base plus levels %.1f MB.\n",
+             report.addedBricks,
+             (double) report.addedBytes / (1024.0 * 1024.0),
+             (double) ProbeBrickPoolBytes(result.slottedBricks + report.addedBricks) / (1024.0 * 1024.0));
+
+      if (!refineWrongFile.empty())
+      {
+        FILE* file = std::fopen(refineWrongFile.c_str(), "w");
+        if (file == nullptr)
+        {
+          printf("Could not write '%s'.\n", refineWrongFile.c_str());
+          return 1;
+        }
+
+        for (const LightProbeBake::ProbeGradedPoint& point : report.wrongPoints)
+        {
+          std::fprintf(file,
+                       "%d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n",
+                       point.level,
+                       point.position.x,
+                       point.position.y,
+                       point.position.z,
+                       point.normal.x,
+                       point.normal.y,
+                       point.normal.z,
+                       point.read,
+                       point.truth);
+        }
+        std::fclose(file);
+      }
+
+      if (!refineReportFile.empty())
+      {
+        FILE* file = std::fopen(refineReportFile.c_str(), "w");
+        if (file == nullptr)
+        {
+          printf("Could not write '%s'.\n", refineReportFile.c_str());
+          return 1;
+        }
+
+        for (const LightProbeBake::ProbeRefinedRegion& region : report.regions)
+        {
+          std::fprintf(file,
+                       "%d %.4f %.4f %.4f %.4f %.4f %.4f %u %u %.3f\n",
+                       region.level,
+                       region.boxMin.x,
+                       region.boxMin.y,
+                       region.boxMin.z,
+                       region.boxMax.x,
+                       region.boxMax.y,
+                       region.boxMax.z,
+                       region.points,
+                       region.wrongPoints,
+                       region.wrongArea);
+        }
+        std::fclose(file);
+      }
     }
 
     // A relative output path is relative to the resource root, the same folder the scene was named

@@ -971,12 +971,29 @@ namespace ToolKit
                                const Vec3& worldPos,
                                const Vec3& geoNormal,
                                float* weightOut,
-                               float directional)
+                               float directional,
+                               ProbeSampleTaps* tapsOut)
   {
     if (weightOut != nullptr)
     {
       *weightOut = 0.0f;
     }
+
+    if (tapsOut != nullptr)
+    {
+      tapsOut->count = 0;
+    }
+
+    // Records a probe the lookup read, for a caller that asked which ones.
+    const auto recordTap = [&](const Vec3& probeLocal, float tapWeight)
+    {
+      if (tapsOut != nullptr && tapsOut->count < ProbeSampleTaps::MaxTaps)
+      {
+        tapsOut->positions[tapsOut->count] = Vec3(pool.transform * Vec4(probeLocal, 1.0f));
+        tapsOut->weights[tapsOut->count]   = tapWeight;
+        ++tapsOut->count;
+      }
+    };
 
     if (pool.Empty() || pool.indirection.size() != pool.BrickCount())
     {
@@ -1233,6 +1250,7 @@ namespace ToolKit
 
       sum       += taps[i] * tapWeight;
       weightSum += tapWeight;
+      recordTap(probeLocal, tapWeight);
     }
 
     // Weight of a probe in front of the surface against one behind it in the fallbacks below: the
@@ -1268,6 +1286,7 @@ namespace ToolKit
 
         sum       += taps[i] * tapWeight;
         weightSum += tapWeight;
+        recordTap(pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size, tapWeight);
       }
     }
 
@@ -1315,6 +1334,7 @@ namespace ToolKit
 
         sum       += tap * tapWeight;
         weightSum += tapWeight;
+        recordTap(probeLocal, tapWeight);
       }
     }
 

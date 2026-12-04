@@ -1,0 +1,748 @@
+/*
+ * Copyright (c) 2019-2026 OtSoftware
+ * This code is licensed under the GNU Lesser General Public License v3.0 (LGPL-3.0).
+ * For more information, including options for a more permissive commercial license,
+ * please visit [otsoftware.tr] or contact us at [info@otsoftare.tr].
+ */
+
+#include "ProbeRefine.h"
+
+#include "Logger.h"
+#include "Threads.h"
+
+#include <algorithm>
+#include <array>
+#include <cfloat>
+#include <chrono>
+#include <cmath>
+#include <memory>
+
+namespace ToolKit
+{
+  namespace LightProbeBake
+  {
+    namespace
+    {
+      /** Corners of a box. */
+      constexpr int BoxCorners          = 8;
+
+      /**
+       * Cells of the finer level the verification grid reaches past its brick on every side. The
+       * trace fills, denoises and borders its slabs from neighbours, and a grid that stopped at the
+       * brick's faces would read the edge of nothing there instead of the scene.
+       */
+      constexpr uint VerifyMarginCells  = 4;
+
+      /** How far off the surface the visibility ray to a probe starts, in cells of the level. */
+      constexpr float SurfaceOffsetCells = 0.02f;
+
+      /** Surface points sampled per cell sized patch of a face, about four by four. */
+      constexpr float PointsPerCellArea  = 16.0f;
+
+      /** Most points one triangle takes, so a ground triangle many cells wide stays affordable. */
+      constexpr uint MaxTriangleSamples  = 4096;
+
+      /** Most points one octant keeps. */
+      constexpr size_t MaxOctantPoints   = 2048;
+
+      /**
+       * How far, in world units, a face has to see into open space along at least one of a few
+       * directions over its hemisphere to count as visible. A face pressed against another, or the
+       * inside of a slit a couple of centimetres wide - a ceiling above the top of a beam that
+       * nearly touches it - is not on screen, and the dark it reads must not vote or grade.
+       */
+      constexpr float ExposedDistance    = 0.1f;
+
+      /** Tilt of the side rays of the exposure test off the normal. */
+      constexpr float ExposedTilt        = 0.7071f;
+
+      /** Volume weight a lookup needs for its value to count: below it the sky decides the pixel. */
+      constexpr float MinLookupWeight   = 0.5f;
+
+      struct SurfacePoint
+      {
+        Vec3 position = Vec3(0.0f);
+        /** Geometric normal, turned to face the lattice point the surface was found from. */
+        Vec3 normal   = Vec3(0.0f, 1.0f, 0.0f);
+        /** Mean irradiance the level being split gives the point. */
+        float coarse  = 0.0f;
+        /** The level being split had no value here and handed the point to the sky. */
+        bool missing  = false;
+      };
+
+      struct OctantScan
+      {
+        Vec3 boxMin = Vec3(0.0f);
+        Vec3 boxMax = Vec3(0.0f);
+        std::vector<SurfacePoint> points;
+        /** Face area each point stands for. */
+        float areaPerPoint = 0.0f;
+        uint flagged       = 0;
+      };
+
+
+      /** A brick of the level being split, and the pool that holds that level's probes around it. */
+      struct Unit
+      {
+        Vec3 boxMin = Vec3(0.0f);
+        Vec3 boxMax = Vec3(0.0f);
+        std::shared_ptr<const ProbeBrickPool> pool;
+      };
+
+      /** An octant that read enough wrong, waiting for the budget to decide. */
+      struct Passed
+      {
+        ProbeRefinedRegion region;
+        Unit next;
+      };
+
+      float MeanIrradiance(const Vec3& value) { return (value.x + value.y + value.z) / 3.0f; }
+
+      /** The shading normal the path tracer and the validity test use, geometric when it cancels out. */
+      Vec3 ShadingNormal(const Triangle& triangle, const RayHit& hit)
+      {
+        Vec3 normal = triangle.n0 * (1.0f - hit.u - hit.v) + triangle.n1 * hit.u + triangle.n2 * hit.v;
+        if (glm::length(normal) > 1.0e-6f)
+        {
+          return glm::normalize(normal);
+        }
+
+        normal = glm::cross(triangle.p1 - triangle.p0, triangle.p2 - triangle.p0);
+        return glm::length(normal) > 1.0e-6f ? glm::normalize(normal) : Vec3(0.0f, 1.0f, 0.0f);
+      }
+
+      /** How far the exposure rays look for the back of a face, in world units. */
+      constexpr float EnclosedSearchDistance = 10.0f;
+
+      /**
+       * Whether a face point can be on screen: it sees open space, ExposedDistance far, along its
+       * normal or tilted off it, and it is not inside a solid. The second matters for a face another
+       * object covers without touching it - a wall behind a crate modelled without its back - whose
+       * rays run a long way, but into the inside of the crate, where they meet the backs of its faces.
+       */
+      bool IsExposed(const BakeScene& scene, const Vec3& origin, const Vec3& normal)
+      {
+        const Vec3 helper    = std::fabs(normal.y) < 0.9f ? Vec3(0.0f, 1.0f, 0.0f) : Vec3(1.0f, 0.0f, 0.0f);
+        const Vec3 tangent   = glm::normalize(glm::cross(normal, helper));
+        const Vec3 bitangent = glm::cross(normal, tangent);
+        const Vec3 directions[] = {normal,
+                                   glm::normalize(normal * ExposedTilt + tangent * ExposedTilt),
+                                   glm::normalize(normal * ExposedTilt - tangent * ExposedTilt),
+                                   glm::normalize(normal * ExposedTilt + bitangent * ExposedTilt),
+                                   glm::normalize(normal * ExposedTilt - bitangent * ExposedTilt)};
+
+        const std::vector<Triangle>& triangles = scene.bvh.Triangles();
+        bool open                              = false;
+        int backHits                           = 0;
+        for (const Vec3& direction : directions)
+        {
+          RayHit hit;
+          if (!scene.bvh.Intersect(origin, direction, EnclosedSearchDistance, hit))
+          {
+            open = true;
+            continue;
+          }
+
+          open = open || hit.t > ExposedDistance;
+          if (glm::dot(ShadingNormal(triangles[hit.triangle], hit), direction) > 0.0f)
+          {
+            ++backHits;
+          }
+        }
+
+        // Most of the hemisphere ending on the backs of faces is the inside of a solid.
+        constexpr int EnclosedBackHits = 3;
+        return open && backHits < EnclosedBackHits;
+      }
+
+      /**
+       * The faces in the octant, sampled directly: area uniform points on every triangle that reaches
+       * into it, on the side its shading normal faces.
+       *
+       * Rays cast from the lattice used to find them, and they found what a lattice can see - the
+       * very thing the refinement is looking past. A window sill a few centimetres deep sat behind
+       * the recess's back wall for every ray from the probes outside it and was never sampled, so the
+       * one place the coarse lattice read wrong was the one place the scan did not look.
+       *
+       * A face pressed against another surface (a crate standing on the floor, a board against a
+       * wall) or at the bottom of a slit is never on screen and is skipped, or the dark it reads
+       * would vote for a refinement no pixel needs.
+       *
+       * @return The face area each point stands for.
+       */
+      float FindSurfacePoints(const BakeScene& scene,
+                             const Mat4& transform,
+                             const Mat4& inverse,
+                             const OctantScan& octant,
+                             float cell,
+                             std::vector<SurfacePoint>& out)
+      {
+        // The octant's world bounds, for the triangle query.
+        Vec3 worldMin(FLT_MAX);
+        Vec3 worldMax(-FLT_MAX);
+        for (int corner = 0; corner < BoxCorners; ++corner)
+        {
+          const Vec3 local(corner & 1 ? octant.boxMax.x : octant.boxMin.x,
+                           corner & 2 ? octant.boxMax.y : octant.boxMin.y,
+                           corner & 4 ? octant.boxMax.z : octant.boxMin.z);
+          const Vec3 world = Vec3(transform * Vec4(local, 1.0f));
+          worldMin         = glm::min(worldMin, world);
+          worldMax         = glm::max(worldMax, world);
+        }
+
+        std::vector<uint> triangleIndices;
+        scene.bvh.TrianglesInBox(worldMin, worldMax, triangleIndices);
+
+        const std::vector<Triangle>& triangles = scene.bvh.Triangles();
+        const float density                    = PointsPerCellArea / (cell * cell);
+        float areaPerPoint                     = 1.0f / density;
+        const glm::ivec3 octantKey(glm::floor(octant.boxMin / cell));
+        const uint64 octantSeed =
+            ((uint64) (uint) octantKey.x * 73856093ULL) ^ ((uint64) (uint) octantKey.y * 19349663ULL) ^
+            ((uint64) (uint) octantKey.z * 83492791ULL);
+
+        for (const uint index : triangleIndices)
+        {
+          const Triangle& triangle = triangles[index];
+          const Vec3 cross         = glm::cross(triangle.p1 - triangle.p0, triangle.p2 - triangle.p0);
+          const float doubleArea   = glm::length(cross);
+          if (doubleArea <= 1.0e-10f)
+          {
+            continue;
+          }
+
+          const Vec3 geometric = cross / doubleArea;
+          const uint count =
+              (uint) glm::clamp(std::ceil(0.5f * doubleArea * density), 1.0f, (float) MaxTriangleSamples);
+
+          // Seeded by the triangle and the octant, so a rerun samples the same points.
+          Pcg32 rng(((uint64) index * 0x9e3779b97f4a7c15ULL) ^ octantSeed);
+
+          for (uint sample = 0; sample < count; ++sample)
+          {
+            const float root = std::sqrt(rng.NextFloat());
+            const float r2   = rng.NextFloat();
+
+            RayHit at;
+            at.u                  = root * (1.0f - r2);
+            at.v                  = root * r2;
+            const Vec3 position   = triangle.p0 * (1.0f - at.u - at.v) + triangle.p1 * at.u + triangle.p2 * at.v;
+            const Vec3 pointLocal = Vec3(inverse * Vec4(position, 1.0f));
+            if (glm::any(glm::lessThan(pointLocal, octant.boxMin)) ||
+                glm::any(glm::greaterThan(pointLocal, octant.boxMax)))
+            {
+              continue;
+            }
+
+            const Vec3 normal = glm::dot(geometric, ShadingNormal(triangle, at)) < 0.0f ? -geometric : geometric;
+
+            if (!IsExposed(scene, position + normal * (SurfaceOffsetCells * cell), normal))
+            {
+              continue;
+            }
+
+            SurfacePoint point;
+            point.position = position;
+            point.normal   = normal;
+            out.push_back(point);
+          }
+        }
+
+        // An even subset when a cluttered octant gives more than the scan needs.
+        if (out.size() > MaxOctantPoints)
+        {
+          std::vector<SurfacePoint> subset;
+          subset.reserve(MaxOctantPoints);
+          for (size_t i = 0; i < MaxOctantPoints; ++i)
+          {
+            subset.push_back(out[i * out.size() / MaxOctantPoints]);
+          }
+          areaPerPoint *= (float) out.size() / (float) MaxOctantPoints;
+          out           = std::move(subset);
+        }
+
+        return areaPerPoint;
+      }
+
+      /**
+       * Looks the octant's points up in the level being split and counts those whose lookup leans on
+       * probes they can not see, or that the level hands to the sky.
+       */
+      void ScanOctant(const BakeScene& scene,
+                      const ProbeBrickPool& pool,
+                      const ProbeRefineParams& params,
+                      float cell,
+                      OctantScan& octant)
+      {
+        std::vector<SurfacePoint> kept;
+        kept.reserve(octant.points.size());
+
+        for (SurfacePoint point : octant.points)
+        {
+          ProbeSampleTaps taps;
+          float weight      = 0.0f;
+          const Vec3 value  = SampleProbeBrickPoolCPU(pool, point.position, point.normal, &weight, 1.0f, &taps);
+          // A point the level hands to the sky is kept: it is the worst read there is - the sky's
+          // light on a ceiling in a gap the lattice has no probe in - and the next level may have one.
+          // Dropping it left the octant without the very points that made it wrong.
+          if (weight < MinLookupWeight)
+          {
+            point.missing = true;
+            ++octant.flagged;
+            kept.push_back(point);
+            continue;
+          }
+
+          point.coarse      = MeanIrradiance(value);
+
+          const Vec3 origin = point.position + point.normal * (SurfaceOffsetCells * cell);
+          float total       = 0.0f;
+          float hidden      = 0.0f;
+          for (int tap = 0; tap < taps.count; ++tap)
+          {
+            total                += taps.weights[tap];
+
+            const Vec3 toProbe    = taps.positions[tap] - origin;
+            const float distance  = glm::length(toProbe);
+            if (distance > 1.0e-4f &&
+                scene.bvh.Occluded(origin, toProbe / distance, distance, &scene.materialsPassingLight))
+            {
+              hidden += taps.weights[tap];
+            }
+          }
+
+          if (total > 0.0f && hidden > params.occludedTapShare * total)
+          {
+            ++octant.flagged;
+          }
+
+          kept.push_back(point);
+        }
+
+        octant.points = std::move(kept);
+      }
+
+      /** Side of the boxes the grading samples the volume's faces in, and the spacing its points stand for. */
+      constexpr float GradeBoxSize  = 2.4f;
+      constexpr float GradePointCell = 0.3f;
+
+      /** Whether the verification measures the octant. */
+      bool IsCandidate(const OctantScan& scan, const ProbeRefineParams& params)
+      {
+        return params.onlyOccluded ? scan.flagged > 0 : !scan.points.empty();
+      }
+
+      bool Wrong(float coarse, float fine, const ProbeRefineParams& params)
+      {
+        const float low  = glm::min(coarse, fine);
+        const float high = glm::max(coarse, fine);
+        return high - low > params.errorAbsolute && high > params.errorRatio * low;
+      }
+
+      double SecondsSince(const std::chrono::steady_clock::time_point& start)
+      {
+        return std::chrono::duration_cast<std::chrono::duration<double>>(std::chrono::steady_clock::now() - start)
+            .count();
+      }
+    } // namespace
+
+    namespace
+    {
+      /** Reads a point from the finest level that holds a brick around it, the base when none does. */
+      Vec3 SampleComposite(const std::vector<std::vector<Unit>>& levelUnits,
+                           const ProbeBrickPool& basePool,
+                           const Vec3& local,
+                           const Vec3& position,
+                           const Vec3& normal,
+                           float* weight,
+                           size_t& answered)
+      {
+        for (size_t level = levelUnits.size(); level-- > 1;)
+        {
+          for (const Unit& unit : levelUnits[level])
+          {
+            if (glm::all(glm::greaterThanEqual(local, unit.boxMin)) && glm::all(glm::lessThanEqual(local, unit.boxMax)))
+            {
+              answered = level;
+              return SampleProbeBrickPoolCPU(*unit.pool, position, normal, weight);
+            }
+          }
+        }
+
+        answered = 0;
+        return SampleProbeBrickPoolCPU(basePool, position, normal, weight);
+      }
+
+      void GradeComposite(const BakeScene& scene,
+                          const ProbeBrickPool& basePool,
+                          const std::vector<std::vector<Unit>>& levelUnits,
+                          const ProbeBrickPool& reference,
+                          const ProbeRefineParams& params,
+                          ProbeRefineReport& report)
+      {
+        const Mat4 transform = basePool.transform;
+        const Mat4 inverse   = glm::inverse(transform);
+        const glm::ivec3 boxes(glm::ceil((basePool.boxMax - basePool.boxMin) / GradeBoxSize));
+        const size_t boxCount = (size_t) boxes.x * boxes.y * boxes.z;
+
+        std::vector<float> graded(boxCount, 0.0f);
+        std::vector<float> baseWrong(boxCount, 0.0f);
+        std::vector<float> compositeWrong(boxCount, 0.0f);
+
+        const size_t levels = levelUnits.size();
+        std::vector<float> gradedByLevel(boxCount * levels, 0.0f);
+        std::vector<float> wrongByLevel(boxCount * levels, 0.0f);
+        std::vector<std::vector<ProbeGradedPoint>> wrongPoints(boxCount);
+
+        using poolstl::iota_iter;
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<size_t>(0),
+                      iota_iter<size_t>(boxCount),
+                      [&](size_t index)
+                      {
+                        const glm::ivec3 b((int) (index % boxes.x),
+                                           (int) ((index / boxes.x) % boxes.y),
+                                           (int) (index / ((size_t) boxes.x * boxes.y)));
+                        OctantScan box;
+                        box.boxMin = basePool.boxMin + Vec3(b) * GradeBoxSize;
+                        box.boxMax = glm::min(box.boxMin + Vec3(GradeBoxSize), basePool.boxMax);
+
+                        std::vector<SurfacePoint> points;
+                        const float area = FindSurfacePoints(scene, transform, inverse, box, GradePointCell, points);
+
+                        for (const SurfacePoint& point : points)
+                        {
+                          float truthWeight = 0.0f;
+                          const float truth = MeanIrradiance(
+                              SampleProbeBrickPoolCPU(reference, point.position, point.normal, &truthWeight));
+                          if (truthWeight < MinLookupWeight)
+                          {
+                            continue;
+                          }
+
+                          const Vec3 local  = Vec3(inverse * Vec4(point.position, 1.0f));
+                          float baseWeight  = 0.0f;
+                          const float base  = MeanIrradiance(
+                              SampleProbeBrickPoolCPU(basePool, point.position, point.normal, &baseWeight));
+                          float levelWeight = 0.0f;
+                          size_t answered   = 0;
+                          const float level = MeanIrradiance(SampleComposite(levelUnits,
+                                                                             basePool,
+                                                                             local,
+                                                                             point.position,
+                                                                             point.normal,
+                                                                             &levelWeight,
+                                                                             answered));
+                          gradedByLevel[index * levels + answered] += area;
+
+                          graded[index] += area;
+                          // A point the volume hands to the sky is as wrong as a wrong read.
+                          if (baseWeight < MinLookupWeight || Wrong(base, truth, params))
+                          {
+                            baseWrong[index] += area;
+                          }
+                          if (levelWeight < MinLookupWeight || Wrong(level, truth, params))
+                          {
+                            compositeWrong[index] += area;
+                            wrongByLevel[index * levels + answered] += area;
+                            if (params.keepWrongPoints)
+                            {
+                              ProbeGradedPoint graded;
+                              graded.position = point.position;
+                              graded.normal   = point.normal;
+                              graded.level    = (int) answered;
+                              graded.read     = level;
+                              graded.truth    = truth;
+                              wrongPoints[index].push_back(graded);
+                            }
+                          }
+                        }
+                      });
+
+        report.gradedAreaByLevel.assign(levels, 0.0f);
+        report.wrongAreaByLevel.assign(levels, 0.0f);
+        for (size_t index = 0; index < boxCount; ++index)
+        {
+          for (size_t level = 0; level < levels; ++level)
+          {
+            report.gradedAreaByLevel[level] += gradedByLevel[index * levels + level];
+            report.wrongAreaByLevel[level]  += wrongByLevel[index * levels + level];
+          }
+
+          report.wrongPoints.insert(report.wrongPoints.end(), wrongPoints[index].begin(), wrongPoints[index].end());
+          report.gradedArea         += graded[index];
+          report.baseWrongArea      += baseWrong[index];
+          report.compositeWrongArea += compositeWrong[index];
+        }
+      }
+    } // namespace
+
+    bool AnalyzeProbeRefinement(const BakeScene& scene,
+                                const BakeRequest& request,
+                                const BakeResult& base,
+                                const ProbeRefineParams& params,
+                                ProbeRefineReport& report,
+                                String& error)
+    {
+      const auto startTime = std::chrono::steady_clock::now();
+      report               = ProbeRefineReport {};
+
+      const ProbeBrickPool& basePool = base.bricks;
+      if (basePool.Empty() || basePool.indirection.size() != basePool.BrickCount())
+      {
+        error = "The base bake holds no bricks to refine.";
+        return false;
+      }
+
+      // The octants are cubes of the lattice, so the cells have to be.
+      const Vec3 cellSize  = (basePool.boxMax - basePool.boxMin) / Vec3(basePool.probeGrid);
+      const float baseCell = cellSize.x;
+      if (glm::abs(cellSize.y - baseCell) > 1.0e-3f * baseCell || glm::abs(cellSize.z - baseCell) > 1.0e-3f * baseCell)
+      {
+        error = Format("The base lattice is not cubic (%.4f x %.4f x %.4f cells); refinement splits cubes.",
+                       cellSize.x,
+                       cellSize.y,
+                       cellSize.z);
+        return false;
+      }
+
+      const Mat4 transform                = basePool.transform;
+      const Mat4 inverse                  = glm::inverse(transform);
+
+      // The base pool belongs to the caller; the units only borrow it.
+      const std::shared_ptr<const ProbeBrickPool> basePoolRef(std::shared_ptr<const ProbeBrickPool>(), &basePool);
+
+      std::vector<Unit> units;
+
+      // Every level's kept bricks, the base first, for the grading at the end.
+      std::vector<std::vector<Unit>> levelUnits;
+      for (uint z = 0; z < basePool.brickGrid.z; ++z)
+      {
+        for (uint y = 0; y < basePool.brickGrid.y; ++y)
+        {
+          for (uint x = 0; x < basePool.brickGrid.x; ++x)
+          {
+            const size_t index = ((size_t) z * basePool.brickGrid.y + y) * basePool.brickGrid.x + x;
+            if (basePool.indirection[index] == ProbeBrickPool::SlotNone)
+            {
+              continue;
+            }
+
+            Unit unit;
+            unit.boxMin = basePool.boxMin + Vec3((float) x, (float) y, (float) z) * (baseCell * ProbeBrickPool::BrickProbes);
+            unit.boxMax = unit.boxMin + Vec3(baseCell * ProbeBrickPool::BrickProbes);
+            unit.pool   = basePoolRef;
+            units.push_back(unit);
+          }
+        }
+      }
+
+      float cell = baseCell;
+      for (int level = 1; level <= params.levels && !units.empty(); ++level)
+      {
+        ProbeRefineLevel stats;
+        const int split        = glm::max(2, params.split);
+        const int childCount   = split * split * split;
+        const float fineCell   = cell / (float) split;
+        const float childSize  = fineCell * ProbeBrickPool::BrickProbes;
+
+        stats.spacing          = fineCell;
+        stats.units            = (uint) units.size();
+        stats.octants          = stats.units * childCount;
+
+        // Scan: every unit's octants, in parallel; nothing here traces a path.
+        const auto scanStart   = std::chrono::steady_clock::now();
+        std::vector<std::vector<OctantScan>> scans(units.size(), std::vector<OctantScan>(childCount));
+
+        {
+          using poolstl::iota_iter;
+          std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                        iota_iter<size_t>(0),
+                        iota_iter<size_t>(units.size()),
+                        [&](size_t index)
+                        {
+                          const Unit& unit = units[index];
+                          for (int child = 0; child < childCount; ++child)
+                          {
+                            OctantScan& scan = scans[index][child];
+                            const Vec3 corner((float) (child % split),
+                                              (float) ((child / split) % split),
+                                              (float) (child / (split * split)));
+                            scan.boxMin = unit.boxMin + corner * childSize;
+                            scan.boxMax = scan.boxMin + Vec3(childSize);
+
+                            // Points as dense as the level they decide, so a fine level's small
+                            // octant still holds enough of them to measure an area.
+                            scan.areaPerPoint =
+                                FindSurfacePoints(scene, transform, inverse, scan, fineCell, scan.points);
+                            ScanOctant(scene, *unit.pool, params, cell, scan);
+                          }
+                        });
+        }
+
+        for (const std::vector<OctantScan>& unitScans : scans)
+        {
+          for (const OctantScan& scan : unitScans)
+          {
+            stats.points        += scan.points.size();
+            stats.flaggedPoints += scan.flagged;
+            stats.candidates    += IsCandidate(scan, params) ? 1 : 0;
+          }
+        }
+
+        stats.scanSeconds = SecondsSince(scanStart);
+
+        // Verify: one trace at the finer spacing per unit with a candidate, sequential because the
+        // trace itself runs on the bulk pool.
+        const auto verifyStart = std::chrono::steady_clock::now();
+        std::vector<Passed> passed;
+
+        size_t verifyTotal = 0;
+        for (const std::vector<OctantScan>& unitScans : scans)
+        {
+          verifyTotal += std::any_of(unitScans.begin(), unitScans.end(), [&](const OctantScan& s) { return IsCandidate(s, params); })
+                             ? 1
+                             : 0;
+        }
+
+        size_t verified = 0;
+        for (size_t index = 0; index < units.size(); ++index)
+        {
+          std::vector<OctantScan>& unitScans = scans[index];
+          if (std::none_of(unitScans.begin(), unitScans.end(), [&](const OctantScan& s) { return IsCandidate(s, params); }))
+          {
+            continue;
+          }
+
+          if (params.cancel != nullptr && params.cancel->load())
+          {
+            error = "The refinement was cancelled.";
+            return false;
+          }
+
+          const Unit& unit           = units[index];
+
+          BakeRequest fineRequest    = request;
+          fineRequest.boxMin         = unit.boxMin - Vec3(fineCell * VerifyMarginCells);
+          fineRequest.boxMax         = unit.boxMax + Vec3(fineCell * VerifyMarginCells);
+          fineRequest.resolution     = UVec3(ProbeBrickPool::BrickProbes * split + 2 * VerifyMarginCells);
+          fineRequest.traceDistance  = request.traceDistance * (fineCell / baseCell);
+          fineRequest.memoryBudgetBytes = 0;
+          fineRequest.samples        = params.verifySamples > 0 ? params.verifySamples : request.samples;
+          fineRequest.verbose        = false;
+          fineRequest.onProgress     = nullptr;
+          fineRequest.cancel         = params.cancel;
+
+          BakeResult fineResult;
+          if (!TraceBakeScene(scene, fineRequest, fineResult))
+          {
+            error = Format("Tracing a level %d region failed: %s", level, fineResult.error.c_str());
+            return false;
+          }
+
+          stats.tracedProbes += fineResult.validProbes;
+
+          // Only the pool outlives this unit, and only when an octant is kept and splits again.
+          std::shared_ptr<const ProbeBrickPool> finePool =
+              std::make_shared<const ProbeBrickPool>(std::move(fineResult.bricks));
+
+          for (OctantScan& scan : unitScans)
+          {
+            if (!IsCandidate(scan, params))
+            {
+              continue;
+            }
+
+            uint wrong   = 0;
+            uint counted = 0;
+            for (const SurfacePoint& point : scan.points)
+            {
+              float weight     = 0.0f;
+              const Vec3 value = SampleProbeBrickPoolCPU(*finePool, point.position, point.normal, &weight);
+              if (weight < MinLookupWeight)
+              {
+                // Neither level has a value: nothing here for a finer level to fix.
+                continue;
+              }
+
+              ++counted;
+              wrong += (point.missing || Wrong(point.coarse, MeanIrradiance(value), params)) ? 1 : 0;
+            }
+
+            stats.wrongPoints    += wrong;
+            const float wrongArea = (float) wrong * scan.areaPerPoint;
+            const bool largeArea  = wrongArea >= params.minWrongArea;
+            const bool largeShare = counted > 0 && wrong >= params.minWrongPointsForShare &&
+                                    (float) wrong >= params.minWrongShare * (float) counted;
+            if (!largeArea && !largeShare)
+            {
+              continue;
+            }
+
+            Passed entry;
+            entry.region.boxMin      = scan.boxMin;
+            entry.region.boxMax      = scan.boxMax;
+            entry.region.level       = level;
+            entry.region.points      = counted;
+            entry.region.wrongPoints = wrong;
+            entry.region.wrongArea   = wrongArea;
+            entry.next.boxMin        = scan.boxMin;
+            entry.next.boxMax        = scan.boxMax;
+            entry.next.pool          = finePool;
+            passed.push_back(entry);
+          }
+
+          ++verified;
+          if (verifyTotal >= 10 && verified % (verifyTotal / 10) == 0)
+          {
+            TK_LOG("Probe refine: level %d, verified %zu of %zu regions, %zu octants passed.",
+                   level,
+                   verified,
+                   verifyTotal,
+                   passed.size());
+          }
+        }
+
+        stats.verifySeconds = SecondsSince(verifyStart);
+        stats.passed        = (uint) passed.size();
+
+        // The budget takes the octants that read the most surface wrong first.
+        std::stable_sort(passed.begin(),
+                         passed.end(),
+                         [](const Passed& a, const Passed& b) { return a.region.wrongArea > b.region.wrongArea; });
+
+        std::vector<Unit> nextUnits;
+        for (const Passed& entry : passed)
+        {
+          if (params.maxAddedBricks > 0 && report.addedBricks >= params.maxAddedBricks)
+          {
+            break;
+          }
+
+          ++stats.kept;
+          ++report.addedBricks;
+          stats.wrongArea += entry.region.wrongArea;
+          report.regions.push_back(entry.region);
+          nextUnits.push_back(entry.next);
+        }
+
+        report.levels.push_back(stats);
+
+        levelUnits.push_back(units);
+        units = std::move(nextUnits);
+        cell  = fineCell;
+      }
+      levelUnits.push_back(units);
+
+      if (params.reference != nullptr)
+      {
+        GradeComposite(scene, basePool, levelUnits, *params.reference, params, report);
+      }
+
+      report.addedBytes = ProbeBrickPoolBytes(report.addedBricks);
+      report.seconds    = SecondsSince(startTime);
+      return true;
+    }
+
+  } // namespace LightProbeBake
+} // namespace ToolKit

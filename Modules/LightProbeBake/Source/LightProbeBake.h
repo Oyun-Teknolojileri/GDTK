@@ -96,6 +96,12 @@ namespace ToolKit
        */
       ProbeLeakParams leak;
 
+      /**
+       * Whether the trace reports its progress and counts in the log. The refinement traces a small
+       * grid per region it considers, hundreds of them, and turns it off for those.
+       */
+      bool verbose                          = true;
+
       /** Polled once per probe. May be null. */
       std::atomic<bool>* cancel             = nullptr;
 

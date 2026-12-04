@@ -300,6 +300,22 @@ namespace ToolKit
   //////////////////////////////////////////
 
   /**
+   * The probes a CPU lookup read and the weight each carried, before the renormalisation. The bake
+   * uses it to ask whether a surface's lookup reads a probe it can not see, which is the leak the
+   * refinement exists to remove.
+   */
+  struct ProbeSampleTaps
+  {
+    /** The eight cell corners, or the 4x4x4 ring of the last fallback. */
+    static constexpr int MaxTaps = 64;
+
+    int count = 0;
+    /** World positions of the lattice probes, not of the positions a relocated probe was traced at. */
+    Vec3 positions[MaxTaps];
+    float weights[MaxTaps];
+  };
+
+  /**
    * CPU copy of `ProbeIrradiance` in probeGI.shader: the same indirection fetch, the same eight
    * texelFetch taps, the same manual trilinear weights, the same coverage and renormalisation.
    *
@@ -310,11 +326,13 @@ namespace ToolKit
    * @param weightOut The edge fade the shader returns as the volume weight, 0 outside the box.
    * @param directional How much of the L1 term applies, the shader's probeParams.w: 0 is the DC
    *                    term alone. geoNormal stands in for the shading normal, there is no normal map.
+   * @param tapsOut When not null, the probes the lookup read and their weights.
    */
   TK_API Vec3 SampleProbeBrickPoolCPU(const ProbeBrickPool& pool,
                                       const Vec3& worldPos,
                                       const Vec3& geoNormal,
-                                      float* weightOut  = nullptr,
-                                      float directional = 1.0f);
+                                      float* weightOut          = nullptr,
+                                      float directional         = 1.0f,
+                                      ProbeSampleTaps* tapsOut  = nullptr);
 
 } // namespace ToolKit

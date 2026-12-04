@@ -476,6 +476,49 @@ namespace ToolKit
       return false;
     }
 
+    void Bvh::TrianglesInBox(const Vec3& boxMin, const Vec3& boxMax, std::vector<uint>& out) const
+    {
+      if (m_nodes.empty())
+      {
+        return;
+      }
+
+      uint stack[TraversalStackSize];
+      int stackSize      = 0;
+      stack[stackSize++] = 0;
+
+      while (stackSize > 0)
+      {
+        const Node& node = m_nodes[stack[--stackSize]];
+        if (glm::any(glm::lessThan(node.bmax, boxMin)) || glm::any(glm::greaterThan(node.bmin, boxMax)))
+        {
+          continue;
+        }
+
+        if (node.count > 0)
+        {
+          for (uint i = node.first; i < node.first + node.count; ++i)
+          {
+            const Triangle& tri = m_triangles[m_indices[i]];
+            const Vec3 triMin   = glm::min(tri.p0, glm::min(tri.p1, tri.p2));
+            const Vec3 triMax   = glm::max(tri.p0, glm::max(tri.p1, tri.p2));
+            if (!glm::any(glm::lessThan(triMax, boxMin)) && !glm::any(glm::greaterThan(triMin, boxMax)))
+            {
+              out.push_back(m_indices[i]);
+            }
+          }
+          continue;
+        }
+
+        if (stackSize + 2 <= TraversalStackSize)
+        {
+          const uint nodeIndex = (uint) (&node - m_nodes.data());
+          stack[stackSize++]   = nodeIndex + 1;
+          stack[stackSize++]   = node.first;
+        }
+      }
+    }
+
     bool Bvh::Occluded(const Vec3& origin,
                        const Vec3& direction,
                        float tMax,
