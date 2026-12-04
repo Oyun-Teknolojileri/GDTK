@@ -1040,6 +1040,7 @@ namespace ToolKit
       printf("                     wrong are kept first. Default 0, no limit.\n");
       printf("  --refine-report <path>\n");
       printf("  --refine-weight <w>  most a wrong point weighs by its contrast (default 4, 1 = unweighted)\n");
+      printf("  --refine-concurrent <n>  regions the verification traces at once (default 4)\n");
       printf("  --refine-verified <path>  every octant the verification measured, kept or not\n");
       printf("                     Write the regions --refine keeps, one per line: level, box min,\n");
       printf("                     box max (volume space), points, wrong points, wrong area.\n");
@@ -1201,6 +1202,7 @@ namespace ToolKit
     Vec3 refineProbePoint   = Vec3(0.0f);
     float refineProbeRadius = 0.0f;
     float refineWeight      = -1.0f;
+    int refineConcurrent    = 0;
 
     Vec3 samplePosition(0.0f);
     Vec3 sampleNormal(0.0f, 1.0f, 0.0f);
@@ -1347,6 +1349,15 @@ namespace ToolKit
           return 1;
         }
         refineBudgetMB = std::max(0.0, std::atof(value));
+      }
+      else if (flag == "--refine-concurrent")
+      {
+        const char* value = next("--refine-concurrent");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        refineConcurrent = std::atoi(value);
       }
       else if (flag == "--refine-weight")
       {
@@ -1994,6 +2005,10 @@ namespace ToolKit
       if (refineWeight > 0.0f)
       {
         refineParams.maxErrorWeight = refineWeight;
+      }
+      if (refineConcurrent > 0)
+      {
+        refineParams.concurrentVerifies = refineConcurrent;
       }
       if (refineBudgetMB > 0.0)
       {

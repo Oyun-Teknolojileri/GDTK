@@ -149,6 +149,13 @@ namespace ToolKit
       int verifySamples             = 0;
 
       /**
+       * Regions the verification traces at once. Each trace spreads over the bulk pool on its own;
+       * more of them in flight fill the gaps its serial steps and small, sparse loops leave. The
+       * result does not depend on it: the verdicts are merged in region order.
+       */
+      int concurrentVerifies        = 4;
+
+      /**
        * When not null, a bake of the same volume at a fine spacing to grade the result against: the
        * faces of the whole volume are sampled, each point is read from the finest level that covers
        * it - the way the runtime will read the levels - and the surface it reads wrong is reported,

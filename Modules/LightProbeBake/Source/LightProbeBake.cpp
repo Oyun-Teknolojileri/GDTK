@@ -53,35 +53,45 @@ namespace ToolKit
       {
         const size_t probeCount = data.ProbeCount();
         data.blocked.assign(probeCount, 0);
-
-        for (size_t probe = 0; probe < probeCount; ++probe)
+        if (nearest.size() != probeCount)
         {
-          if (data.valid[probe] || probe >= positions.size() || nearest.size() != probeCount)
-          {
-            continue;
-          }
-
-          const uint source = nearest[probe];
-          if (source == NoTracedProbe)
-          {
-            // No traced probe anywhere: the fill reports that as unfillable, not as walled off.
-            continue;
-          }
-
-          const Vec3 from      = positions[probe];
-          const Vec3 delta     = positions[(size_t) source] - from;
-          const float distance = glm::length(delta);
-          if (distance <= 0.0f)
-          {
-            continue;
-          }
-
-          RayHit hit;
-          if (scene.bvh.Intersect(from, delta / distance, distance - FillRayShrink, hit))
-          {
-            data.blocked[probe] = 1;
-          }
+          return;
         }
+
+        // One ray per probe, each writing only its own entry: parallel and deterministic.
+        using poolstl::iota_iter;
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<size_t>(0),
+                      iota_iter<size_t>(probeCount),
+                      [&](size_t probe)
+                      {
+                        if (data.valid[probe] || probe >= positions.size())
+                        {
+                          return;
+                        }
+
+                        const uint source = nearest[probe];
+                        if (source == NoTracedProbe)
+                        {
+                          // No traced probe anywhere: the fill reports that as unfillable, not as
+                          // walled off.
+                          return;
+                        }
+
+                        const Vec3 from      = positions[probe];
+                        const Vec3 delta     = positions[(size_t) source] - from;
+                        const float distance = glm::length(delta);
+                        if (distance <= 0.0f)
+                        {
+                          return;
+                        }
+
+                        RayHit hit;
+                        if (scene.bvh.Intersect(from, delta / distance, distance - FillRayShrink, hit))
+                        {
+                          data.blocked[probe] = 1;
+                        }
+                      });
       }
 
       /**
@@ -220,13 +230,19 @@ namespace ToolKit
 
         std::vector<uint8> visible(positions.size(), 0);
 
-        for (uint z = 0; z < resolution.z; ++z)
-        {
-          for (uint y = 0; y < resolution.y; ++y)
-          {
-            for (uint x = 0; x < resolution.x; ++x)
+        // Six rays per probe, each probe writing only its own bits: parallel and deterministic. It
+        // ran on the calling thread and was the longest serial step of a small trace, which is what
+        // every refinement level verifies with.
+        using poolstl::iota_iter;
+        const size_t probeCount = (size_t) resolution.x * resolution.y * resolution.z;
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<size_t>(0),
+                      iota_iter<size_t>(glm::min(probeCount, positions.size())),
+                      [&](size_t index)
             {
-              const size_t index = ((size_t) z * resolution.y + y) * resolution.x + x;
+              const uint x       = (uint) (index % resolution.x);
+              const uint y       = (uint) ((index / resolution.x) % resolution.y);
+              const uint z       = (uint) (index / ((size_t) resolution.x * resolution.y));
               const Vec3 from    = positions[index];
 
               for (int face = 0; face < 6; ++face)
@@ -258,9 +274,7 @@ namespace ToolKit
                   visible[index] |= (uint8) (1u << face);
                 }
               }
-            }
-          }
-        }
+            });
 
         return visible;
       }

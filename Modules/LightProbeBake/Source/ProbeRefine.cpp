@@ -17,6 +17,7 @@
 #include <cmath>
 #include <atomic>
 #include <memory>
+#include <thread>
 
 namespace ToolKit
 {
@@ -672,57 +673,66 @@ namespace ToolKit
 
         stats.scanSeconds = SecondsSince(scanStart);
 
-        // Verify: one trace at the finer spacing per unit with a candidate, sequential because the
-        // trace itself runs on the bulk pool.
+        // Verify: one trace at the finer spacing per unit with a candidate. A unit's trace is small
+        // (32^3 probes, most of them in open air) and its serial steps and the comparison after it
+        // left most of the machine idle - 22 percent of 32 threads on battle-min - so several units
+        // are verified at once, each trace still spreading over the bulk pool. The verdicts are
+        // merged in unit order, so the result does not depend on which finished first.
         const auto verifyStart = std::chrono::steady_clock::now();
         std::vector<Passed> passed;
 
-        size_t verifyTotal = 0;
-        for (const std::vector<OctantScan>& unitScans : scans)
-        {
-          verifyTotal += std::any_of(unitScans.begin(), unitScans.end(), [&](const OctantScan& s) { return IsCandidate(s, params); })
-                             ? 1
-                             : 0;
-        }
-
-        size_t verified = 0;
-        reportProgress(ProbeRefineStage::Verify, 0, verifyTotal, 0.0f);
+        std::vector<size_t> verifyUnits;
         for (size_t index = 0; index < units.size(); ++index)
         {
+          const std::vector<OctantScan>& unitScans = scans[index];
+          if (std::any_of(unitScans.begin(), unitScans.end(), [&](const OctantScan& s) { return IsCandidate(s, params); }))
+          {
+            verifyUnits.push_back(index);
+          }
+        }
+
+        struct UnitVerdict
+        {
+          std::vector<Passed> passed;
+          std::vector<ProbeRefinedRegion> verified;
+          size_t tracedProbes = 0;
+          size_t wrongPoints  = 0;
+          String error;
+        };
+
+        const size_t verifyTotal = verifyUnits.size();
+        std::vector<UnitVerdict> verdicts(verifyTotal);
+        std::atomic<size_t> nextVerify {0};
+        std::atomic<size_t> verifiedCount {0};
+        std::atomic<bool> verifyFailed {false};
+
+        const auto verifyUnit = [&](size_t order)
+        {
+          UnitVerdict& verdict               = verdicts[order];
+          const size_t index                 = verifyUnits[order];
           std::vector<OctantScan>& unitScans = scans[index];
-          if (std::none_of(unitScans.begin(), unitScans.end(), [&](const OctantScan& s) { return IsCandidate(s, params); }))
-          {
-            continue;
-          }
+          const Unit& unit                   = units[index];
 
-          if (params.cancel != nullptr && params.cancel->load())
-          {
-            error = "The refinement was cancelled.";
-            return false;
-          }
-
-          const Unit& unit           = units[index];
-
-          BakeRequest fineRequest    = request;
-          fineRequest.boxMin         = unit.boxMin - Vec3(fineCell * VerifyMarginCells);
-          fineRequest.boxMax         = unit.boxMax + Vec3(fineCell * VerifyMarginCells);
-          fineRequest.resolution     = UVec3(ProbeBrickPool::BrickProbes * split + 2 * VerifyMarginCells);
-          fineRequest.traceDistance  = request.traceDistance * (fineCell / baseCell);
+          BakeRequest fineRequest       = request;
+          fineRequest.boxMin            = unit.boxMin - Vec3(fineCell * VerifyMarginCells);
+          fineRequest.boxMax            = unit.boxMax + Vec3(fineCell * VerifyMarginCells);
+          fineRequest.resolution        = UVec3(ProbeBrickPool::BrickProbes * split + 2 * VerifyMarginCells);
+          fineRequest.traceDistance     = request.traceDistance * (fineCell / baseCell);
           fineRequest.memoryBudgetBytes = 0;
-          fineRequest.samples        = params.verifySamples > 0 ? params.verifySamples : request.samples;
-          fineRequest.verbose        = false;
-          fineRequest.onProgress     = [&](float within)
-          { reportProgress(ProbeRefineStage::Verify, verified, verifyTotal, within); };
-          fineRequest.cancel         = params.cancel;
+          fineRequest.samples           = params.verifySamples > 0 ? params.verifySamples : request.samples;
+          fineRequest.verbose           = false;
+          fineRequest.onProgress        = nullptr;
+          fineRequest.cancel            = params.cancel;
 
           BakeResult fineResult;
           if (!TraceBakeScene(scene, fineRequest, fineResult))
           {
-            error = Format("Tracing a level %d region failed: %s", level, fineResult.error.c_str());
-            return false;
+            verdict.error = Format("Tracing a level %d region failed: %s", level, fineResult.error.c_str());
+            verifyFailed  = true;
+            return;
           }
 
-          stats.tracedProbes += fineResult.validProbes;
+          verdict.tracedProbes = fineResult.validProbes;
 
           // Only the pool outlives this unit, and only when an octant is kept and splits again.
           std::shared_ptr<const ProbeBrickPool> finePool =
@@ -783,7 +793,7 @@ namespace ToolKit
               weightedWrong += ErrorWeight(point.coarse, fine, point.missing, params);
             }
 
-            stats.wrongPoints    += wrong;
+            verdict.wrongPoints  += wrong;
             const float wrongArea = weightedWrong * scan.areaPerPoint;
             const bool largeArea  = wrongArea >= params.minWrongArea;
             const bool largeShare = counted > 0 && wrong >= params.minWrongPointsForShare &&
@@ -800,7 +810,7 @@ namespace ToolKit
             entry.region.kept                = largeArea || largeShare;
             if (params.keepVerified)
             {
-              report.verified.push_back(entry.region);
+              verdict.verified.push_back(entry.region);
             }
 
             if (!entry.region.kept)
@@ -808,23 +818,71 @@ namespace ToolKit
               continue;
             }
 
-            entry.next.boxMin        = scan.boxMin;
-            entry.next.boxMax        = scan.boxMax;
-            entry.next.pool          = finePool;
-            passed.push_back(entry);
+            entry.next.boxMin = scan.boxMin;
+            entry.next.boxMax = scan.boxMax;
+            entry.next.pool   = finePool;
+            verdict.passed.push_back(entry);
           }
 
-          ++verified;
-          reportProgress(ProbeRefineStage::Verify, verified, verifyTotal, 0.0f);
-          if (verifyTotal >= 10 && verified % (verifyTotal / 10) == 0)
+          reportProgress(ProbeRefineStage::Verify, ++verifiedCount, verifyTotal, 0.0f);
+        };
+
+        reportProgress(ProbeRefineStage::Verify, 0, verifyTotal, 0.0f);
+        {
+          const auto verifyWorker = [&]()
           {
-            TK_LOG("Probe refine: level %d, verified %zu of %zu regions, %zu octants passed.",
-                   level,
-                   verified,
-                   verifyTotal,
-                   passed.size());
+            for (;;)
+            {
+              if (verifyFailed.load() || (params.cancel != nullptr && params.cancel->load()))
+              {
+                return;
+              }
+
+              const size_t order = nextVerify.fetch_add(1);
+              if (order >= verifyTotal)
+              {
+                return;
+              }
+
+              verifyUnit(order);
+            }
+          };
+
+          const size_t workerCount = glm::clamp(verifyTotal, (size_t) 1, (size_t) glm::max(params.concurrentVerifies, 1));
+          std::vector<std::thread> workers;
+          workers.reserve(workerCount);
+          for (size_t worker = 0; worker < workerCount; ++worker)
+          {
+            workers.emplace_back(verifyWorker);
+          }
+
+          for (std::thread& worker : workers)
+          {
+            worker.join();
           }
         }
+
+        if (params.cancel != nullptr && params.cancel->load())
+        {
+          error = "The refinement was cancelled.";
+          return false;
+        }
+
+        for (const UnitVerdict& verdict : verdicts)
+        {
+          if (!verdict.error.empty())
+          {
+            error = verdict.error;
+            return false;
+          }
+
+          stats.tracedProbes += verdict.tracedProbes;
+          stats.wrongPoints  += verdict.wrongPoints;
+          passed.insert(passed.end(), verdict.passed.begin(), verdict.passed.end());
+          report.verified.insert(report.verified.end(), verdict.verified.begin(), verdict.verified.end());
+        }
+
+        TK_LOG("Probe refine: level %d verified %zu regions, %zu octants passed.", level, verifyTotal, passed.size());
 
         stats.verifySeconds = SecondsSince(verifyStart);
         stats.passed        = (uint) passed.size();

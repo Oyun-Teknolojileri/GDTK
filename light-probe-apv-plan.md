@@ -344,7 +344,11 @@ Older `.pbs` files in a project are refused by the version check and must be re-
   (every level brick and its uncovered probes), `--where <name>` (world bounds of entities),
   `--refine-verified <file>` (every verified child with its wrong and occluded counts, kept or
   not), `--refine-probe x,y,z,r` (prints every verified point near a position, both reads),
-  `--refine-weight <w>` (maxErrorWeight; 1 is unweighted).
+  `--refine-weight <w>` (maxErrorWeight; 1 is unweighted), `--refine-concurrent <n>`.
+  Bake time: a level's regions are verified four at a time (`concurrentVerifies`) and merged in
+  region order, and the trace's neighbour visibility and fill rays run on the bulk pool; battle-min
+  with three levels went from 145 to 62 s (CPU use 22 -> 45 percent of 32 threads), the same file
+  byte for byte. Levels stay sequential: a level's regions come from the bricks the level above kept.
   Editor: the bake reports each step (lattice, then scan and trace per level, then the write) with
   its own progress, VisualiseProbe draws the level bricks on their own lattices (blue in the status
   view). The shader, the probe display and the render job assignment read the grid in the box the
