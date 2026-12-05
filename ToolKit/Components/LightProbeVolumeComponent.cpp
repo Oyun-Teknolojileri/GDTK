@@ -46,7 +46,6 @@ namespace ToolKit
     constexpr int MinBakeBounces            = 1;
     constexpr int MaxBakeBounces            = 16;
     constexpr int DefaultBakeBounces        = 4;
-    constexpr int MaxBakeSeed               = 1000000;
   } // namespace
 
   TKDefineClass(LightProbeVolumeComponent, Component);
@@ -135,7 +134,7 @@ namespace ToolKit
 
   void DropRetiredProbeVolumeParams(ParameterBlock& block)
   {
-    static const StringArray retired = {"BakeVisibility"};
+    static const StringArray retired = {"BakeVisibility", "BakeSeed", "DirectionalStrength"};
 
     for (int i = (int) block.m_variants.size() - 1; i >= 0; --i)
     {
@@ -182,6 +181,13 @@ namespace ToolKit
                         true,
                         {false, true, MinProbeSpacing, MaxProbeSpacing, 0.5f});
 
+    RefineLevels_Define(0,
+                        LightProbeVolumeCategory.Name,
+                        LightProbeVolumeCategory.Priority,
+                        true,
+                        true,
+                        {false, true, 0.0f, (float) ProbeBrickPool::MaxLevels, 1.0f});
+
     ProbeTraceDistance_Define(DefaultProbeTraceDistance,
                               LightProbeVolumeCategory.Name,
                               LightProbeVolumeCategory.Priority,
@@ -210,26 +216,12 @@ namespace ToolKit
                        true,
                        {false, true, (float) MinBakeBounces, (float) MaxBakeBounces, 1.0f});
 
-    BakeSeed_Define(0,
-                    LightProbeVolumeCategory.Name,
-                    LightProbeVolumeCategory.Priority,
-                    true,
-                    true,
-                    {false, true, 0.0f, (float) MaxBakeSeed, 1.0f});
-
     BakeDenoise_Define(2,
                        LightProbeVolumeCategory.Name,
                        LightProbeVolumeCategory.Priority,
                        true,
                        true,
                        {false, true, 0.0f, 8.0f, 1.0f});
-
-    RefineLevels_Define(0,
-                        LightProbeVolumeCategory.Name,
-                        LightProbeVolumeCategory.Priority,
-                        true,
-                        true,
-                        {false, true, 0.0f, (float) ProbeBrickPool::MaxLevels, 1.0f});
 
     LightProbeVolumeComponentWeakPtr weakSelf = Self<LightProbeVolumeComponent>();
     FitToScene_Define(
@@ -258,13 +250,6 @@ namespace ToolKit
                                     true,
                                     true,
                                     {false, true, 0.0f, 1.0f, 0.05f});
-
-    DirectionalStrength_Define(1.0f,
-                               LightProbeVolumeCategory.Name,
-                               LightProbeVolumeCategory.Priority,
-                               true,
-                               true,
-                               {false, true, 0.0f, 1.0f, 0.05f});
 
   }
 
@@ -769,8 +754,35 @@ namespace ToolKit
 
     if (spacing > 0.0f)
     {
-      return Format("%ux%ux%u is %zu probes, over the %zu a bake can hold. Raise ProbeSpacing from %.2f to "
-                    "%.2f, or shrink Size.",
+      // ProbeSpacing is the base level's spacing, and the base grid is the one the bake holds
+      // densely. A spacing this fine usually means the author wants that detail near surfaces,
+      // which is what the refinement levels give without holding it over the whole box: each
+      // level divides the spacing by LevelSplit. So the advice first offers to keep the asked
+      // spacing as the finest level, with the fewest levels whose base grid fits.
+      float base = current;
+      for (int levels = 1; levels <= (int) ProbeBrickPool::MaxLevels; ++levels)
+      {
+        base *= (float) ProbeBrickPool::LevelSplit;
+        if (base >= spacing && base <= MaxProbeSpacing)
+        {
+          return Format("%ux%ux%u is %zu probes, over the %zu a bake can hold. ProbeSpacing is the base "
+                        "level's spacing; to get %.2f near surfaces set ProbeSpacing to %.2f and "
+                        "RefineLevels to %d, or raise ProbeSpacing to %.2f, or shrink Size.",
+                        resolution.x,
+                        resolution.y,
+                        resolution.z,
+                        probes,
+                        MaxBakeProbes,
+                        current,
+                        base,
+                        levels,
+                        spacing);
+        }
+      }
+
+      return Format("%ux%ux%u is %zu probes, over the %zu a bake can hold. ProbeSpacing is the base level's "
+                    "spacing; raise it from %.2f to %.2f (RefineLevels refines it near surfaces), or shrink "
+                    "Size.",
                     resolution.x,
                     resolution.y,
                     resolution.z,

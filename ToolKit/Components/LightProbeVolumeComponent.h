@@ -244,9 +244,6 @@ namespace ToolKit
     /** Surface bounces per path. */
     TKDeclareParam(int, BakeBounces);
 
-    /** Sampling seed, so the same settings reproduce the same bake. */
-    TKDeclareParam(int, BakeSeed);
-
     /** Grid relaxation passes after tracing; 0 keeps the raw samples. */
     TKDeclareParam(int, BakeDenoise);
 
@@ -262,13 +259,6 @@ namespace ToolKit
 
     TKDeclareParam(float, Intensity);
     TKDeclareParam(float, AmbientOcclusionStrength);
-
-    /**
-     * How much of the baked directional (L1) term the lookup applies, 0 to 1. 0 reads the DC term
-     * alone, the way the volume looked before L1 reached the GPU: a probe touching a wall then
-     * lights the wall with an average that half sees the wall itself.
-     */
-    TKDeclareParam(float, DirectionalStrength);
 
     /**
      * Shifts the probe lookup along the surface normal before sampling, in cells.

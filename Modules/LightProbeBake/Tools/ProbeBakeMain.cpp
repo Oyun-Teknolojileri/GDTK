@@ -996,7 +996,7 @@ namespace ToolKit
       printf("  --box <minx,miny,minz,maxx,maxy,maxz>\n");
       printf("                     World space volume box. Default: the scene bounds, padded.\n");
       printf("  --directional <s>  L1 strength --inspect and --pick sample with, 0 to 1. 0 reads the DC term\n");
-      printf("                     alone, as the volume's DirectionalStrength does. Default 1.\n");
+      printf("                     alone, for comparison; the runtime always applies it in full. Default 1.\n");
       printf("  --hide <name>      Leave the entity with this name out of the bake, e.g. a marker cube.\n");
       printf("                     May repeat.\n");
       printf("  --pick <x,y,z,dx,dy,dz>\n");
@@ -1019,7 +1019,8 @@ namespace ToolKit
       printf("                     units and never under a cell diagonal, and fill the rest from a\n");
       printf("                     neighbour. Default 1, 0 traces them all.\n");
       printf("  --budget <MB>      Largest pool the bake may produce. Refused before tracing when the\n");
-      printf("                     bricks near a surface need more. Default 0, no limit.\n");
+      printf("                     bricks near a surface need more; with --refine the levels get what the\n");
+      printf("                     base left, most wrong surface first. Default 0, no limit.\n");
       printf("  --refine <levels>  After the bake, work out where finer levels (1 / split the spacing each)\n");
       printf("                     are needed and report what they would hold and cost. The pool is\n");
       printf("                     written at the base level only. Default 0, no analysis.\n");
@@ -1051,7 +1052,7 @@ namespace ToolKit
      * the 4x4x4 block around the cell, with its coverage, value and walls, so a band or a
      * leak can be read probe by probe instead of guessed at from the frame.
      */
-    /** --directional: the L1 strength --inspect and --pick sample with, the volume's DirectionalStrength. */
+    /** --directional: the L1 strength --inspect and --pick sample with; the runtime uses 1. */
     float g_inspectDirectional = 1.0f;
 
     void InspectProbeBrickPool(const ProbeBrickPool& pool, const Vec3& position, const Vec3& normal)
@@ -2013,13 +2014,20 @@ namespace ToolKit
       if (refineBudgetMB > 0.0)
       {
         // Bytes to bricks through the pool's own packing, so the budget is in the unit an author reads.
-        const size_t budgetBytes = (size_t) (refineBudgetMB * 1024.0 * 1024.0);
-        size_t bricks            = 0;
-        while (ProbeBrickPoolBytes(bricks + 1) <= budgetBytes)
+        const size_t budgetBytes    = (size_t) (refineBudgetMB * 1024.0 * 1024.0);
+        refineParams.maxAddedBricks = std::max<size_t>(ProbeBrickPoolBricksWithin(budgetBytes), 1);
+      }
+      else if (request.memoryBudgetBytes > 0)
+      {
+        // --budget bounds the whole pool the way MemoryBudget does in the editor: the levels get
+        // what the base left.
+        const size_t fitting = ProbeBrickPoolBricksWithin(request.memoryBudgetBytes);
+        if (fitting <= result.slottedBricks)
         {
-          ++bricks;
+          printf("The base pool fills --budget; no level is traced.\n");
+          refineParams.levels = 0;
         }
-        refineParams.maxAddedBricks = std::max<size_t>(bricks, 1);
+        refineParams.maxAddedBricks = fitting > result.slottedBricks ? fitting - result.slottedBricks : 0;
       }
 
       // The pool keeps the levels when the split and depth are the ones it stores; another split is

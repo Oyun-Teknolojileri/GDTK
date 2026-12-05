@@ -161,7 +161,6 @@ namespace ToolKit
       request.resolution              = resolution;
       request.samples                 = GetBakeSamplesVal();
       request.bounces                 = GetBakeBouncesVal();
-      request.seed                    = (uint) glm::max(GetBakeSeedVal(), 0);
       request.denoiseIterations       = glm::max(GetBakeDenoiseVal(), 0);
       request.traceDistance           = glm::max(GetProbeTraceDistanceVal(), 0.0f);
       request.memoryBudgetBytes       = MemoryBudgetBytes();
@@ -222,14 +221,28 @@ namespace ToolKit
             // The levels: the regions the lattice reads wrong are traced again at a third of the
             // spacing, level by level, with the bake's own samples, and kept as finer bricks.
             size_t levelBricks = 0;
-            if (baked && refineLevels > 0 && !m_cancel.load())
+            bool budgetCut     = false;
+
+            // MemoryBudget bounds the whole pool, the levels included: the base took its share
+            // when the trace checked it, and the levels get what is left. Nothing left means no
+            // level is traced at all - the base alone already fills the budget.
+            size_t levelBudget = 0;
+            if (request.memoryBudgetBytes > 0)
+            {
+              const size_t fitting = ProbeBrickPoolBricksWithin(request.memoryBudgetBytes);
+              levelBudget          = fitting > result.slottedBricks ? fitting - result.slottedBricks : 0;
+              budgetCut            = refineLevels > 0 && levelBudget == 0;
+            }
+
+            if (baked && refineLevels > 0 && !budgetCut && !m_cancel.load())
             {
               m_progress = 0.0f;
 
               LightProbeBake::ProbeRefineParams refine;
-              refine.levels     = refineLevels;
-              refine.split      = (int) ProbeBrickPool::LevelSplit;
-              refine.cancel     = &m_cancel;
+              refine.levels         = refineLevels;
+              refine.maxAddedBricks = levelBudget;
+              refine.split          = (int) ProbeBrickPool::LevelSplit;
+              refine.cancel         = &m_cancel;
               const int steps   = 2 + 2 * refineLevels;
               refine.onProgress = [this, steps](const LightProbeBake::ProbeRefineProgress& progress) -> void
               {
@@ -278,6 +291,7 @@ namespace ToolKit
               {
                 result.bricks = std::move(refined);
                 levelBricks   = report.addedBricks;
+                budgetCut     = report.budgetReached;
               }
               else
               {
@@ -321,6 +335,11 @@ namespace ToolKit
                                 levelBricks,
                                 (double) result.bricks.PoolBytes() / (1024.0 * 1024.0),
                                 (double) request.memoryBudgetBytes / (1024.0 * 1024.0));
+
+              if (budgetCut)
+              {
+                m_status += " The levels stopped at MemoryBudget; raise it to keep more of them.";
+              }
             }
 
             m_bakeSucceeded = baked && saved;

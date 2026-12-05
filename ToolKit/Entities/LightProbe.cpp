@@ -98,12 +98,10 @@ namespace ToolKit
     SetMemoryBudgetVal(probe->GetMemoryBudgetVal());
     SetBakeSamplesVal(probe->GetBakeSamplesVal());
     SetBakeBouncesVal(probe->GetBakeBouncesVal());
-    SetBakeSeedVal(probe->GetBakeSeedVal());
     SetBakeDenoiseVal(probe->GetBakeDenoiseVal());
     SetRefineLevelsVal(probe->GetRefineLevelsVal());
     SetIntensityVal(probe->GetIntensityVal());
     SetAmbientOcclusionStrengthVal(probe->GetAmbientOcclusionStrengthVal());
-    SetDirectionalStrengthVal(probe->GetDirectionalStrengthVal());
 
     m_syncing = false;
   }
@@ -129,12 +127,10 @@ namespace ToolKit
     probe->SetMemoryBudgetVal(GetMemoryBudgetVal());
     probe->SetBakeSamplesVal(GetBakeSamplesVal());
     probe->SetBakeBouncesVal(GetBakeBouncesVal());
-    probe->SetBakeSeedVal(GetBakeSeedVal());
     probe->SetBakeDenoiseVal(GetBakeDenoiseVal());
     probe->SetRefineLevelsVal(GetRefineLevelsVal());
     probe->SetIntensityVal(GetIntensityVal());
     probe->SetAmbientOcclusionStrengthVal(GetAmbientOcclusionStrengthVal());
-    probe->SetDirectionalStrengthVal(GetDirectionalStrengthVal());
   }
 
   void LightProbe::ParameterConstructor()
@@ -155,6 +151,13 @@ namespace ToolKit
     ProbeSpacing_Define(DefaultProbeSpacing, category, priority, true, true,
                         {false, true, 0.05f, 1000.0f, 0.5f});
 
+    RefineLevels_Define(0,
+                        category,
+                        priority,
+                        true,
+                        true,
+                        {false, true, 0.0f, (float) ProbeBrickPool::MaxLevels, 1.0f});
+
     ProbeTraceDistance_Define(1.0f, category, priority, true, true, {false, true, 0.0f, 100.0f, 0.1f});
 
     MemoryBudget_Define(64.0f, category, priority, true, true, {false, true, 1.0f, 4096.0f, 1.0f});
@@ -165,15 +168,7 @@ namespace ToolKit
     BakeBounces_Define(DefaultBakeBounces, category, priority, true, true,
                        {false, true, 1.0f, 16.0f, 1.0f});
 
-    BakeSeed_Define(0, category, priority, true, true, {false, true, 0.0f, 1000000.0f, 1.0f});
-
     BakeDenoise_Define(2, category, priority, true, true, {false, true, 0.0f, 8.0f, 1.0f});
-    RefineLevels_Define(0,
-                        category,
-                        priority,
-                        true,
-                        true,
-                        {false, true, 0.0f, (float) ProbeBrickPool::MaxLevels, 1.0f});
 
     Intensity_Define(1.0f, category, priority, true, true,
                      {false, true, 0.0f, 100000.0f, 0.1f});
@@ -181,7 +176,6 @@ namespace ToolKit
     AmbientOcclusionStrength_Define(1.0f, category, priority, true, true,
                                     {false, true, 0.0f, 1.0f, 0.05f});
 
-    DirectionalStrength_Define(1.0f, category, priority, true, true, {false, true, 0.0f, 1.0f, 0.05f});
 
     LightProbeWeakPtr weakSelf = Self<LightProbe>();
 
@@ -235,12 +229,10 @@ namespace ToolKit
     ParamMemoryBudget().m_onValueChangedFn.push_back(push);
     ParamBakeSamples().m_onValueChangedFn.push_back(push);
     ParamBakeBounces().m_onValueChangedFn.push_back(push);
-    ParamBakeSeed().m_onValueChangedFn.push_back(push);
     ParamBakeDenoise().m_onValueChangedFn.push_back(push);
     ParamRefineLevels().m_onValueChangedFn.push_back(push);
     ParamIntensity().m_onValueChangedFn.push_back(push);
     ParamAmbientOcclusionStrength().m_onValueChangedFn.push_back(push);
-    ParamDirectionalStrength().m_onValueChangedFn.push_back(push);
   }
 
   XmlNode* LightProbe::DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent)

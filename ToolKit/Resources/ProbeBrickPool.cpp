@@ -320,6 +320,19 @@ namespace ToolKit
     return texels * 4 * sizeof(uint16) + l1Texels * 4;
   }
 
+  size_t ProbeBrickPoolBricksWithin(size_t budgetBytes)
+  {
+    // The packing makes the bytes a step function of the count, so the count is walked up rather
+    // than divided out: a division by the bytes of one brick lands past the budget whenever the
+    // next brick opens a new row of the pool texture.
+    size_t bricks = 0;
+    while (ProbeBrickPoolBytes(bricks + 1) <= budgetBytes)
+    {
+      ++bricks;
+    }
+    return bricks;
+  }
+
   UVec3 ProbeLatticeFor(const Vec3& size, float spacing)
   {
     const uint brickProbes = ProbeBrickPool::BrickProbes;

@@ -597,7 +597,7 @@ namespace ToolKit
       }
 
       float cell = baseCell;
-      for (int level = 1; level <= params.levels && !units.empty(); ++level)
+      for (int level = 1; level <= params.levels && !units.empty() && !report.budgetReached; ++level)
       {
         ProbeRefineLevel stats;
         const int split        = glm::max(2, params.split);
@@ -897,6 +897,9 @@ namespace ToolKit
         {
           if (params.maxAddedBricks > 0 && report.addedBricks >= params.maxAddedBricks)
           {
+            // A full budget ends the refinement here: a finer level could only split the bricks
+            // just kept, and there is no room left to keep what it would find.
+            report.budgetReached = true;
             break;
           }
 
@@ -909,6 +912,12 @@ namespace ToolKit
           {
             keptBricks.push_back({level, entry.next});
           }
+        }
+
+        // Filled exactly by this level's last octant: the next level has nothing it could keep.
+        if (params.maxAddedBricks > 0 && report.addedBricks >= params.maxAddedBricks)
+        {
+          report.budgetReached = true;
         }
 
         report.levels.push_back(stats);

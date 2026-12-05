@@ -362,6 +362,12 @@ namespace ToolKit
   TK_API size_t ProbeBrickPoolBytes(size_t slottedBricks);
 
   /**
+   * Most slotted bricks whose pool fits in budgetBytes, packing included; the inverse of
+   * ProbeBrickPoolBytes. Zero when not even one brick fits.
+   */
+  TK_API size_t ProbeBrickPoolBricksWithin(size_t budgetBytes);
+
+  /**
    * Probes per axis of a lattice that covers `size` at exactly `spacing`.
    *
    * The spacing is what the author asked for and it is kept: each axis gets as many probes as it

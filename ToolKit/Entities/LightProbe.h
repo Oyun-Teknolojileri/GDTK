@@ -66,7 +66,6 @@ namespace ToolKit
     TKDeclareParam(float, MemoryBudget);
     TKDeclareParam(int, BakeSamples);
     TKDeclareParam(int, BakeBounces);
-    TKDeclareParam(int, BakeSeed);
     TKDeclareParam(int, BakeDenoise);
 
     /** Finer levels the bake adds where the lattice reads a surface wrong. See the component. */
@@ -76,7 +75,6 @@ namespace ToolKit
     TKDeclareParam(float, AmbientOcclusionStrength);
 
     /** How much of the baked L1 term the lookup applies, 0 to 1. See the component. */
-    TKDeclareParam(float, DirectionalStrength);
 
     /** Shifts the probe lookup along the normal, in cells. See the component. */
 

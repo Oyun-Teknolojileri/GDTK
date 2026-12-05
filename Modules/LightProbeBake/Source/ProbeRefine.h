@@ -253,6 +253,9 @@ namespace ToolKit
       size_t addedBricks = 0;
       size_t addedBytes  = 0;
 
+      /** True when maxAddedBricks stopped the levels: octants that passed were left out. */
+      bool budgetReached = false;
+
       /** With a reference: the face area graded, and how much of it the base and the levels read wrong. */
       float gradedArea         = 0.0f;
       float baseWrongArea      = 0.0f;

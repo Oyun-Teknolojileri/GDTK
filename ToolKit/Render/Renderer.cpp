@@ -42,6 +42,12 @@
 namespace ToolKit
 {
 
+  namespace
+  {
+    /** Share of the baked directional (L1) probe term the lookup applies: all of it. */
+    constexpr float FullProbeDirectional = 1.0f;
+  } // namespace
+
   Renderer::Renderer()
   {
     m_activePointLightIndices.fill(-1);
@@ -1247,7 +1253,9 @@ namespace ToolKit
         m_drawCommand.SetProbeVolumeEnabled(true);
         m_drawCommand.SetProbeVolumeIntensity(probeComp->GetIntensityVal());
         m_drawCommand.SetProbeVolumeAmbientOcclusion(probeComp->GetAmbientOcclusionStrengthVal());
-        m_drawCommand.SetProbeVolumeDirectional(probeComp->GetDirectionalStrengthVal());
+        // The baked L1 term is always applied in full: reading the DC term alone lights a wall
+        // with an average that half sees the wall itself, so there is nothing to tune here.
+        m_drawCommand.SetProbeVolumeDirectional(FullProbeDirectional);
         m_drawCommand.SetProbeVolumeResolution(Vec3(bricks.probeGrid));
 
         // The grid is read in the box it was traced in, the same mapping the CPU lookup

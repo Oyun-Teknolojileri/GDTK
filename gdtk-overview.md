@@ -1137,8 +1137,9 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   0.093 in the middle of a face against 0.119 in open air 0.4 m out; with L1 0.119). It is one
   sampler at slot 2 rather than three because the default fragment chain has only slots 2 and 3 free
   on a 16 unit device (GL ES 3.0, WebGL 2). A texel costs 8 + 12 bytes, 2.5x the DC only pool.
-  `LightProbeVolumeComponent::DirectionalStrength` (also on the `LightProbe` entity, 0 to 1, default
-  1) scales the term through `probeParams.w`; 0 is the old DC only lookup, there to compare.
+  The renderer always applies the term in full (`probeParams.w` = 1); the `DirectionalStrength`
+  parameter that scaled it is retired and dropped on load. `ProbeBake --directional 0` still reads
+  the old DC only lookup, there to compare.
 
   **Spacing, trace distance and budget are all in world units.** `ProbeSpacing` is kept exactly as
   typed: `ProbeLatticeFor` gives each axis as many probes as cover the box at that spacing, rounded up
@@ -1168,7 +1169,10 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   surface in it, and left out it sent that surface to the sky. Because the set is known up front,
   `MemoryBudget` (MB, entity and component; `--budget` on the CLI) is checked against exactly the
   pool the bake will write, and a bake over it is refused in about a second with the megabytes it
-  needs, instead of after the trace. The editor's point view reads the same pool back, so
+  needs, instead of after the trace. It bounds the whole pool, refinement levels included: the
+  levels get what the base left (`ProbeBrickPoolBricksWithin` turns the rest into a brick count for
+  `ProbeRefineParams::maxAddedBricks`), keep the octants that read the most surface wrong first, and
+  stop at the level that fills it; a base that fills the budget alone bakes with no level. The editor's point view reads the same pool back, so
   the points that appear are the ones a slotted brick actually holds. `VisualiseProbeStatus` colours
   them by coverage instead: green for a probe that carries a value (traced or filled, the pool does
   not keep the difference) and red for one the shader drops. That is how a bake's holes and the
