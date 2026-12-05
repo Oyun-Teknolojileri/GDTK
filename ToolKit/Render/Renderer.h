@@ -436,8 +436,8 @@ namespace ToolKit
      *  carries a mip chain. */
     CubeMapPtr GenerateCubemapFrom2DTexture(TexturePtr texture,
                                             uint size,
-                                            float exposure                     = 1.0f,
-                                            GraphicTypes minfilter              = GraphicTypes::SampleLinearMipmapLinear);
+                                            float exposure         = 1.0f,
+                                            GraphicTypes minfilter = GraphicTypes::SampleLinearMipmapLinear);
 
     /**
      * Projects a cubemap to an 2d texture using equirectengular projection.
@@ -659,11 +659,11 @@ namespace ToolKit
     std::unordered_map<String, TexturePtr> m_postPipelineTextures;
 
     /** Instance table bound for a batched draw; see RenderBatch. */
-    TexturePtr m_instanceData      = nullptr;
+    TexturePtr m_instanceData = nullptr;
 
     /** .x = first instance of the current batch; 0 count means "not instanced". */
-    uint m_batchFirstInstance      = 0;
-    uint m_batchInstanceCount      = 1;
+    uint m_batchFirstInstance = 0;
+    uint m_batchInstanceCount = 1;
 
     /** One shot log that says the probe binding path ran, so a silent no-op is visible. */
     bool m_loggedProbeBinding = false;

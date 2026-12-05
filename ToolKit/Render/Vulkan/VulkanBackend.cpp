@@ -2438,9 +2438,8 @@ namespace ToolKit
       else
       {
         // An array hands one contiguous block, layer 0 first; each layer is its own copy region.
-        const uint layers = tex->Settings().Target == GraphicTypes::Target2DArray
-                                ? (uint) std::max(1, tex->Settings().Layers)
-                                : 1u;
+        const uint layers =
+            tex->Settings().Target == GraphicTypes::Target2DArray ? (uint) std::max(1, tex->Settings().Layers) : 1u;
         for (uint layer = 0; layer < layers; ++layer)
         {
           const ubyte* layerPixels = (const ubyte*) pixels + (size_t) layer * (size_t) bytes;
@@ -3050,9 +3049,8 @@ namespace ToolKit
           const VulkanTexture* dummy = (res.viewType == ShaderResource::ViewType::TexCube) ? m_dummyCubeTexture.get()
                                        : (res.viewType == ShaderResource::ViewType::Tex2DArray)
                                            ? m_dummy2DArrayTexture.get()
-                                       : (res.viewType == ShaderResource::ViewType::Tex3D)
-                                           ? m_dummy3DTexture.get()
-                                           : m_dummyTexture.get();
+                                       : (res.viewType == ShaderResource::ViewType::Tex3D) ? m_dummy3DTexture.get()
+                                                                                           : m_dummyTexture.get();
           r.view                     = dummy->view;
           r.sampler                  = dummy->sampler;
         }

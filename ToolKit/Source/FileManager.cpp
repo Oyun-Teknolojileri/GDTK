@@ -570,9 +570,8 @@ namespace ToolKit
         // Only hand the window result over when this file was a compression candidate; nullptr means
         // "decide for yourself", and an empty vector means "tried and failed", which must not be
         // retried with a second multi second encode.
-        const std::vector<ubyte>* encoded = ShouldCompressForPack(paths[index])
-                                                ? &encodedWindow[index - begin]
-                                                : nullptr;
+        const std::vector<ubyte>* encoded =
+            ShouldCompressForPack(paths[index]) ? &encodedWindow[index - begin] : nullptr;
 
         if (!AddFileToZip(zFile, paths[index].c_str(), encoded))
         {
@@ -650,7 +649,7 @@ namespace ToolKit
       originalBytes = GetFileSize(filename);
 
       m_packStats.Encoded++;
-      m_packStats.InputBytes += originalBytes;
+      m_packStats.InputBytes  += originalBytes;
       m_packStats.OutputBytes += dataLength;
 
       TK_LOG("Packed compressed: %s (%llu -> %zu bytes)", filenameStr.c_str(), originalBytes, dataLength);
@@ -685,17 +684,8 @@ namespace ToolKit
     }
 
     // Compression level is -1 which is default, use 0 for no compression, 1 for best speed.
-    const int ret = zipOpenNewFileInZip64(zfile,
-                                          filenameStr.c_str(),
-                                          NULL,
-                                          NULL,
-                                          0,
-                                          NULL,
-                                          0,
-                                          NULL,
-                                          MZ_COMPRESS_METHOD_ZSTD,
-                                          -1,
-                                          0);
+    const int ret =
+        zipOpenNewFileInZip64(zfile, filenameStr.c_str(), NULL, NULL, 0, NULL, 0, NULL, MZ_COMPRESS_METHOD_ZSTD, -1, 0);
 
     if (ret != ZIP_OK)
     {
@@ -716,7 +706,7 @@ namespace ToolKit
 
   void FileManager::SetPackCompressionOptions(const TextureCompressionOptions& options)
   {
-    m_packCompression     = options;
+    m_packCompression        = options;
     m_compressTexturesInPack = true;
   }
 
@@ -781,9 +771,7 @@ namespace ToolKit
       add(material->GetMetallicRoughnessTextureVal());
     }
 
-    TK_LOG("Packing: %zu data texture path(s) known from %zu material(s).",
-           m_packDataTextures.size(),
-           materialCount);
+    TK_LOG("Packing: %zu data texture path(s) known from %zu material(s).", m_packDataTextures.size(), materialCount);
   }
 
   uint64 FileManager::GetFileSize(const String& filename)

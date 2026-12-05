@@ -144,8 +144,8 @@ namespace ToolKit
     {
       const size_t index = TexelIndex(poolTextureSize, texel) * 4;
       dc                 = Vec3(ProbeFloatFromHalf(pool[index + 0]),
-                ProbeFloatFromHalf(pool[index + 1]),
-                ProbeFloatFromHalf(pool[index + 2]));
+                                ProbeFloatFromHalf(pool[index + 1]),
+                                ProbeFloatFromHalf(pool[index + 2]));
       alpha              = pool[index + 3];
     }
 
@@ -272,7 +272,7 @@ namespace ToolKit
       const size_t base = (size_t) (code >> 2) + 1;
       const int n       = (int) LevelScale(depth);
 
-      const Vec3 t = (baseBricks - Vec3(brick)) * (float) n;
+      const Vec3 t      = (baseBricks - Vec3(brick)) * (float) n;
       const glm::ivec3 cell =
           glm::clamp(glm::ivec3((int) std::floor(t.x), (int) std::floor(t.y), (int) std::floor(t.z)),
                      glm::ivec3(0),
@@ -312,11 +312,11 @@ namespace ToolKit
       return 0;
     }
 
-    const UVec3 grid           = PackPoolGrid(slottedBricks);
-    const UVec3 l1Grid         = PackPoolGrid(slottedBricks * ProbeBrickPool::L1Channels);
-    const size_t slabTexels    = (size_t) ProbeBrickPool::SlabSize * ProbeBrickPool::SlabSize * ProbeBrickPool::SlabSize;
-    const size_t texels        = (size_t) grid.x * grid.y * grid.z * slabTexels;
-    const size_t l1Texels      = (size_t) l1Grid.x * l1Grid.y * l1Grid.z * slabTexels;
+    const UVec3 grid        = PackPoolGrid(slottedBricks);
+    const UVec3 l1Grid      = PackPoolGrid(slottedBricks * ProbeBrickPool::L1Channels);
+    const size_t slabTexels = (size_t) ProbeBrickPool::SlabSize * ProbeBrickPool::SlabSize * ProbeBrickPool::SlabSize;
+    const size_t texels     = (size_t) grid.x * grid.y * grid.z * slabTexels;
+    const size_t l1Texels   = (size_t) l1Grid.x * l1Grid.y * l1Grid.z * slabTexels;
     return texels * 4 * sizeof(uint16) + l1Texels * 4;
   }
 
@@ -469,7 +469,7 @@ namespace ToolKit
                         961u * glm::min(ProbeWallField(walls, 2), ProbeWallSteps);
 
     // Exponent 1 + number / 1024 stays within 1..30 for the 31^3 combinations: a normal number.
-    const uint bits = ((1u + number / 1024u) << 10) | (number % 1024u);
+    const uint bits   = ((1u + number / 1024u) << 10) | (number % 1024u);
     return (uint16) (coverage ? bits : (bits | 0x8000u));
   }
 
@@ -497,11 +497,7 @@ namespace ToolKit
     return ProbeAlphaCovered(alpha);
   }
 
-  bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool,
-                               const UVec3& probe,
-                               Vec3& dc,
-                               bool& coverage,
-                               uint16& walls)
+  bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool, const UVec3& probe, Vec3& dc, bool& coverage, uint16& walls)
   {
     dc       = Vec3(0.0f);
     coverage = false;
@@ -567,8 +563,8 @@ namespace ToolKit
 
   bool PackProbeIndirection(const ProbeBrickPool& pool, std::vector<float>& values, UVec3& size)
   {
-    const size_t bricks = pool.indirection.size();
-    const size_t count  = bricks + pool.refinedTable.size();
+    const size_t bricks              = pool.indirection.size();
+    const size_t count               = bricks + pool.refinedTable.size();
 
     // Every value is an index or a slot times four plus two bits; a float holds integers exactly
     // up to 2^24.
@@ -579,14 +575,14 @@ namespace ToolKit
     }
 
     const uint side = (uint) glm::max(1.0, std::ceil(std::cbrt((double) glm::max<size_t>(count, 1))));
-    size            = UVec3(side, side, (uint) ((glm::max<size_t>(count, 1) + (size_t) side * side - 1) / ((size_t) side * side)));
+    size = UVec3(side, side, (uint) ((glm::max<size_t>(count, 1) + (size_t) side * side - 1) / ((size_t) side * side)));
     values.assign((size_t) size.x * size.y * size.z, 0.0f);
 
     const bool refined = pool.refinedOf.size() == bricks;
     for (size_t index = 0; index < bricks; ++index)
     {
       const uint code = refined ? pool.refinedOf[index] : 0u;
-      values[index]   = code != 0 ? (float) ((size_t) code + bricks * 4) : (float) ((size_t) pool.indirection[index] * 4);
+      values[index] = code != 0 ? (float) ((size_t) code + bricks * 4) : (float) ((size_t) pool.indirection[index] * 4);
     }
 
     for (size_t index = 0; index < pool.refinedTable.size(); ++index)
@@ -625,10 +621,10 @@ namespace ToolKit
       return false;
     }
 
-    const size_t slotIndex = (size_t) slot - 1;
+    const size_t slotIndex  = (size_t) slot - 1;
     const glm::ivec3 inSlab = clamped - brick * (int) ProbeBrickPool::BrickProbes + (int) ProbeBrickPool::BrickBorder;
 
-    const size_t index = TexelIndex(pool.PoolTextureSize(), SlabOrigin(pool.poolGrid, slotIndex) + inSlab) * 4;
+    const size_t index      = TexelIndex(pool.PoolTextureSize(), SlabOrigin(pool.poolGrid, slotIndex) + inSlab) * 4;
     for (int c = 0; c < 4; ++c)
     {
       texel[c] = pool.pool[index + c];
@@ -691,7 +687,7 @@ namespace ToolKit
                   continue;
                 }
 
-                seen[slot]  = true;
+                seen[slot]       = true;
                 const uint scale = LevelScale(level);
                 ProbeLevelBrickRef brick;
                 brick.slot  = slot;
@@ -715,9 +711,9 @@ namespace ToolKit
                               bool& coverage,
                               uint16& walls)
   {
-    dc       = Vec3(0.0f);
-    coverage = false;
-    walls    = 0;
+    dc                      = Vec3(0.0f);
+    coverage                = false;
+    walls                   = 0;
 
     const size_t poolBricks = (size_t) pool.poolGrid.x * pool.poolGrid.y * pool.poolGrid.z;
     if (slot == ProbeBrickPool::SlotNone || (size_t) slot > poolBricks ||
@@ -726,8 +722,8 @@ namespace ToolKit
       return false;
     }
 
-    const glm::ivec3 texel = SlabOrigin(pool.poolGrid, (size_t) slot - 1) + glm::ivec3(local) +
-                             (int) ProbeBrickPool::BrickBorder;
+    const glm::ivec3 texel =
+        SlabOrigin(pool.poolGrid, (size_t) slot - 1) + glm::ivec3(local) + (int) ProbeBrickPool::BrickBorder;
     uint16 alpha = 0;
     ReadPoolTexel(pool.pool, pool.PoolTextureSize(), texel, dc, alpha);
     coverage = UnpackProbeAlpha(alpha, walls);
@@ -754,7 +750,8 @@ namespace ToolKit
       return false;
     }
 
-    constexpr size_t SlabTexels = (size_t) ProbeBrickPool::SlabSize * ProbeBrickPool::SlabSize * ProbeBrickPool::SlabSize;
+    constexpr size_t SlabTexels =
+        (size_t) ProbeBrickPool::SlabSize * ProbeBrickPool::SlabSize * ProbeBrickPool::SlabSize;
 
     // Where every brick goes, and the depth of every base brick's sub table.
     std::vector<uint> depthOf(pool.BrickCount(), 0);
@@ -816,20 +813,22 @@ namespace ToolKit
     for (size_t slot = 0; slot < baseSlots; ++slot)
     {
       const glm::ivec3 from = SlabOrigin(pool.poolGrid, slot);
-      CopySlab(pool.pool,
-               [&](const glm::ivec3& t) { return TexelIndex(oldPoolSize, from + t); },
-               newPool,
-               poolSize,
-               SlabOrigin(poolGrid, slot));
+      CopySlab(
+          pool.pool,
+          [&](const glm::ivec3& t) { return TexelIndex(oldPoolSize, from + t); },
+          newPool,
+          poolSize,
+          SlabOrigin(poolGrid, slot));
 
       for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
       {
         const glm::ivec3 l1From = L1SlabOrigin(pool.l1Grid, slot, channel);
-        CopySlab(pool.l1,
-                 [&](const glm::ivec3& t) { return TexelIndex(oldL1Size, l1From + t); },
-                 newL1,
-                 l1Size,
-                 L1SlabOrigin(l1Grid, slot, channel));
+        CopySlab(
+            pool.l1,
+            [&](const glm::ivec3& t) { return TexelIndex(oldL1Size, l1From + t); },
+            newL1,
+            l1Size,
+            L1SlabOrigin(l1Grid, slot, channel));
       }
     }
 
@@ -846,11 +845,12 @@ namespace ToolKit
       for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
       {
         const size_t channelOffset = SlabTexels * channel;
-        CopySlab(bricks[index].l1,
-                 [&](const glm::ivec3& t) { return channelOffset + slabIndex(t); },
-                 newL1,
-                 l1Size,
-                 L1SlabOrigin(l1Grid, slot, channel));
+        CopySlab(
+            bricks[index].l1,
+            [&](const glm::ivec3& t) { return channelOffset + slabIndex(t); },
+            newL1,
+            l1Size,
+            L1SlabOrigin(l1Grid, slot, channel));
       }
     }
 
@@ -865,8 +865,8 @@ namespace ToolKit
         continue;
       }
 
-      const size_t n      = LevelScale(depthOf[base]);
-      const uint header   = pool.indirection[base] * 4;
+      const size_t n       = LevelScale(depthOf[base]);
+      const uint header    = pool.indirection[base] * 4;
       pool.refinedOf[base] = (uint) (pool.refinedTable.size() * 4 + depthOf[base]);
       pool.refinedTable.push_back(header);
       pool.refinedTable.insert(pool.refinedTable.end(), n * n * n, header);
@@ -1092,10 +1092,10 @@ namespace ToolKit
     const size_t slotted = (size_t) nextSlot - 1;
     out.poolGrid         = PackProbeBrickPoolGrid(slotted);
     out.pool.assign(out.PoolTexels() * 4, 0);
-    out.l1Grid           = PackProbeBrickPoolGrid(slotted * ProbeBrickPool::L1Channels);
+    out.l1Grid = PackProbeBrickPoolGrid(slotted * ProbeBrickPool::L1Channels);
     out.l1.assign(out.L1Texels() * 4, 128);
-    const UVec3 l1TextureSize = out.L1TextureSize();
-    const bool hasL1          = data.CoefficientCount() >= 4;
+    const UVec3 l1TextureSize   = out.L1TextureSize();
+    const bool hasL1            = data.CoefficientCount() >= 4;
 
     const UVec3 poolTextureSize = out.PoolTextureSize();
     const glm::ivec3 probeGrid((int) resolution.x, (int) resolution.y, (int) resolution.z);
@@ -1133,7 +1133,7 @@ namespace ToolKit
                                                         (int) (by * brickProbes + sy),
                                                         (int) (bz * brickProbes + sz)) -
                                              glm::ivec3((int) ProbeBrickPool::BrickBorder);
-                const glm::ivec3 clamped = glm::clamp(slabProbe, glm::ivec3(0), probeGrid - glm::ivec3(1));
+                const glm::ivec3 clamped   = glm::clamp(slabProbe, glm::ivec3(0), probeGrid - glm::ivec3(1));
 
                 const size_t probe =
                     ((size_t) clamped.z * resolution.y + (uint) clamped.y) * resolution.x + (uint) clamped.x;
@@ -1142,10 +1142,10 @@ namespace ToolKit
                               data.coefficients[probe * stride + 1],
                               data.coefficients[probe * stride + 2]);
 
-                const bool coverage    = !blockedKnown || data.blocked[probe] == 0;
+                const bool coverage     = !blockedKnown || data.blocked[probe] == 0;
                 const uint16 probeWalls = hasWalls ? walls[probe] : (uint16) 0;
 
-                const glm::ivec3 texel = origin + glm::ivec3((int) sx, (int) sy, (int) sz);
+                const glm::ivec3 texel  = origin + glm::ivec3((int) sx, (int) sy, (int) sz);
                 WritePoolTexel(out.pool, poolTextureSize, texel, dc, coverage, probeWalls);
 
                 // L1 over DC per channel, in the basis order y, z, x stored as x, y, z. A probe with
@@ -1181,7 +1181,8 @@ namespace ToolKit
   {
     if (pool.probeGrid.x == 0 || pool.brickGrid.x == 0 || pool.PoolTexels() == 0 ||
         pool.indirection.size() != pool.BrickCount() || pool.pool.size() != pool.PoolTexels() * 4 ||
-        pool.l1.size() != pool.L1Texels() * 4 || (!pool.refinedOf.empty() && pool.refinedOf.size() != pool.BrickCount()))
+        pool.l1.size() != pool.L1Texels() * 4 ||
+        (!pool.refinedOf.empty() && pool.refinedOf.size() != pool.BrickCount()))
     {
       PoolError("Probe brick pool: refusing to write '%s', the pool is inconsistent.", path.c_str());
       return false;
@@ -1225,11 +1226,12 @@ namespace ToolKit
     const uint64 brickCount = (uint64) pool.indirection.size();
     WritePod(stream, brickCount);
     stream.write(reinterpret_cast<const char*>(pool.indirection.data()),
-                 (std::streamsize)(pool.indirection.size() * sizeof(uint)));
+                 (std::streamsize) (pool.indirection.size() * sizeof(uint)));
 
     const uint64 poolTexels = (uint64) pool.PoolTexels();
     WritePod(stream, poolTexels);
-    stream.write(reinterpret_cast<const char*>(pool.pool.data()), (std::streamsize)(pool.pool.size() * sizeof(uint16)));
+    stream.write(reinterpret_cast<const char*>(pool.pool.data()),
+                 (std::streamsize) (pool.pool.size() * sizeof(uint16)));
 
     const uint l1Dims[3] = {pool.l1Grid.x, pool.l1Grid.y, pool.l1Grid.z};
     stream.write(reinterpret_cast<const char*>(l1Dims), sizeof(l1Dims));
@@ -1320,14 +1322,14 @@ namespace ToolKit
         brickProbes != ProbeBrickPool::BrickProbes || slabSize != ProbeBrickPool::SlabSize)
     {
       PoolError("Probe brick pool '%s' is version %u with %u probe bricks and %u texel slabs; this "
-             "build reads versions 3 to %u with %u and %u.",
-             path.c_str(),
-             version,
-             brickProbes,
-             slabSize,
-             ProbeBrickPool::CurrentVersion,
-             ProbeBrickPool::BrickProbes,
-             ProbeBrickPool::SlabSize);
+                "build reads versions 3 to %u with %u and %u.",
+                path.c_str(),
+                version,
+                brickProbes,
+                slabSize,
+                ProbeBrickPool::CurrentVersion,
+                ProbeBrickPool::BrickProbes,
+                ProbeBrickPool::SlabSize);
       return false;
     }
 
@@ -1362,23 +1364,23 @@ namespace ToolKit
         pool.probeGrid != pool.brickGrid * brickProbes)
     {
       PoolError("Probe brick pool '%s' has a %ux%ux%u grid over a %ux%ux%u brick grid.",
-             path.c_str(),
-             pool.probeGrid.x,
-             pool.probeGrid.y,
-             pool.probeGrid.z,
-             pool.brickGrid.x,
-             pool.brickGrid.y,
-             pool.brickGrid.z);
+                path.c_str(),
+                pool.probeGrid.x,
+                pool.probeGrid.y,
+                pool.probeGrid.z,
+                pool.brickGrid.x,
+                pool.brickGrid.y,
+                pool.brickGrid.z);
       return false;
     }
 
     if (pool.poolGrid.x == 0 || pool.poolGrid.y == 0 || pool.poolGrid.z == 0 || pool.PoolTexels() > MaxPoolTexels)
     {
       PoolError("Probe brick pool '%s' has an unusable %ux%ux%u pool grid.",
-             path.c_str(),
-             pool.poolGrid.x,
-             pool.poolGrid.y,
-             pool.poolGrid.z);
+                path.c_str(),
+                pool.poolGrid.x,
+                pool.poolGrid.y,
+                pool.poolGrid.z);
       return false;
     }
 
@@ -1386,11 +1388,11 @@ namespace ToolKit
     if (!reader.Pod(brickCount) || brickCount != (uint64) pool.BrickCount())
     {
       PoolError("Probe brick pool '%s' declares %llu bricks for a %ux%ux%u brick grid.",
-             path.c_str(),
-             (unsigned long long) brickCount,
-             pool.brickGrid.x,
-             pool.brickGrid.y,
-             pool.brickGrid.z);
+                path.c_str(),
+                (unsigned long long) brickCount,
+                pool.brickGrid.x,
+                pool.brickGrid.y,
+                pool.brickGrid.z);
       return false;
     }
 
@@ -1403,13 +1405,13 @@ namespace ToolKit
 
     const size_t poolBricks = (size_t) pool.poolGrid.x * pool.poolGrid.y * pool.poolGrid.z;
 
-    uint64 poolTexels = 0;
+    uint64 poolTexels       = 0;
     if (!reader.Pod(poolTexels) || poolTexels != (uint64) pool.PoolTexels())
     {
       PoolError("Probe brick pool '%s' declares %llu pool texels, expected %zu.",
-             path.c_str(),
-             (unsigned long long) poolTexels,
-             pool.PoolTexels());
+                path.c_str(),
+                (unsigned long long) poolTexels,
+                pool.PoolTexels());
       return false;
     }
 
@@ -1432,11 +1434,11 @@ namespace ToolKit
         pool.L1Texels() > MaxPoolTexels * ProbeBrickPool::L1Channels)
     {
       PoolError("Probe brick pool '%s' has a %ux%ux%u L1 grid for a %zu brick pool.",
-             path.c_str(),
-             pool.l1Grid.x,
-             pool.l1Grid.y,
-             pool.l1Grid.z,
-             poolBricks);
+                path.c_str(),
+                pool.l1Grid.x,
+                pool.l1Grid.y,
+                pool.l1Grid.z,
+                poolBricks);
       return false;
     }
 
@@ -1480,9 +1482,10 @@ namespace ToolKit
       for (uint code : pool.refinedOf)
       {
         const uint depth = code & 3u;
-        if (code != 0 && (depth == 0 || depth > levelCount ||
-                          (size_t) (code >> 2) + 1 + (size_t) LevelScale(depth) * LevelScale(depth) * LevelScale(depth) >
-                              pool.refinedTable.size()))
+        if (code != 0 &&
+            (depth == 0 || depth > levelCount ||
+             (size_t) (code >> 2) + 1 + (size_t) LevelScale(depth) * LevelScale(depth) * LevelScale(depth) >
+                 pool.refinedTable.size()))
         {
           PoolError("Probe brick pool '%s' has a sub table outside its level table.", path.c_str());
           return false;
@@ -1563,9 +1566,9 @@ namespace ToolKit
       return Vec3(0.0f);
     }
 
-    const Vec3 nLocal   = glm::normalize(Vec3(invTransform * Vec4(geoNormal, 0.0f)));
-    Vec3 cellSize       = size / grid;
-    float cell          = glm::min(cellSize.x, glm::min(cellSize.y, cellSize.z));
+    const Vec3 nLocal  = glm::normalize(Vec3(invTransform * Vec4(geoNormal, 0.0f)));
+    Vec3 cellSize      = size / grid;
+    float cell         = glm::min(cellSize.x, glm::min(cellSize.y, cellSize.z));
 
     // The lookup is not shifted along the normal: the per tap side test below decides what stands
     // between the surface and a probe, which the shift could only approximate.
@@ -1578,7 +1581,7 @@ namespace ToolKit
     // The slab is chosen by the nearest probe, so a two tap block that straddles a brick face is
     // read entirely from the slab that owns the near side; the far tap is the slab's border.
     const glm::ivec3 nearest = glm::clamp(glm::ivec3(glm::round(q)), glm::ivec3(0), baseGrid);
-    const auto slotOf = [&](const glm::ivec3& b) -> uint
+    const auto slotOf        = [&](const glm::ivec3& b) -> uint
     {
       const size_t index = BrickIndex(pool.brickGrid, (uint) b.x, (uint) b.y, (uint) b.z);
       return index < pool.indirection.size() ? pool.indirection[index] : ProbeBrickPool::SlotNone;
@@ -1619,21 +1622,22 @@ namespace ToolKit
     // A refined base brick hands the point to the finest brick that covers it. The rest of the
     // lookup is the same on every level, on that level's lattice: the slab's border holds the
     // probes one cell past the brick, so the eight taps stay inside it.
-    const uint level = ResolveProbeLevel(pool, clamped * grid / (float) ProbeBrickPool::BrickProbes, viaCorner, slot, brick);
+    const uint level =
+        ResolveProbeLevel(pool, clamped * grid / (float) ProbeBrickPool::BrickProbes, viaCorner, slot, brick);
     if (level > 0)
     {
-      const float scale = (float) LevelScale(level);
-      grid             *= scale;
-      baseGrid          = glm::ivec3(grid) - 1;
-      cellSize         /= scale;
-      cell             /= scale;
+      const float scale       = (float) LevelScale(level);
+      grid                   *= scale;
+      baseGrid                = glm::ivec3(grid) - 1;
+      cellSize               /= scale;
+      cell                   /= scale;
 
-      const glm::ivec3 first = brick * (int) ProbeBrickPool::BrickProbes;
-      q                      = glm::clamp(clamped * grid - Vec3(0.5f), Vec3(0.0f), Vec3(baseGrid));
-      cellIndex              = glm::clamp(glm::ivec3(std::floor(q.x), std::floor(q.y), std::floor(q.z)),
-                             first - 1,
-                             first + (int) ProbeBrickPool::BrickProbes - 1);
-      frac                   = glm::clamp(q - Vec3(cellIndex), Vec3(0.0f), Vec3(1.0f));
+      const glm::ivec3 first  = brick * (int) ProbeBrickPool::BrickProbes;
+      q                       = glm::clamp(clamped * grid - Vec3(0.5f), Vec3(0.0f), Vec3(baseGrid));
+      cellIndex               = glm::clamp(glm::ivec3(std::floor(q.x), std::floor(q.y), std::floor(q.z)),
+                                           first - 1,
+                                           first + (int) ProbeBrickPool::BrickProbes - 1);
+      frac                    = glm::clamp(q - Vec3(cellIndex), Vec3(0.0f), Vec3(1.0f));
     }
 
     const size_t slotIndex = (size_t) slot - 1;
@@ -1676,7 +1680,7 @@ namespace ToolKit
 
       for (int axis = 0; axis < 3; ++axis)
       {
-        const uint tapBit = 1u << axis;
+        const uint tapBit   = 1u << axis;
 
         // Where the first surface stands between the pair, read from the lower probe of each of the
         // cell's four pairs along this axis that the pixel draws on, whether or not the probe carries
@@ -1837,13 +1841,13 @@ namespace ToolKit
           continue;
         }
 
-        const float trilinear = (bit.x ? fracRaw.x : 1.0f - fracRaw.x) * (bit.y ? fracRaw.y : 1.0f - fracRaw.y) *
-                                (bit.z ? fracRaw.z : 1.0f - fracRaw.z);
-        const glm::ivec3 probe = glm::clamp(cellIndex + bit, glm::ivec3(0), baseGrid);
-        const float tapWeight  = (trilinear + 1.0e-4f) * frontPreference(probe);
+        const float trilinear   = (bit.x ? fracRaw.x : 1.0f - fracRaw.x) * (bit.y ? fracRaw.y : 1.0f - fracRaw.y) *
+                                  (bit.z ? fracRaw.z : 1.0f - fracRaw.z);
+        const glm::ivec3 probe  = glm::clamp(cellIndex + bit, glm::ivec3(0), baseGrid);
+        const float tapWeight   = (trilinear + 1.0e-4f) * frontPreference(probe);
 
-        sum       += taps[i] * tapWeight;
-        weightSum += tapWeight;
+        sum                    += taps[i] * tapWeight;
+        weightSum              += tapWeight;
         recordTap(pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size, tapWeight);
       }
     }
@@ -1857,9 +1861,8 @@ namespace ToolKit
       // border reaches one probe past the brick on each side, and that is enough for the ring
       // except where it crosses a brick face, which is skipped rather than looked up again.
       const glm::ivec3 slabLo = glm::max(brickOrigin - (int) ProbeBrickPool::BrickBorder, glm::ivec3(0));
-      const glm::ivec3 slabHi = glm::min(brickOrigin + (int) ProbeBrickPool::BrickProbes - 1 +
-                                             (int) ProbeBrickPool::BrickBorder,
-                                         baseGrid);
+      const glm::ivec3 slabHi =
+          glm::min(brickOrigin + (int) ProbeBrickPool::BrickProbes - 1 + (int) ProbeBrickPool::BrickBorder, baseGrid);
 
       for (int i = 0; i < 64; ++i)
       {
@@ -1880,18 +1883,18 @@ namespace ToolKit
           continue;
         }
 
-        tap *= ProbeL1Factor(pool,
-                             slotIndex,
-                             probe - brickOrigin + (int) ProbeBrickPool::BrickBorder,
-                             geoNormal,
-                             directional);
+        tap                   *= ProbeL1Factor(pool,
+                                               slotIndex,
+                                               probe - brickOrigin + (int) ProbeBrickPool::BrickBorder,
+                                               geoNormal,
+                                               directional);
 
-        const Vec3 probeLocal = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
-        const Vec3 toProbe    = (probeLocal - local) / cell;
-        const float tapWeight = frontPreference(probe) / (glm::dot(toProbe, toProbe) + 1.0e-2f);
+        const Vec3 probeLocal  = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
+        const Vec3 toProbe     = (probeLocal - local) / cell;
+        const float tapWeight  = frontPreference(probe) / (glm::dot(toProbe, toProbe) + 1.0e-2f);
 
-        sum       += tap * tapWeight;
-        weightSum += tapWeight;
+        sum                   += tap * tapWeight;
+        weightSum             += tapWeight;
         recordTap(probeLocal, tapWeight);
       }
     }

@@ -51,10 +51,17 @@ endif()
 
 # Emscripten has no dynamic library support without side modules, and a web
 # game links the engine into the single .wasm anyway. Android loads one library per
-# app (libmain.so) the same way. Static keeps the whole engine in one link unit with
-# the game project in both cases.
+# app (libmain.so) the same way. The engine is linked into the game project in both
+# cases.
+#
+# As an OBJECT library rather than a STATIC one: classes register themselves with the
+# ObjectFactory from static initializers (TKDefineClass), and a linker pulls a member
+# out of an archive only when something references it. An entity nothing in the
+# engine or the game names - LightProbe, which only the editor creates - was dropped,
+# and a scene holding one failed with "Unknown object type". Object files are all
+# linked, which is what the desktop DLL gives every class.
 if(EMSCRIPTEN OR ANDROID)
-  add_library(ToolKit STATIC ${TOOLKIT_SOURCES})
+  add_library(ToolKit OBJECT ${TOOLKIT_SOURCES})
 else()
   add_library(ToolKit SHARED ${TOOLKIT_SOURCES})
 endif()

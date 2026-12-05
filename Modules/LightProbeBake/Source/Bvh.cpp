@@ -17,13 +17,13 @@ namespace ToolKit
     namespace
     {
       /** Triangles a leaf may hold before splitting stops being worth it. */
-      constexpr uint MaxLeafSize = 8;
+      constexpr uint MaxLeafSize       = 8;
 
       /** Bins the binned SAH sweep uses along the chosen axis. */
-      constexpr int BinCount = 12;
+      constexpr int BinCount           = 12;
 
       /** Hard recursion cap. A pathological scene degrades to a deeper leaf, not a stack overflow. */
-      constexpr int MaxDepth = 48;
+      constexpr int MaxDepth           = 48;
 
       constexpr int TraversalStackSize = 64;
 
@@ -126,21 +126,17 @@ namespace ToolKit
       }
     } // namespace
 
-    bool Bvh::IntersectTriangle(uint triangle,
-                                const Vec3& origin,
-                                const Vec3& direction,
-                                float& t,
-                                float& u,
-                                float& v) const
+    bool Bvh::IntersectTriangle(uint triangle, const Vec3& origin, const Vec3& direction, float& t, float& u, float& v)
+        const
     {
       const Triangle& tri = m_triangles[triangle];
 
-      const Vec3 edge1 = tri.p1 - tri.p0;
-      const Vec3 edge2 = tri.p2 - tri.p0;
-      const Vec3 pvec  = glm::cross(direction, edge2);
+      const Vec3 edge1    = tri.p1 - tri.p0;
+      const Vec3 edge2    = tri.p2 - tri.p0;
+      const Vec3 pvec     = glm::cross(direction, edge2);
 
       // Two sided: the inside of a room is shaded by the same surface as its outside.
-      const float det = glm::dot(edge1, pvec);
+      const float det     = glm::dot(edge1, pvec);
       if (std::abs(det) < 1e-9f)
       {
         return false;
@@ -149,7 +145,7 @@ namespace ToolKit
       const float invDet = 1.0f / det;
       const Vec3 tvec    = origin - tri.p0;
 
-      u = glm::dot(tvec, pvec) * invDet;
+      u                  = glm::dot(tvec, pvec) * invDet;
       if (u < 0.0f || u > 1.0f)
       {
         return false;
@@ -221,10 +217,10 @@ namespace ToolKit
       m_nodes[nodeIndex].bmin = bmin;
       m_nodes[nodeIndex].bmax = bmax;
 
-      const uint count  = end - begin;
-      const Vec3 extent = cmax - cmin;
+      const uint count        = end - begin;
+      const Vec3 extent       = cmax - cmin;
 
-      auto makeLeaf = [this, nodeIndex, begin, count]() -> uint
+      auto makeLeaf           = [this, nodeIndex, begin, count]() -> uint
       {
         m_nodes[nodeIndex].first = begin;
         m_nodes[nodeIndex].count = count;
@@ -263,7 +259,7 @@ namespace ToolKit
       const float scale   = (float) BinCount / extent[axis];
       const float minAxis = cmin[axis];
 
-      auto binOf = [&](uint index) -> int
+      auto binOf          = [&](uint index) -> int
       {
         const int bin = (int) ((m_centroids[index][axis] - minAxis) * scale);
         return glm::clamp(bin, 0, BinCount - 1);
@@ -274,7 +270,7 @@ namespace ToolKit
         const uint index    = m_indices[i];
         const Triangle& tri = m_triangles[index];
 
-        Bin& bin = bins[binOf(index)];
+        Bin& bin            = bins[binOf(index)];
         Grow(bin.bmin, bin.bmax, tri.p0);
         Grow(bin.bmin, bin.bmax, tri.p1);
         Grow(bin.bmin, bin.bmax, tri.p2);
@@ -314,9 +310,9 @@ namespace ToolKit
             Grow(runningMin, runningMax, bins[i].bmin);
             Grow(runningMin, runningMax, bins[i].bmax);
           }
-          runningCount += bins[i].count;
-          rightCount[i] = runningCount;
-          rightArea[i]  = runningCount > 0 ? SurfaceArea(runningMin, runningMax) : 0.0f;
+          runningCount  += bins[i].count;
+          rightCount[i]  = runningCount;
+          rightArea[i]   = runningCount > 0 ? SurfaceArea(runningMin, runningMax) : 0.0f;
         }
       }
 
@@ -344,7 +340,7 @@ namespace ToolKit
                                             m_indices.begin() + end,
                                             [&](uint index) { return binOf(index) <= bestSplit; });
 
-        mid = (uint) (splitIt - m_indices.begin());
+        mid                = (uint) (splitIt - m_indices.begin());
       }
       else
       {
@@ -379,16 +375,16 @@ namespace ToolKit
       const Vec3 invDir = SafeInverse(direction);
 
       uint stack[TraversalStackSize];
-      int stackSize = 0;
+      int stackSize      = 0;
       stack[stackSize++] = 0;
 
-      bool found = false;
-      float best = tMax;
+      bool found         = false;
+      float best         = tMax;
 
       while (stackSize > 0)
       {
-        const uint nodeIndex = stack[--stackSize];
-        const Node& node     = m_nodes[nodeIndex];
+        const uint nodeIndex  = stack[--stackSize];
+        const Node& node      = m_nodes[nodeIndex];
 
         const SlabResult slab = Slab(node.bmin, node.bmax, origin, invDir, best);
         if (!slab.hit)
@@ -519,10 +515,7 @@ namespace ToolKit
       }
     }
 
-    bool Bvh::Occluded(const Vec3& origin,
-                       const Vec3& direction,
-                       float tMax,
-                       const std::vector<ubyte>* passing) const
+    bool Bvh::Occluded(const Vec3& origin, const Vec3& direction, float tMax, const std::vector<ubyte>* passing) const
     {
       if (m_nodes.empty())
       {
@@ -532,13 +525,13 @@ namespace ToolKit
       const Vec3 invDir = SafeInverse(direction);
 
       uint stack[TraversalStackSize];
-      int stackSize = 0;
+      int stackSize      = 0;
       stack[stackSize++] = 0;
 
       while (stackSize > 0)
       {
-        const uint nodeIndex = stack[--stackSize];
-        const Node& node     = m_nodes[nodeIndex];
+        const uint nodeIndex  = stack[--stackSize];
+        const Node& node      = m_nodes[nodeIndex];
 
         const SlabResult slab = Slab(node.bmin, node.bmax, origin, invDir, tMax);
         if (!slab.hit)

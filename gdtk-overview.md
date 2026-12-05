@@ -1135,8 +1135,10 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   touching a surface - and the surface contact rule keeps many of them - averages a sphere half of
   which is the surface itself, so the middle of a face read darker than its edges (Lucy's pillars:
   0.093 in the middle of a face against 0.119 in open air 0.4 m out; with L1 0.119). It is one
-  sampler at slot 2 rather than three because the default fragment chain has only slots 2 and 3 free
-  on a 16 unit device (GL ES 3.0, WebGL 2). A texel costs 8 + 12 bytes, 2.5x the DC only pool.
+  sampler rather than three, at slot 16: every unit up to 15 is taken by the default program
+  (slots 2 and 3 by the skinning samplers of the vertex stage), and GL ES 3.0 / WebGL 2 bound only the
+  sampler count of a fragment shader to 16, not the unit numbers (the combined range is 32). At slot 2
+  it shared a unit with `s_blendWeights`, a sampler2D, and WebGL refused every draw of the program. A texel costs 8 + 12 bytes, 2.5x the DC only pool.
   The renderer always applies the term in full (`probeParams.w` = 1); the `DirectionalStrength`
   parameter that scaled it is retired and dropped on load. `ProbeBake --directional 0` still reads
   the old DC only lookup, there to compare.

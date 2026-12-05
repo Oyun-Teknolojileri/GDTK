@@ -14,12 +14,12 @@
  * path a CI box takes; the editor calls the library directly instead.
  */
 
+#include "BakeScene.h"
+#include "Bvh.h"
 #include "Common/PlatformHelper.h"
 #include "FileManager.h"
 #include "LightProbeBake.h"
 #include "Logger.h"
-#include "BakeScene.h"
-#include "Bvh.h"
 #include "PathTracer.h"
 #include "ProbeRefine.h"
 #include "ProbeValidity.h"
@@ -619,7 +619,7 @@ namespace ToolKit
       // sky: the pool has no light to give there, and the caller's own sky is the reference it was
       // baked against.
       {
-        float weight = -1.0f;
+        float weight     = -1.0f;
         const Vec3 empty = SampleProbeBrickPoolCPU(sparsePool, Vec3(10.5f, 3.5f, 3.5f), Vec3(0, 1, 0), &weight);
         expectClose("empty brick value", empty.x, 0.0f, 1.0e-6f);
         expectClose("empty brick weight", weight, 0.0f, 1.0e-6f);
@@ -639,9 +639,8 @@ namespace ToolKit
         }
         else
         {
-          weight = -1.0f;
-          const Vec3 hole =
-              SampleProbeBrickPoolCPU(pool, Vec3(3.5f, 3.5f, 3.5f), Vec3(0, 1, 0), &weight);
+          weight          = -1.0f;
+          const Vec3 hole = SampleProbeBrickPoolCPU(pool, Vec3(3.5f, 3.5f, 3.5f), Vec3(0, 1, 0), &weight);
           expectClose("coverage hole value", hole.x, 0.0f, 1.0e-6f);
           expectClose("coverage hole weight", weight, 0.0f, 1.0e-6f);
         }
@@ -681,8 +680,8 @@ namespace ToolKit
         {
           for (uint y = 0; y < 8; ++y)
           {
-            const size_t inside = probeIndex(grid.resolution, 3, y, z);
-            walls[inside]       = PackProbeWalls(ProbeWallFieldFromFraction(0.1f), 0, 0);
+            const size_t inside  = probeIndex(grid.resolution, 3, y, z);
+            walls[inside]        = PackProbeWalls(ProbeWallFieldFromFraction(0.1f), 0, 0);
             grid.blocked[inside] = 1;
           }
         }
@@ -776,12 +775,36 @@ namespace ToolKit
           triangles.push_back(t);
         };
 
-        addQuad(Vec3(hi.x, lo.y, lo.z), Vec3(hi.x, hi.y, lo.z), Vec3(hi.x, hi.y, hi.z), Vec3(hi.x, lo.y, hi.z), Vec3(1, 0, 0));
-        addQuad(Vec3(lo.x, lo.y, lo.z), Vec3(lo.x, lo.y, hi.z), Vec3(lo.x, hi.y, hi.z), Vec3(lo.x, hi.y, lo.z), Vec3(-1, 0, 0));
-        addQuad(Vec3(lo.x, hi.y, lo.z), Vec3(lo.x, hi.y, hi.z), Vec3(hi.x, hi.y, hi.z), Vec3(hi.x, hi.y, lo.z), Vec3(0, 1, 0));
-        addQuad(Vec3(lo.x, lo.y, lo.z), Vec3(hi.x, lo.y, lo.z), Vec3(hi.x, lo.y, hi.z), Vec3(lo.x, lo.y, hi.z), Vec3(0, -1, 0));
-        addQuad(Vec3(lo.x, lo.y, hi.z), Vec3(hi.x, lo.y, hi.z), Vec3(hi.x, hi.y, hi.z), Vec3(lo.x, hi.y, hi.z), Vec3(0, 0, 1));
-        addQuad(Vec3(lo.x, lo.y, lo.z), Vec3(lo.x, hi.y, lo.z), Vec3(hi.x, hi.y, lo.z), Vec3(hi.x, lo.y, lo.z), Vec3(0, 0, -1));
+        addQuad(Vec3(hi.x, lo.y, lo.z),
+                Vec3(hi.x, hi.y, lo.z),
+                Vec3(hi.x, hi.y, hi.z),
+                Vec3(hi.x, lo.y, hi.z),
+                Vec3(1, 0, 0));
+        addQuad(Vec3(lo.x, lo.y, lo.z),
+                Vec3(lo.x, lo.y, hi.z),
+                Vec3(lo.x, hi.y, hi.z),
+                Vec3(lo.x, hi.y, lo.z),
+                Vec3(-1, 0, 0));
+        addQuad(Vec3(lo.x, hi.y, lo.z),
+                Vec3(lo.x, hi.y, hi.z),
+                Vec3(hi.x, hi.y, hi.z),
+                Vec3(hi.x, hi.y, lo.z),
+                Vec3(0, 1, 0));
+        addQuad(Vec3(lo.x, lo.y, lo.z),
+                Vec3(hi.x, lo.y, lo.z),
+                Vec3(hi.x, lo.y, hi.z),
+                Vec3(lo.x, lo.y, hi.z),
+                Vec3(0, -1, 0));
+        addQuad(Vec3(lo.x, lo.y, hi.z),
+                Vec3(hi.x, lo.y, hi.z),
+                Vec3(hi.x, hi.y, hi.z),
+                Vec3(lo.x, hi.y, hi.z),
+                Vec3(0, 0, 1));
+        addQuad(Vec3(lo.x, lo.y, lo.z),
+                Vec3(lo.x, hi.y, lo.z),
+                Vec3(hi.x, hi.y, lo.z),
+                Vec3(hi.x, lo.y, lo.z),
+                Vec3(0, 0, -1));
 
         BakeScene scene;
         scene.materials.push_back(SurfaceMaterial());
@@ -789,22 +812,23 @@ namespace ToolKit
 
         const float cell = 0.4f;
         const ProbeLeakParams params;
+
         const struct
         {
           const char* name;
           Vec3 position;
           bool buried;
         } cases[] = {
-            {"on the face", Vec3(1.2f, 1.5f, 0.6f), false},
+            {"on the face",            Vec3(1.2f,           1.5f, 0.6f), false},
             {"a hair inside the face", Vec3(1.2f - 1.0e-4f, 1.5f, 0.6f), false},
-            {"a quarter cell inside", Vec3(1.1f, 1.5f, 0.6f), true},
+            {"a quarter cell inside",  Vec3(1.1f,           1.5f, 0.6f), true },
         };
 
         for (const auto& test : cases)
         {
           const ProbePlacementResult placed = PlaceProbe(scene, test.position, params, cell);
-          const bool kept = placed.placement == ProbePlacement::Relocated && !placed.latticeBuried;
-          const bool ok   = test.buried ? placed.latticeBuried : kept;
+          const bool kept                   = placed.placement == ProbePlacement::Relocated && !placed.latticeBuried;
+          const bool ok                     = test.buried ? placed.latticeBuried : kept;
           printf("[selftest] surface contact, %s: placement %d, buried %d, moved to %.3f %.3f %.3f\n",
                  test.name,
                  (int) placed.placement,
@@ -844,8 +868,8 @@ namespace ToolKit
         }
         else
         {
-          const Vec3 facing = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(1, 0, 0));
-          const Vec3 away   = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(-1, 0, 0));
+          const Vec3 facing     = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(1, 0, 0));
+          const Vec3 away       = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(-1, 0, 0));
           const float tolerance = 2.0f * 0.282095f / 127.0f;
           expectClose("L1 facing the light", facing.x, 1.5f * 0.282095f, tolerance);
           expectClose("L1 facing away", away.x, 0.5f * 0.282095f, tolerance);
@@ -910,8 +934,8 @@ namespace ToolKit
           {
             for (int x = 0; x < slab; ++x)
             {
-              const Vec3 probe = Vec3(fine.brick * ProbeBrickPool::BrickProbes) + Vec3((float) x, (float) y, (float) z) -
-                                 Vec3((float) ProbeBrickPool::BrickBorder);
+              const Vec3 probe    = Vec3(fine.brick * ProbeBrickPool::BrickProbes) +
+                                    Vec3((float) x, (float) y, (float) z) - Vec3((float) ProbeBrickPool::BrickBorder);
               const Vec3 position = (probe + Vec3(0.5f)) * fineCell;
               const size_t at     = (((size_t) z * slab + y) * slab + x) * 4;
               fine.texels[at + 0] = ProbeHalfFromFloat(position.x * fineScale);
@@ -931,7 +955,7 @@ namespace ToolKit
         else
         {
           // Y00 times the interpolated position; x is linear in the taps whatever the side test keeps.
-          const float y00         = 0.282095f;
+          const float y00 = 0.282095f;
           const Vec3 normal(0.0f, 1.0f, 0.0f);
           const Vec3 inside(4.1f, 4.3f, 4.2f);
           const Vec3 nearEdge(5.25f, 4.3f, 4.2f);
@@ -951,10 +975,10 @@ namespace ToolKit
 
           const std::filesystem::path path = std::filesystem::temp_directory_path() / "gdtk_probe_levels_selftest.pbs";
           ProbeBrickPool reloaded;
-          const bool roundTrip = SaveProbeBrickPool(path.string(), levelPool) && LoadProbeBrickPool(path.string(), reloaded) &&
-                                 reloaded.refinedOf == levelPool.refinedOf &&
-                                 reloaded.refinedTable == levelPool.refinedTable && reloaded.pool == levelPool.pool &&
-                                 reloaded.l1 == levelPool.l1 && reloaded.levelCount == 1;
+          const bool roundTrip =
+              SaveProbeBrickPool(path.string(), levelPool) && LoadProbeBrickPool(path.string(), reloaded) &&
+              reloaded.refinedOf == levelPool.refinedOf && reloaded.refinedTable == levelPool.refinedTable &&
+              reloaded.pool == levelPool.pool && reloaded.l1 == levelPool.l1 && reloaded.levelCount == 1;
           std::error_code removeError;
           std::filesystem::remove(path, removeError);
 
@@ -971,7 +995,9 @@ namespace ToolKit
           printf("[selftest] levels: %s\n", roundTrip && packed ? "passed" : "FAILED");
           if (!roundTrip || !packed)
           {
-            printf("[selftest] FAIL: the levels did not round trip or pack (%d %d).\n", roundTrip ? 1 : 0, packed ? 1 : 0);
+            printf("[selftest] FAIL: the levels did not round trip or pack (%d %d).\n",
+                   roundTrip ? 1 : 0,
+                   packed ? 1 : 0);
             failures++;
           }
         }
@@ -1025,7 +1051,8 @@ namespace ToolKit
       printf("                     are needed and report what they would hold and cost. The pool is\n");
       printf("                     written at the base level only. Default 0, no analysis.\n");
       printf("  --refine-samples <n>\n");
-      printf("                     Paths per probe the --refine verification traces. Default 128, 0 is as --samples.\n");
+      printf(
+          "                     Paths per probe the --refine verification traces. Default 128, 0 is as --samples.\n");
       printf("  --refine-split <n> Children per axis a brick splits into, 2 or 3. Default 3.\n");
       printf("  --refine-area <m2> Wrong face area that keeps a finer octant. Default 0.25.\n");
       printf("  --refine-share <s> Share of an octant's faces read wrong that keeps it too. Default 0.2.\n");
@@ -1071,13 +1098,13 @@ namespace ToolKit
              lit.z,
              weight);
 
-      const Vec3 size   = pool.boxMax - pool.boxMin;
-      const Vec3 grid   = Vec3(pool.probeGrid);
-      const Vec3 local  = Vec3(glm::inverse(pool.transform) * Vec4(position, 1.0f));
-      const Vec3 q      = glm::clamp((local - pool.boxMin) / size * grid - 0.5f, Vec3(0.0f), grid - 1.0f);
+      const Vec3 size       = pool.boxMax - pool.boxMin;
+      const Vec3 grid       = Vec3(pool.probeGrid);
+      const Vec3 local      = Vec3(glm::inverse(pool.transform) * Vec4(position, 1.0f));
+      const Vec3 q          = glm::clamp((local - pool.boxMin) / size * grid - 0.5f, Vec3(0.0f), grid - 1.0f);
       const glm::ivec3 cell = glm::ivec3(glm::floor(q));
-      const Vec3 frac   = q - Vec3(cell);
-      const Vec3 localN = glm::normalize(Vec3(glm::inverse(pool.transform) * Vec4(normal, 0.0f)));
+      const Vec3 frac       = q - Vec3(cell);
+      const Vec3 localN     = glm::normalize(Vec3(glm::inverse(pool.transform) * Vec4(normal, 0.0f)));
 
       printf("  cell %d %d %d, frac %.3f %.3f %.3f. Walls: first surface toward +x +y +z, in cells.\n",
              cell.x,
@@ -1097,15 +1124,15 @@ namespace ToolKit
         }
 
         Vec3 dc(0.0f);
-        bool coverage = false;
-        uint16 walls  = 0;
-        const bool slotted = ReadProbeBrickPoolProbe(pool, UVec3(probe), dc, coverage, walls);
+        bool coverage         = false;
+        uint16 walls          = 0;
+        const bool slotted    = ReadProbeBrickPoolProbe(pool, UVec3(probe), dc, coverage, walls);
 
         const Vec3 probeLocal = pool.boxMin + (Vec3(probe) + 0.5f) / grid * size;
         const Vec3 probeWorld = Vec3(pool.transform * Vec4(probeLocal, 1.0f));
         const float side      = glm::dot(probeLocal - local, localN);
-        const bool corner     = glm::all(glm::greaterThanEqual(probe, cell)) &&
-                            glm::all(glm::lessThanEqual(probe, cell + glm::ivec3(1)));
+        const bool corner =
+            glm::all(glm::greaterThanEqual(probe, cell)) && glm::all(glm::lessThanEqual(probe, cell + glm::ivec3(1)));
 
         // Where the first surface stands towards each +axis neighbour, in cells; '-' is open.
         char wallText[32] = {};
@@ -1113,11 +1140,9 @@ namespace ToolKit
         for (int axis = 0; axis < 3; ++axis)
         {
           const uint field = ProbeWallField(walls, axis);
-          written += field == 0 ? snprintf(wallText + written, sizeof(wallText) - written, " ----")
-                                : snprintf(wallText + written,
-                                           sizeof(wallText) - written,
-                                           " %.2f",
-                                           ProbeWallFraction(field));
+          written += field == 0
+                         ? snprintf(wallText + written, sizeof(wallText) - written, " ----")
+                         : snprintf(wallText + written, sizeof(wallText) - written, " %.2f", ProbeWallFraction(field));
         }
 
         printf("  %s %3d %3d %3d at (%7.3f %7.3f %7.3f) side %+.3f  %s %s  %.4f %.4f %.4f\n",
@@ -1185,12 +1210,12 @@ namespace ToolKit
     String qualityArg = "l1";
 
     LightProbeBake::BakeRequest request;
-    bool boxGiven = false;
+    bool boxGiven         = false;
 
     /** --refine: levels the refinement analysis looks at, and where its regions are written. */
-    int refineLevels = 0;
-    int refineSamples = 128;
-    int refineSplit   = 3;
+    int refineLevels      = 0;
+    int refineSamples     = 128;
+    int refineSplit       = 3;
     double refineBudgetMB = 0.0;
     String refineReference;
     String refineWrongFile;
@@ -1224,7 +1249,7 @@ namespace ToolKit
     std::vector<std::pair<Vec3, float>> placements;
 
     /** Probe spacing to bake at; zero keeps --res. */
-    float spacing    = 0.0f;
+    float spacing = 0.0f;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -1615,7 +1640,8 @@ namespace ToolKit
           const Vec3 resolution(pool.probeGrid * scale);
           const UVec3 first = brick.brick * ProbeBrickPool::BrickProbes;
           size_t uncovered  = 0;
-          for (uint i = 0; i < ProbeBrickPool::BrickProbes * ProbeBrickPool::BrickProbes * ProbeBrickPool::BrickProbes; ++i)
+          for (uint i = 0; i < ProbeBrickPool::BrickProbes * ProbeBrickPool::BrickProbes * ProbeBrickPool::BrickProbes;
+               ++i)
           {
             const UVec3 local(i % ProbeBrickPool::BrickProbes,
                               (i / ProbeBrickPool::BrickProbes) % ProbeBrickPool::BrickProbes,
@@ -1679,7 +1705,8 @@ namespace ToolKit
       return 0;
     }
 
-    if (resourceRoot.empty() || sceneFile.empty() || (outFile.empty() && picks.empty() && placements.empty() && whereNames.empty()))
+    if (resourceRoot.empty() || sceneFile.empty() ||
+        (outFile.empty() && picks.empty() && placements.empty() && whereNames.empty()))
     {
       PrintUsage();
       return 1;
@@ -1818,7 +1845,7 @@ namespace ToolKit
         const LightProbeBake::ProbeValidity& validity = placed.validity;
         const char* verdict = placed.placement == LightProbeBake::ProbePlacement::Valid       ? "valid"
                               : placed.placement == LightProbeBake::ProbePlacement::Relocated ? "relocated"
-                                                                                               : "invalid";
+                                                                                              : "invalid";
         printf("Place (%.3f %.3f %.3f) cell %.3f: %s%s, moved %.3f in %d moves to (%.3f %.3f %.3f). Validity there: "
                "back face ratio %.2f, enclosed %d, nearest front %.3f, nearest back %.3f, open %.2f.\n",
                placement.first.x,
@@ -1877,7 +1904,7 @@ namespace ToolKit
 
         // The geometric normal, turned to face the ray: the side the pick looked at.
         const LightProbeBake::Triangle& tri = bakeScene.bvh.Triangles()[hit.triangle];
-        Vec3 normal = glm::normalize(glm::cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
+        Vec3 normal                         = glm::normalize(glm::cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
         if (glm::dot(normal, pick.second) > 0.0f)
         {
           normal = -normal;
@@ -1929,12 +1956,12 @@ namespace ToolKit
     // the whole bricks it gives.
     if (spacing > 0.0f)
     {
-      const Vec3 size     = request.boxMax - request.boxMin;
-      const Vec3 centre   = (request.boxMin + request.boxMax) * 0.5f;
-      request.resolution  = ProbeLatticeFor(size, spacing);
-      const Vec3 grown    = Vec3(request.resolution) * spacing;
-      request.boxMin      = centre - grown * 0.5f;
-      request.boxMax      = centre + grown * 0.5f;
+      const Vec3 size    = request.boxMax - request.boxMin;
+      const Vec3 centre  = (request.boxMin + request.boxMax) * 0.5f;
+      request.resolution = ProbeLatticeFor(size, spacing);
+      const Vec3 grown   = Vec3(request.resolution) * spacing;
+      request.boxMin     = centre - grown * 0.5f;
+      request.boxMax     = centre + grown * 0.5f;
 
       TK_LOG("Probe bake: %ux%ux%u probes at %.2f spacing, box grown to %.2f x %.2f x %.2f.",
              request.resolution.x,
@@ -2033,8 +2060,8 @@ namespace ToolKit
       // The pool keeps the levels when the split and depth are the ones it stores; another split is
       // the analysis alone and the file holds the base level.
       ProbeBrickPool refinedPool;
-      const bool writeLevels = refineSplit == (int) ProbeBrickPool::LevelSplit &&
-                               refineLevels <= (int) ProbeBrickPool::MaxLevels;
+      const bool writeLevels =
+          refineSplit == (int) ProbeBrickPool::LevelSplit && refineLevels <= (int) ProbeBrickPool::MaxLevels;
       refineParams.output = writeLevels ? &refinedPool : nullptr;
 
       LightProbeBake::ProbeRefineReport report;

@@ -18,9 +18,8 @@
  * thread live here and the editor registers this subclass over the engine type.
  */
 
-#include <LightProbeVolumeComponent.h>
-
 #include <LightProbeBake.h>
+#include <LightProbeVolumeComponent.h>
 
 #include <atomic>
 #include <mutex>
@@ -75,9 +74,9 @@ namespace ToolKit
       std::atomic<float> m_progress {0.0f};
 
       // Written by the worker, read on the main thread once m_baking turns false.
-      bool m_bakeSucceeded   = false;
-      String m_bakeFile      = "";
-      String m_status        = "Not baked.";
+      bool m_bakeSucceeded = false;
+      String m_bakeFile    = "";
+      String m_status      = "Not baked.";
 
      public:
       TKDeclareParam(VariantCallback, Bake);

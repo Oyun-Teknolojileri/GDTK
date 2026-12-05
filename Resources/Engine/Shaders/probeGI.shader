@@ -3,7 +3,7 @@
 	<include name = "vulkanCompatInc.shader" />
 	<include name = "perDrawDataInc.shader" />
 	<texture slot = "6" name = "s_probePool" viewType = "3d" />
-	<texture slot = "2" name = "s_probeL1" viewType = "3d" />
+	<texture slot = "16" name = "s_probeL1" viewType = "3d" />
 	<texture slot = "15" name = "s_probeIndirection" viewType = "3d" />
 	<define name = "ProbeGIDebug" val="0,1" />
 	<source>
@@ -20,10 +20,16 @@
 // alpha is a bit pattern: its sign is the coverage and the rest the probe's walls (PackProbeAlpha);
 // an uncovered probe is dropped instead of being read as black.
 //
-// Three 3D textures carry the pool: the brick slabs (slot 6), the L1 term (slot 2: RGBA8, three
+// Three 3D textures carry the pool: the brick slabs (slot 6), the L1 term (slot 16: RGBA8, three
 // slabs per brick, one per colour channel, each the channel's L1 vector over its DC term) and one
 // R32F table saying which slab holds a brick (slot 15). Zero means the brick is empty and the pixel
 // falls back to the sky; that is the sparseness the pool exists for.
+//
+// The L1 sampler sits past the sixteen units a GL ES 3.0 fragment shader is guaranteed, which only
+// bounds how many samplers it declares, not their unit numbers (the combined range is 32). Slots 2
+// and 3 belong to the skinning samplers of the vertex stage (s_blendWeights, s_skinningPose); a
+// sampler3D sharing unit 2 with the sampler2D there made WebGL refuse every draw of the program
+// ("Two textures of different types use the same sampler location").
 //
 // The table is two levels deep (PackProbeIndirection in ProbeBrickPool.h), read as a linear array
 // laid into the 3D texture. A base brick's entry is (slot + 1) * 4 for a brick read as it is, or
@@ -37,7 +43,7 @@
 // hardware filter could not see, and the alpha is only exact through an unfiltered fetch.
 
 TK_SAMPLER_BINDING(6) uniform sampler3D s_probePool;
-TK_SAMPLER_BINDING(2) uniform sampler3D s_probeL1;
+TK_SAMPLER_BINDING(16) uniform sampler3D s_probeL1;
 TK_SAMPLER_BINDING(15) uniform sampler3D s_probeIndirection;
 
 const int PROBE_BRICK_PROBES = 8;

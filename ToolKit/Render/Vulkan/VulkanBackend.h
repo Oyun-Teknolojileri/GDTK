@@ -121,14 +121,8 @@ namespace ToolKit
     bool ValidateBackbufferSrgbEncoding() override;
     void EnableScissorTest(bool enable) override;
     void ReadPixels(int x, int y, int w, int h, GraphicTypes format, GraphicTypes type, void* data) override;
-    void ReadPixels(Framebuffer* target,
-                    int x,
-                    int y,
-                    int w,
-                    int h,
-                    GraphicTypes format,
-                    GraphicTypes type,
-                    void* data) override;
+    void ReadPixels(Framebuffer* target, int x, int y, int w, int h, GraphicTypes format, GraphicTypes type, void* data)
+        override;
 
     bool SupportsAsyncReadPixels() const override;
 

@@ -19,9 +19,9 @@
  *
  * The pool is sparse. A brick with no traced probe, and none dropped against geometry, gets no
  * slot: its indirection entry stays zero. A cell that straddles its face into a slotted brick reads
- * that slab instead; a pixel with no slotted brick at any corner of its cell falls back to the sky. Filled probes still travel in the border of a
- * neighbouring slab, so dropping an air brick does not open a seam; it only stops paying VRAM for
- * light nothing samples.
+ * that slab instead; a pixel with no slotted brick at any corner of its cell falls back to the sky. Filled probes still
+ * travel in the border of a neighbouring slab, so dropping an air brick does not open a seam; it only stops paying VRAM
+ * for light nothing samples.
  *
  * Pool texels are RGBA16F: rgb is the DC spherical harmonic of the probe (already convolved and
  * divided by pi, the same quantity the dense path stored first), and alpha carries whether the
@@ -156,7 +156,7 @@ namespace ToolKit
     std::vector<uint> refinedTable;
 
     /** Deepest level any brick of the pool is at; 0 without levels. */
-    uint levelCount                      = 0;
+    uint levelCount = 0;
 
     size_t BrickCount() const { return (size_t) brickGrid.x * brickGrid.y * brickGrid.z; }
 
@@ -167,8 +167,10 @@ namespace ToolKit
     size_t PoolTexels() const { return (size_t) poolGrid.x * poolGrid.y * poolGrid.z * SlabSize * SlabSize * SlabSize; }
 
     size_t L1Texels() const { return (size_t) l1Grid.x * l1Grid.y * l1Grid.z * SlabSize * SlabSize * SlabSize; }
+
     /** GPU bytes of the probe data: the RGBA16F pool and the RGBA8 L1 texture. */
     size_t PoolBytes() const { return PoolTexels() * 4 * sizeof(uint16) + L1Texels() * 4; }
+
     /** Texels along each axis of the L1 3D texture. */
     UVec3 L1TextureSize() const { return UVec3(l1Grid.x * SlabSize, l1Grid.y * SlabSize, l1Grid.z * SlabSize); }
 
@@ -200,13 +202,13 @@ namespace ToolKit
    * Positions a wall field can name between a probe and its +axis neighbour. A field is 0 when
    * nothing stands between them, or 1..ProbeWallSteps for a surface in that slice of the cell.
    */
-  constexpr uint ProbeWallSteps = 30;
+  constexpr uint ProbeWallSteps    = 30;
 
   /**
    * How far a pixel is moved along its normal, in cells, before it is compared with a wall. A
    * surface lying in the wall's own plane then lands on its own side despite the quantisation.
    */
-  constexpr float ProbeWallBias = 0.05f;
+  constexpr float ProbeWallBias    = 0.05f;
 
   /**
    * The smallest normal component on an axis for a face to count as a wall across that axis when
@@ -325,7 +327,7 @@ namespace ToolKit
   /** A brick a refinement adds: the level, its brick coordinates on that level's lattice, its slab. */
   struct ProbeLevelBrick
   {
-    uint level = 0;
+    uint level  = 0;
     UVec3 brick = UVec3(0);
     /** SlabSize^3 RGBA16F texels, z, y, x order. */
     std::vector<uint16> texels;
@@ -422,7 +424,7 @@ namespace ToolKit
     /** The eight cell corners, or the 4x4x4 ring of the last fallback. */
     static constexpr int MaxTaps = 64;
 
-    int count = 0;
+    int count                    = 0;
     /** World positions of the lattice probes, not of the positions a relocated probe was traced at. */
     Vec3 positions[MaxTaps];
     float weights[MaxTaps];
@@ -444,8 +446,8 @@ namespace ToolKit
   TK_API Vec3 SampleProbeBrickPoolCPU(const ProbeBrickPool& pool,
                                       const Vec3& worldPos,
                                       const Vec3& geoNormal,
-                                      float* weightOut          = nullptr,
-                                      float directional         = 1.0f,
-                                      ProbeSampleTaps* tapsOut  = nullptr);
+                                      float* weightOut         = nullptr,
+                                      float directional        = 1.0f,
+                                      ProbeSampleTaps* tapsOut = nullptr);
 
 } // namespace ToolKit

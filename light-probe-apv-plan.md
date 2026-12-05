@@ -313,7 +313,8 @@ Older `.pbs` files in a project are refused by the version check and must be re-
 - The directional L1 terms travel in a second texture since version 3 (`ProbeBrickPool::l1`): per
   channel, the L1 vector over the DC term over `ProbeL1RatioMax`, as `128 + 127 s` in RGBA8, three
   slabs per brick. Evaluated as `DC * (1 + 2 s.n)`; 20 bytes per texel in all, 2.5x the DC only pool.
-  One sampler (slot 2), because the default fragment chain has two free slots on a 16 unit device.
+  One sampler, at slot 16: units 0-15 are all taken by the default program (2 and 3 by skinning),
+  and a GL ES 3.0 fragment shader is bounded in sampler count, not in unit number.
 - The 0.4 m spacing acceptance was checked through the CPU mirror and the bake; the visual
   acceptance in the editor is still to be walked through on the scene at that spacing.
 - The `feature/light-probe-apv` ladder (levels, budget, streaming) is not part of this slice and was

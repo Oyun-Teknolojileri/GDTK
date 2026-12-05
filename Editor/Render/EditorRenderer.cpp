@@ -139,6 +139,7 @@ namespace ToolKit
       renderer->SetPassState(state);
       renderer->DrawFullQuad(m_overlayMaterial);
     }
+
     void EditorRenderer::Render(Renderer* renderer)
     {
       PreRender(renderer);
@@ -168,7 +169,7 @@ namespace ToolKit
         //
         // Resolved frame buffer contains correct scene rendering with post processings.
         // To continue rendering for editor objects, the scene is copied onto the main buffer.
-        using Attachment = Framebuffer::Attachment;
+        using Attachment           = Framebuffer::Attachment;
         FramebufferPtr sceneOutput = sceneRenderer->GetOutputFramebuffer();
         if (sceneOutput == nullptr || sceneOutput == mainBuffer)
         {
@@ -269,7 +270,6 @@ namespace ToolKit
         {
           CompositeOverlay(renderer, m_params.Viewport);
         }
-
       }
 
       // Finally resolve the multi sampled main buffer if needed.
@@ -300,8 +300,8 @@ namespace ToolKit
 
     void EditorRenderer::PreRender(Renderer* renderer)
     {
-      App* app                            = m_params.App;
-      m_camera                            = m_params.Viewport->GetCamera();
+      App* app = m_params.App;
+      m_camera = m_params.Viewport->GetCamera();
 
       // Override lit mode for simulation.
       if (app->m_gameMod == GameMod::Playing)
@@ -648,10 +648,10 @@ namespace ToolKit
       m_gizmoPass->m_params.GizmoArray = {app->m_gizmo, anchorGizmo};
     }
 
-    void EditorRenderer::PostRender(Renderer* renderer) 
-    { 
+    void EditorRenderer::PostRender(Renderer* renderer)
+    {
       renderer->FinishPass();
-      m_params.App->m_perFrameDebugObjects.clear(); 
+      m_params.App->m_perFrameDebugObjects.clear();
     }
 
     namespace
@@ -709,9 +709,7 @@ namespace ToolKit
        * scales it the way the forward pass scales the ambient it contributes. This is the default
        * colour the point view draws with: the light the probe holds, not where it came from.
        */
-      Vec3 ProbeSampleColor(const ProbeBrickPool& pool,
-                            const UVec3& probe,
-                            float intensity)
+      Vec3 ProbeSampleColor(const ProbeBrickPool& pool, const UVec3& probe, float intensity)
       {
         Vec3 dc(0.0f);
         bool coverage = false;
@@ -795,8 +793,8 @@ namespace ToolKit
         }
 
         VolumeView view;
-        view.bricks = &volume->GetBrickPool();
-        view.baked  = volume->IsBaked();
+        view.bricks             = &volume->GetBrickPool();
+        view.baked              = volume->IsBaked();
 
         // A baked volume keeps the grid the pool was packed from while the box follows the entity,
         // which is the pairing the forward pass interpolates. Before a bake the grid is the one the
@@ -825,9 +823,9 @@ namespace ToolKit
           view.size   = volume->GetSizeVal();
           view.boxMin = volume->GetPositionOffsetVal() - view.size * 0.5f;
         }
-        view.intensity    = volume->GetIntensityVal();
-        view.markerRadius = editorVolume->GetVisualiseProbeSizeVal();
-        view.showStatus   = editorVolume->GetVisualiseProbeStatusVal();
+        view.intensity           = volume->GetIntensityVal();
+        view.markerRadius        = editorVolume->GetVisualiseProbeSizeVal();
+        view.showStatus          = editorVolume->GetVisualiseProbeStatusVal();
 
         const size_t volumeIndex = volumes.size();
         volumes.push_back(view);
@@ -891,7 +889,7 @@ namespace ToolKit
             const uint scale       = ProbeLevelScale(level.level);
             const UVec3 resolution = view.resolution * scale;
             const UVec3 first      = level.brick * brickProbes;
-            const Vec3 lo = view.boxMin + (Vec3(first) + Vec3(0.5f)) / Vec3(resolution) * view.size;
+            const Vec3 lo          = view.boxMin + (Vec3(first) + Vec3(0.5f)) / Vec3(resolution) * view.size;
             const Vec3 hi = view.boxMin + (Vec3(first + brickProbes) - Vec3(0.5f)) / Vec3(resolution) * view.size;
 
             BoundingBox box;
@@ -930,12 +928,12 @@ namespace ToolKit
 
         // A level's lattice is LevelSplit^level times finer, and its markers shrink with it so the
         // points of a 0.1 m brick do not merge into one blob.
-        const uint scale         = ProbeLevelScale(brickView.level);
-        const UVec3 resolution   = view.resolution * scale;
-        const float markerRadius = brickView.level == 0
-                                       ? view.markerRadius
-                                       : glm::min(view.markerRadius,
-                                                  LevelMarkerFraction * view.size.x / (float) resolution.x);
+        const uint scale       = ProbeLevelScale(brickView.level);
+        const UVec3 resolution = view.resolution * scale;
+        const float markerRadius =
+            brickView.level == 0
+                ? view.markerRadius
+                : glm::min(view.markerRadius, LevelMarkerFraction * view.size.x / (float) resolution.x);
 
         const auto pushPoint = [&](const UVec3& probe, const Vec3& color)
         {

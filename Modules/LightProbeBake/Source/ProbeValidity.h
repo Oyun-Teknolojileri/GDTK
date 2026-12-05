@@ -51,7 +51,7 @@ namespace ToolKit
        * Fixed rather than random: the test has to give the same answer for the same geometry, so a
        * bake and a re-bake of it agree, and relocation iterations can be compared to each other.
        */
-      int rayCount = 96;
+      int rayCount             = 96;
 
       /**
        * Fraction of the rays that may hit the BACK of a surface before the probe counts as buried.
@@ -60,7 +60,7 @@ namespace ToolKit
        * inside the geometry it bounds. A probe inside a wall or a closed volume sees mostly backs,
        * which is what this measures.
        */
-      float backfaceThreshold = 0.25f;
+      float backfaceThreshold  = 0.25f;
 
       /**
        * A front face nearer than this counts as the probe being inside the wall.
@@ -68,7 +68,7 @@ namespace ToolKit
        * Zero disables the test. Half a cell is the interesting range: closer than that, the probe is
        * on the wrong side of a face it was meant to sample the room from.
        */
-      float minFrontDistance = 0.15f;
+      float minFrontDistance   = 0.15f;
 
       /**
        * Longest a relocation may move a probe from its lattice position, in cells; a sphere, not a box.
@@ -79,13 +79,13 @@ namespace ToolKit
        * needs the help. The two numbers together keep the error bounded on a coarse grid and the
        * push useful on a fine one.
        */
-      float maxRelocation = 0.35f;
+      float maxRelocation      = 0.35f;
 
       /** Smallest the relocation budget may be, in world units. See maxRelocation. */
       float maxRelocationWorld = 0.25f;
 
       /** How far past the surface a relocation puts the probe, so it clears the face it crossed. */
-      float relocationEpsilon = 0.05f;
+      float relocationEpsilon  = 0.05f;
 
       /**
        * A lattice position closer than this to the face it was moved out through lies ON that
@@ -97,7 +97,7 @@ namespace ToolKit
        * grid - and dropping them left every face without a probe column of its own, read as flat
        * strips from the probes at its edges.
        */
-      float surfaceContact = 0.05f;
+      float surfaceContact     = 0.05f;
 
       /**
        * Times a buried probe may be moved and re-tested before the bake gives up.
@@ -124,13 +124,13 @@ namespace ToolKit
     struct ProbeValidity
     {
       /** Back face hits over the rays cast, in [0, 1]. */
-      float backfaceRatio = 0.0f;
+      float backfaceRatio           = 0.0f;
 
       /** Nearest front face, in world units. FLT_MAX when no ray hit one. */
-      float nearestFrontDistance = FLT_MAX;
+      float nearestFrontDistance    = FLT_MAX;
 
       /** Normal of that front face, pointing along the way the surface faces. */
-      Vec3 nearestFrontNormal = Vec3(0.0f, 1.0f, 0.0f);
+      Vec3 nearestFrontNormal       = Vec3(0.0f, 1.0f, 0.0f);
 
       /** Nearest back face, in world units. FLT_MAX when no ray hit one. */
       float nearestBackfaceDistance = FLT_MAX;
@@ -139,8 +139,8 @@ namespace ToolKit
       Vec3 nearestBackfaceDirection = Vec3(0.0f, 1.0f, 0.0f);
 
       /** Rays that hit the back of a surface, and rays that hit the front of one. */
-      int backfaceHits = 0;
-      int frontHits    = 0;
+      int backfaceHits              = 0;
+      int frontHits                 = 0;
 
       /**
        * Fraction of the rays that left the probe's surroundings: no hit at all, or a hit farther than
@@ -150,10 +150,10 @@ namespace ToolKit
        * is a measure of how much the surroundings let in. It costs no extra rays: the validity test
        * was casting them already.
        */
-      float openFraction = 1.0f;
+      float openFraction            = 1.0f;
 
       /** Rays that counted towards openFraction. */
-      int openHits = 0;
+      int openHits                  = 0;
 
       /**
        * True when a surface closes in from both sides of one axis.
@@ -161,10 +161,10 @@ namespace ToolKit
        * The pre-check latches a probe buried in a wall thinner than a cell, a case the angular
        * coverage of the ray sample can miss. See IsProbeEnclosed.
        */
-      bool enclosed = false;
+      bool enclosed                 = false;
 
       /** True when this position is not a place light can be measured at. */
-      bool bad = false;
+      bool bad                      = false;
     };
 
     /**
@@ -192,7 +192,7 @@ namespace ToolKit
       ProbePlacement placement = ProbePlacement::Invalid;
 
       /** Position the probe is traced at. The lattice position unless it was relocated. */
-      Vec3 position = Vec3(0.0f);
+      Vec3 position            = Vec3(0.0f);
 
       /**
        * position minus the lattice position.
@@ -200,13 +200,13 @@ namespace ToolKit
        * The grid filter still assumes the probe sits at its lattice position, so this is the error
        * a relocated probe carries for every pixel that interpolates it. maxRelocation bounds it.
        */
-      Vec3 offset = Vec3(0.0f);
+      Vec3 offset              = Vec3(0.0f);
 
       /** Validity of the position the probe was left at. */
       ProbeValidity validity;
 
       /** Times the probe was moved. Bounded by ProbeLeakParams::relocationIterations. */
-      int moves = 0;
+      int moves          = 0;
 
       /**
        * True when the LATTICE position was inside geometry: the rejection that fired there was the

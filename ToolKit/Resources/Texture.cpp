@@ -22,10 +22,10 @@
 #include "Stats.h"
 #include "ToolKit.h"
 
+#include <glm/gtc/packing.hpp>
+
 #include <cstdlib>
 #include <cstring>
-
-#include <glm/gtc/packing.hpp>
 
 #include "DebugNew.h"
 
@@ -75,19 +75,20 @@ namespace ToolKit
 
   Texture::Texture()
   {
-    m_settings = {GraphicTypes::Target2D,
-                  GraphicTypes::UVRepeat,
-                  GraphicTypes::UVRepeat,
-                  GraphicTypes::UVRepeat,
-                  GraphicTypes::SampleLinearMipmapLinear,
-                  GraphicTypes::SampleLinear,
-                  GraphicTypes::FormatSRGB8_A8,
-                  GraphicTypes::FormatRGBA,
-                  GraphicTypes::TypeUnsignedByte,
-                  MsaaSampleCount::x0,
-                  -1,   // Layers
-                  0,    // Depth (3D only)
-                  true  // GenerateMipMap
+    m_settings = {
+        GraphicTypes::Target2D,
+        GraphicTypes::UVRepeat,
+        GraphicTypes::UVRepeat,
+        GraphicTypes::UVRepeat,
+        GraphicTypes::SampleLinearMipmapLinear,
+        GraphicTypes::SampleLinear,
+        GraphicTypes::FormatSRGB8_A8,
+        GraphicTypes::FormatRGBA,
+        GraphicTypes::TypeUnsignedByte,
+        MsaaSampleCount::x0,
+        -1,  // Layers
+        0,   // Depth (3D only)
+        true // GenerateMipMap
     };
   }
 
@@ -163,9 +164,9 @@ namespace ToolKit
       return;
     }
 
-    m_width       = info.Width;
-    m_height      = info.Height;
-    m_numChannels = info.HasAlpha ? 4 : 3;
+    m_width                 = info.Width;
+    m_height                = info.Height;
+    m_numChannels           = info.HasAlpha ? 4 : 3;
 
     // The backend answers with what it can upload. An empty list means plain RGBA8, which is what
     // the null backend of the tools answers, and Vulkan until it grows a compressed upload path.
@@ -470,7 +471,7 @@ namespace ToolKit
     m_image = static_cast<uint8*>(data);
     backend->CreateTexture(this);
     backend->ApplyTextureSettings(this);
-    m_image = nullptr; // DataTexture doesn't own the data
+    m_image         = nullptr; // DataTexture doesn't own the data
 
     // DataTexture doesn't own the data after this; the GPU does. Array targets account for every
     // layer, matching what Texture::UnInit subtracts for the same texture.
@@ -971,8 +972,8 @@ namespace ToolKit
     GenerateSpecularEnvCache(renderer);
 
     // Generate diffuse irradience cubemap images
-    int size         = glm::max(64, m_width / 32); // Smaller size for diffuse.
-    m_diffuseEnvMap  = renderer->GenerateDiffuseEnvMap(m_cubemap, size);
+    int size        = glm::max(64, m_width / 32); // Smaller size for diffuse.
+    m_diffuseEnvMap = renderer->GenerateDiffuseEnvMap(m_cubemap, size);
   }
 
   String Hdri::GenerateBakedEnvironmentFileBaseName()

@@ -21,7 +21,7 @@ namespace ToolKit
      * A new volume the user can see and grab before any scene specific size is known. The spacing
      * default comes from the component, so the entity only has to pick a box that fits in a level.
      */
-    const Vec3 DefaultProbeVolumeSize = Vec3(40.0f, 20.0f, 40.0f);
+    const Vec3 DefaultProbeVolumeSize   = Vec3(40.0f, 20.0f, 40.0f);
 
     constexpr float DefaultProbeSpacing = 8.0f;
     constexpr int DefaultBakeSamples    = 512;
@@ -34,10 +34,7 @@ namespace ToolKit
 
   LightProbe::~LightProbe() {}
 
-  LightProbeVolumeComponentPtr LightProbe::GetProbeVolume()
-  {
-    return GetComponent<LightProbeVolumeComponent>();
-  }
+  LightProbeVolumeComponentPtr LightProbe::GetProbeVolume() { return GetComponent<LightProbeVolumeComponent>(); }
 
   void LightProbe::NativeConstruct()
   {
@@ -140,16 +137,18 @@ namespace ToolKit
     const String& category = LightProbeCategory.Name;
     const int priority     = LightProbeCategory.Priority;
 
-    Size_Define(DefaultProbeVolumeSize, category, priority, true, true,
-                {false, true, 0.01f, 100000.0f, 0.5f});
+    Size_Define(DefaultProbeVolumeSize, category, priority, true, true, {false, true, 0.01f, 100000.0f, 0.5f});
 
-    PositionOffset_Define(Vec3(0.0f, DefaultProbeVolumeSize.y * 0.5f, 0.0f), category, priority, true, true,
+    PositionOffset_Define(Vec3(0.0f, DefaultProbeVolumeSize.y * 0.5f, 0.0f),
+                          category,
+                          priority,
+                          true,
+                          true,
                           {false, true, -100000.0f, 100000.0f, 0.1f});
 
     BakeFile_Define(String(""), category, priority, true, true);
 
-    ProbeSpacing_Define(DefaultProbeSpacing, category, priority, true, true,
-                        {false, true, 0.05f, 1000.0f, 0.5f});
+    ProbeSpacing_Define(DefaultProbeSpacing, category, priority, true, true, {false, true, 0.05f, 1000.0f, 0.5f});
 
     RefineLevels_Define(0,
                         category,
@@ -162,20 +161,15 @@ namespace ToolKit
 
     MemoryBudget_Define(64.0f, category, priority, true, true, {false, true, 1.0f, 4096.0f, 1.0f});
 
-    BakeSamples_Define(DefaultBakeSamples, category, priority, true, true,
-                       {false, true, 1.0f, 16384.0f, 1.0f});
+    BakeSamples_Define(DefaultBakeSamples, category, priority, true, true, {false, true, 1.0f, 16384.0f, 1.0f});
 
-    BakeBounces_Define(DefaultBakeBounces, category, priority, true, true,
-                       {false, true, 1.0f, 16.0f, 1.0f});
+    BakeBounces_Define(DefaultBakeBounces, category, priority, true, true, {false, true, 1.0f, 16.0f, 1.0f});
 
     BakeDenoise_Define(2, category, priority, true, true, {false, true, 0.0f, 8.0f, 1.0f});
 
-    Intensity_Define(1.0f, category, priority, true, true,
-                     {false, true, 0.0f, 100000.0f, 0.1f});
+    Intensity_Define(1.0f, category, priority, true, true, {false, true, 0.0f, 100000.0f, 0.1f});
 
-    AmbientOcclusionStrength_Define(1.0f, category, priority, true, true,
-                                    {false, true, 0.0f, 1.0f, 0.05f});
-
+    AmbientOcclusionStrength_Define(1.0f, category, priority, true, true, {false, true, 0.0f, 1.0f, 0.05f});
 
     LightProbeWeakPtr weakSelf = Self<LightProbe>();
 

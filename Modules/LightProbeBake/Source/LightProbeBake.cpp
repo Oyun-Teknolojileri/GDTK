@@ -239,42 +239,42 @@ namespace ToolKit
                       iota_iter<size_t>(0),
                       iota_iter<size_t>(glm::min(probeCount, positions.size())),
                       [&](size_t index)
-            {
-              const uint x       = (uint) (index % resolution.x);
-              const uint y       = (uint) ((index / resolution.x) % resolution.y);
-              const uint z       = (uint) (index / ((size_t) resolution.x * resolution.y));
-              const Vec3 from    = positions[index];
+                      {
+                        const uint x    = (uint) (index % resolution.x);
+                        const uint y    = (uint) ((index / resolution.x) % resolution.y);
+                        const uint z    = (uint) (index / ((size_t) resolution.x * resolution.y));
+                        const Vec3 from = positions[index];
 
-              for (int face = 0; face < 6; ++face)
-              {
-                const int nx = (int) x + Step[face][0];
-                const int ny = (int) y + Step[face][1];
-                const int nz = (int) z + Step[face][2];
-                if (nx < 0 || ny < 0 || nz < 0 || nx >= (int) resolution.x || ny >= (int) resolution.y ||
-                    nz >= (int) resolution.z)
-                {
-                  // A neighbour outside the volume is not behind geometry: it does not exist. The
-                  // bit stays set so the shader keeps a smooth blend up to the box edge, where its
-                  // taps clamp to the edge probe anyway.
-                  visible[index] |= (uint8) (1u << face);
-                  continue;
-                }
+                        for (int face = 0; face < 6; ++face)
+                        {
+                          const int nx = (int) x + Step[face][0];
+                          const int ny = (int) y + Step[face][1];
+                          const int nz = (int) z + Step[face][2];
+                          if (nx < 0 || ny < 0 || nz < 0 || nx >= (int) resolution.x || ny >= (int) resolution.y ||
+                              nz >= (int) resolution.z)
+                          {
+                            // A neighbour outside the volume is not behind geometry: it does not exist. The
+                            // bit stays set so the shader keeps a smooth blend up to the box edge, where its
+                            // taps clamp to the edge probe anyway.
+                            visible[index] |= (uint8) (1u << face);
+                            continue;
+                          }
 
-                const size_t other   = ((size_t) nz * resolution.y + ny) * resolution.x + nx;
-                const Vec3 delta     = positions[other] - from;
-                const float distance = glm::length(delta);
-                if (distance <= NeighbourShrink)
-                {
-                  continue;
-                }
+                          const size_t other   = ((size_t) nz * resolution.y + ny) * resolution.x + nx;
+                          const Vec3 delta     = positions[other] - from;
+                          const float distance = glm::length(delta);
+                          if (distance <= NeighbourShrink)
+                          {
+                            continue;
+                          }
 
-                RayHit hit;
-                if (!scene.bvh.Intersect(from, delta / distance, distance - NeighbourShrink, hit))
-                {
-                  visible[index] |= (uint8) (1u << face);
-                }
-              }
-            });
+                          RayHit hit;
+                          if (!scene.bvh.Intersect(from, delta / distance, distance - NeighbourShrink, hit))
+                          {
+                            visible[index] |= (uint8) (1u << face);
+                          }
+                        }
+                      });
 
         return visible;
       }
@@ -305,13 +305,13 @@ namespace ToolKit
                       iota_iter<size_t>(positions.size()),
                       [&](size_t index)
                       {
-                        const uint x = (uint) (index % resolution.x);
-                        const uint y = (uint) ((index / resolution.x) % resolution.y);
-                        const uint z = (uint) (index / ((size_t) resolution.x * resolution.y));
+                        const uint x          = (uint) (index % resolution.x);
+                        const uint y          = (uint) ((index / resolution.x) % resolution.y);
+                        const uint z          = (uint) (index / ((size_t) resolution.x * resolution.y));
                         const uint lattice[3] = {x, y, z};
                         const size_t step[3]  = {1, resolution.x, (size_t) resolution.x * resolution.y};
 
-                        uint fields[3] = {0, 0, 0};
+                        uint fields[3]        = {0, 0, 0};
                         for (int axis = 0; axis < 3; ++axis)
                         {
                           if (lattice[axis] + 1 >= resolution[axis])
@@ -494,16 +494,15 @@ namespace ToolKit
         }
       }
 
-      const Vec3 cellSize      = boxSize / Vec3(resolution);
-      const float smallestCell = glm::min(glm::min(cellSize.x, cellSize.y), cellSize.z);
+      const Vec3 cellSize         = boxSize / Vec3(resolution);
+      const float smallestCell    = glm::min(glm::min(cellSize.x, cellSize.y), cellSize.z);
 
       // A surface reads the eight probes of the cell it is in, and those are at most a cell diagonal
       // away from it. A trace distance under that left a surface interpolating probes that were only
       // filled - at a fine spacing the whole middle of a room - so the distance never goes below it,
       // whatever was asked.
       const float cellDiagonal    = glm::length(cellSize);
-      const float surfaceDistance =
-          request.traceDistance > 0.0f ? glm::max(request.traceDistance, cellDiagonal) : 0.0f;
+      const float surfaceDistance = request.traceDistance > 0.0f ? glm::max(request.traceDistance, cellDiagonal) : 0.0f;
 
       if (surfaceDistance > 0.0f)
       {
@@ -640,14 +639,14 @@ namespace ToolKit
                         // the trace, and the fill gives it a neighbour's value.
                         const bool farFromGeometry = data.surface[index] == 0;
 
-                        bool acceptable    = !farFromGeometry;
+                        bool acceptable            = !farFromGeometry;
 
                         // Where this probe is traced. A rejected probe is pushed out to a nearby
                         // position light can be measured at and traced there, while its coefficients
                         // stay in this probe's own texel: the hardware filter interpolates lattice
                         // positions whatever the bake did, so maxRelocation bounds the error that
                         // costs.
-                        Vec3 tracePosition = positions[index];
+                        Vec3 tracePosition         = positions[index];
 
                         if (!farFromGeometry)
                         {
@@ -701,7 +700,7 @@ namespace ToolKit
                         {
                           tracePositions[index] = tracePosition;
 
-                          Pcg32 rng = ProbeRng(index, request.seed);
+                          Pcg32 rng             = ProbeRng(index, request.seed);
 
                           for (int sample = 0; sample < samples; ++sample)
                           {
@@ -749,7 +748,7 @@ namespace ToolKit
       result.relocatedProbes     = relocatedCount.load();
       result.stillInvalidProbes  = unplaceableCount.load();
       result.buriedLatticeProbes = buriedCount.load();
-      result.badProbes = result.relocatedProbes + result.stillInvalidProbes + result.buriedLatticeProbes;
+      result.badProbes           = result.relocatedProbes + result.stillInvalidProbes + result.buriedLatticeProbes;
 
       const auto percent         = [probeCount](uint count) -> double
       { return probeCount > 0 ? 100.0 * (double) count / (double) probeCount : 0.0; };

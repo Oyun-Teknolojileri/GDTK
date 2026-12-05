@@ -17,16 +17,16 @@ namespace ToolKit
     namespace
     {
       /** Longest distance a validity ray looks for a surface. Mirrors PathTracer's RayFar. */
-      constexpr float ProbeRayFar = 1.0e7f;
+      constexpr float ProbeRayFar   = 1.0e7f;
 
       /** Angle between two consecutive points of a fibonacci sphere, in radians: pi * (3 - sqrt 5). */
-      constexpr float GoldenAngle = 2.39996323f;
+      constexpr float GoldenAngle   = 2.39996323f;
 
       /** How many blended surfaces one ray walks through before it gives up, as the tracer does. */
       constexpr int MaxPassThroughs = 16;
 
       /** Distance past a blended surface the ray restarts from, so it never hits it twice. */
-      constexpr float WalkEpsilon = 1.0e-4f;
+      constexpr float WalkEpsilon   = 1.0e-4f;
 
       /**
        * The hit's shading normal, interpolated the way the path tracer does it, with the geometric
@@ -34,15 +34,14 @@ namespace ToolKit
        */
       Vec3 HitNormal(const Triangle& triangle, const RayHit& hit)
       {
-        Vec3 normal =
-            triangle.n0 * (1.0f - hit.u - hit.v) + triangle.n1 * hit.u + triangle.n2 * hit.v;
+        Vec3 normal = triangle.n0 * (1.0f - hit.u - hit.v) + triangle.n1 * hit.u + triangle.n2 * hit.v;
 
         if (glm::length(normal) > 1.0e-6f)
         {
           return normal / glm::length(normal);
         }
 
-        normal = glm::cross(triangle.p1 - triangle.p0, triangle.p2 - triangle.p0);
+        normal             = glm::cross(triangle.p1 - triangle.p0, triangle.p2 - triangle.p0);
         const float length = glm::length(normal);
         return length > 1.0e-6f ? normal / length : Vec3(0.0f, 1.0f, 0.0f);
       }
@@ -78,17 +77,15 @@ namespace ToolKit
       {
         ProbeMove move;
 
-        if (validity.backfaceRatio <= params.backfaceThreshold ||
-            validity.nearestBackfaceDistance >= FLT_MAX)
+        if (validity.backfaceRatio <= params.backfaceThreshold || validity.nearestBackfaceDistance >= FLT_MAX)
         {
           return move;
         }
 
-        const float distance =
-            validity.nearestBackfaceDistance + glm::max(params.relocationEpsilon, 0.0f) * cell;
+        const float distance = validity.nearestBackfaceDistance + glm::max(params.relocationEpsilon, 0.0f) * cell;
 
-        move.delta   = validity.nearestBackfaceDirection * distance;
-        move.present = true;
+        move.delta           = validity.nearestBackfaceDirection * distance;
+        move.present         = true;
         return move;
       }
 
@@ -106,7 +103,10 @@ namespace ToolKit
         }
 
         const Vec3 direction = move / length;
-        return scene.bvh.Occluded(from + direction * contact, direction, length - contact, &scene.materialsPassingLight);
+        return scene.bvh.Occluded(from + direction * contact,
+                                  direction,
+                                  length - contact,
+                                  &scene.materialsPassingLight);
       }
 
       /**
@@ -136,17 +136,15 @@ namespace ToolKit
       for (int axis = 0; axis < 3; ++axis)
       {
         Vec3 direction(0.0f);
-        direction[axis] = 1.0f;
+        direction[axis]   = 1.0f;
 
         const Vec3 origin = position + direction * 1e-4f;
         const bool positive =
             scene.bvh.Occluded(origin, direction, enclosureDistance + 1e-4f, &scene.materialsPassingLight);
 
         const Vec3 negativeOrigin = position - direction * 1e-4f;
-        const bool negative = scene.bvh.Occluded(negativeOrigin,
-                                                 -direction,
-                                                 enclosureDistance + 1e-4f,
-                                                 &scene.materialsPassingLight);
+        const bool negative =
+            scene.bvh.Occluded(negativeOrigin, -direction, enclosureDistance + 1e-4f, &scene.materialsPassingLight);
 
         if (positive && negative)
         {
@@ -163,9 +161,9 @@ namespace ToolKit
       const float step = 2.0f / (float) rays;
 
       // Centre of the band each ray owns, so the two poles are not sampled twice.
-      const float z = 1.0f - ((float) index + 0.5f) * step;
-      const float r = std::sqrt(glm::max(0.0f, 1.0f - z * z));
-      const float phi = (float) index * GoldenAngle;
+      const float z    = 1.0f - ((float) index + 0.5f) * step;
+      const float r    = std::sqrt(glm::max(0.0f, 1.0f - z * z));
+      const float phi  = (float) index * GoldenAngle;
 
       return Vec3(r * std::cos(phi), r * std::sin(phi), z);
     }
@@ -179,9 +177,9 @@ namespace ToolKit
 
       // Six axis rays, and unlike the sample below it can not miss a wall thinner than a cell: the
       // wall fills a sliver of the sphere but both of these rays hit it.
-      validity.enclosed = IsProbeEnclosed(scene, position, EnclosureDistance(cell));
+      validity.enclosed        = IsProbeEnclosed(scene, position, EnclosureDistance(cell));
 
-      const int rayCount = glm::max(params.rayCount, 1);
+      const int rayCount       = glm::max(params.rayCount, 1);
       const float minimumFront = glm::max(params.minFrontDistance, 0.0f) * cell;
       const float openDistance = glm::max(params.visibilityDistance, 0.0f) * cell;
 
@@ -191,8 +189,8 @@ namespace ToolKit
 
         // Distance from the probe to the current ray origin. It grows when the ray walks through a
         // blended surface, and every hit is reported from the probe, not from the restart point.
-        float travelled = 0.0f;
-        Vec3 origin     = position;
+        float travelled      = 0.0f;
+        Vec3 origin          = position;
 
         for (int passThrough = 0; passThrough <= MaxPassThroughs; ++passThrough)
         {
@@ -254,8 +252,8 @@ namespace ToolKit
       // surface on both sides of one axis. Too close: the probe sits on top of a face it was meant to
       // measure the room from, so the surface fills its sphere and anything interpolated with it is
       // pulled towards the outside of that face.
-      validity.bad = validity.enclosed || validity.backfaceRatio > params.backfaceThreshold ||
-                     validity.nearestFrontDistance < minimumFront;
+      validity.bad           = validity.enclosed || validity.backfaceRatio > params.backfaceThreshold ||
+                               validity.nearestFrontDistance < minimumFront;
 
       return validity;
     }
@@ -282,30 +280,27 @@ namespace ToolKit
       // is pushed through, and storing that in the cell makes the near side read it.
       result.latticeBuried = latticeValidity.enclosed || latticeValidity.backfaceRatio > params.backfaceThreshold;
 
-      const int iterations  = glm::max(params.relocationIterations, 0);
-      const float maxOffset = glm::max(glm::max(params.maxRelocation, 0.0f) * cell,
-                                       glm::max(params.maxRelocationWorld, 0.0f));
+      const int iterations = glm::max(params.relocationIterations, 0);
+      const float maxOffset =
+          glm::max(glm::max(params.maxRelocation, 0.0f) * cell, glm::max(params.maxRelocationWorld, 0.0f));
 
       for (int iteration = 0; iteration < iterations; ++iteration)
       {
         // The case that fired comes first. The other is still tried, because crossing a thin wall
         // leaves the probe next to the face it just came through, which the front face move is what
         // fixes - the two are a pair, not alternatives.
-        const bool backfaced =
-            result.validity.backfaceRatio > params.backfaceThreshold || result.validity.enclosed;
+        const bool backfaced = result.validity.backfaceRatio > params.backfaceThreshold || result.validity.enclosed;
 
-        const ProbeMove primary = backfaced ? BackfaceMove(result.validity, params, cell)
-                                            : FrontFaceMove(result.validity, params, cell);
-        const ProbeMove alternate = backfaced ? FrontFaceMove(result.validity, params, cell)
-                                              : BackfaceMove(result.validity, params, cell);
+        const ProbeMove primary =
+            backfaced ? BackfaceMove(result.validity, params, cell) : FrontFaceMove(result.validity, params, cell);
+        const ProbeMove alternate =
+            backfaced ? FrontFaceMove(result.validity, params, cell) : BackfaceMove(result.validity, params, cell);
 
         // A move that would take the probe farther from its cell than the clamp allows is skipped:
         // the hardware filter interpolates lattice positions whatever the bake did, so the error a
         // relocation trades for a better position has to stay bounded.
         const auto withinClamp = [&](const ProbeMove& move) -> bool
-        {
-          return move.present && glm::length(result.offset + move.delta) <= maxOffset;
-        };
+        { return move.present && glm::length(result.offset + move.delta) <= maxOffset; };
 
         const ProbeMove* chosen = nullptr;
         if (withinClamp(primary))
@@ -322,15 +317,14 @@ namespace ToolKit
           break;
         }
 
-        const Vec3 next              = result.offset + chosen->delta;
-        const Vec3 candidatePosition = latticePosition + next;
-        const ProbeValidity candidate =
-            EvaluateProbeValidity(scene, candidatePosition, params, cell);
+        const Vec3 next               = result.offset + chosen->delta;
+        const Vec3 candidatePosition  = latticePosition + next;
+        const ProbeValidity candidate = EvaluateProbeValidity(scene, candidatePosition, params, cell);
 
-        result.position = candidatePosition;
-        result.offset   = next;
-        result.validity = candidate;
-        result.moves    = iteration + 1;
+        result.position               = candidatePosition;
+        result.offset                 = next;
+        result.validity               = candidate;
+        result.moves                  = iteration + 1;
 
         if (!candidate.bad)
         {
@@ -356,15 +350,16 @@ namespace ToolKit
       const float contact = glm::max(params.surfaceContact, 0.0f) * cell;
       if (contact > 0.0f && scene.bvh.AnyWithin(latticePosition, contact))
       {
-        const float step = glm::min(glm::max(params.minFrontDistance, params.relocationEpsilon) * cell + contact, maxOffset);
-        bool found       = false;
+        const float step =
+            glm::min(glm::max(params.minFrontDistance, params.relocationEpsilon) * cell + contact, maxOffset);
+        bool found = false;
         ProbeValidity best;
         Vec3 bestPosition(0.0f);
 
         for (int direction = 0; direction < 6; ++direction)
         {
           Vec3 axis(0.0f);
-          axis[direction / 2]     = (direction % 2 == 0) ? 1.0f : -1.0f;
+          axis[direction / 2]          = (direction % 2 == 0) ? 1.0f : -1.0f;
           const Vec3 candidatePosition = latticePosition + axis * step;
           if (MoveCrossesSurface(scene, latticePosition, candidatePosition, contact))
           {

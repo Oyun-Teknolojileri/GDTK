@@ -40,12 +40,12 @@ namespace ToolKit
     constexpr float DefaultMemoryBudget       = 64.0f;
     constexpr float MaxMemoryBudget           = 4096.0f;
 
-    constexpr int DefaultBakeSamples        = 512;
-    constexpr int MinBakeSamples            = 1;
-    constexpr int MaxBakeSamples            = 16384;
-    constexpr int MinBakeBounces            = 1;
-    constexpr int MaxBakeBounces            = 16;
-    constexpr int DefaultBakeBounces        = 4;
+    constexpr int DefaultBakeSamples          = 512;
+    constexpr int MinBakeSamples              = 1;
+    constexpr int MaxBakeSamples              = 16384;
+    constexpr int MinBakeBounces              = 1;
+    constexpr int MaxBakeBounces              = 16;
+    constexpr int DefaultBakeBounces          = 4;
   } // namespace
 
   TKDefineClass(LightProbeVolumeComponent, Component);
@@ -250,7 +250,6 @@ namespace ToolKit
                                     true,
                                     true,
                                     {false, true, 0.0f, 1.0f, 0.05f});
-
   }
 
   void LightProbeVolumeComponent::ParameterEventConstructor()
@@ -487,7 +486,7 @@ namespace ToolKit
     // The pool and the indirection are 3D textures now, so their sides are what has to fit. A pair
     // the device cannot hold would come back incomplete and sample black, so name the limit and
     // refuse instead of uploading it.
-    int maxTextureSize           = 0;
+    int maxTextureSize = 0;
     if (RenderSystem* renderSystem = GetRenderSystem())
     {
       if (IGraphicsBackend* backend = renderSystem->GetBackend())
@@ -496,9 +495,9 @@ namespace ToolKit
       }
     }
 
-    const uint neededSide = glm::max(glm::max(glm::max(poolSize.x, poolSize.y), glm::max(l1Size.x, l1Size.y)),
-                                     glm::max(glm::max(poolSize.z, l1Size.z),
-                                              glm::max(brickGrid.x, glm::max(brickGrid.y, brickGrid.z))));
+    const uint neededSide =
+        glm::max(glm::max(glm::max(poolSize.x, poolSize.y), glm::max(l1Size.x, l1Size.y)),
+                 glm::max(glm::max(poolSize.z, l1Size.z), glm::max(brickGrid.x, glm::max(brickGrid.y, brickGrid.z))));
 
     if (maxTextureSize > 0 && neededSide > (uint) maxTextureSize)
     {
@@ -571,13 +570,13 @@ namespace ToolKit
     slotTexture->Init(slots.data());
 
     // The directional term: RGBA8, three slabs per slot, read with texelFetch like the pool.
-    TextureSettings l1Settings  = poolSettings;
-    l1Settings.Depth            = (int) l1Size.z;
-    l1Settings.InternalFormat   = GraphicTypes::FormatRGBA8;
-    l1Settings.Format           = GraphicTypes::FormatRGBA;
-    l1Settings.Type             = GraphicTypes::TypeUnsignedByte;
+    TextureSettings l1Settings = poolSettings;
+    l1Settings.Depth           = (int) l1Size.z;
+    l1Settings.InternalFormat  = GraphicTypes::FormatRGBA8;
+    l1Settings.Format          = GraphicTypes::FormatRGBA;
+    l1Settings.Type            = GraphicTypes::TypeUnsignedByte;
 
-    DataTexturePtr l1Texture = MakeNewPtr<DataTexture>((int) l1Size.x, (int) l1Size.y, l1Settings, "ProbeL1");
+    DataTexturePtr l1Texture   = MakeNewPtr<DataTexture>((int) l1Size.x, (int) l1Size.y, l1Settings, "ProbeL1");
     if (l1Texture == nullptr)
     {
       poolTexture->UnInit();
@@ -594,22 +593,23 @@ namespace ToolKit
 
     // Log() rather than TK_LOG: this line is how a device build proves the 3D upload happened, so
     // it has to reach Log.txt and not only the editor console.
-    GetLogger()->Log(LogType::Memo,
-                     "Light probe volume: uploaded %zu of %zu bricks and %zu level bricks as a %ux%ux%u RGBA16F pool, a "
-                     "%ux%ux%u RGBA8 L1 texture and a %ux%ux%u R32F indirection (%.1f MB).",
-                     bricks.SlottedBrickCount(),
-                     bricks.BrickCount(),
-                     bricks.UsedSlotCount() - bricks.SlottedBrickCount(),
-                     poolSize.x,
-                     poolSize.y,
-                     poolSize.z,
-                     l1Size.x,
-                     l1Size.y,
-                     l1Size.z,
-                     brickGrid.x,
-                     brickGrid.y,
-                     brickGrid.z,
-                     (double) (bricks.PoolBytes() + slots.size() * sizeof(float)) / (1024.0 * 1024.0));
+    GetLogger()->Log(
+        LogType::Memo,
+        "Light probe volume: uploaded %zu of %zu bricks and %zu level bricks as a %ux%ux%u RGBA16F pool, a "
+        "%ux%ux%u RGBA8 L1 texture and a %ux%ux%u R32F indirection (%.1f MB).",
+        bricks.SlottedBrickCount(),
+        bricks.BrickCount(),
+        bricks.UsedSlotCount() - bricks.SlottedBrickCount(),
+        poolSize.x,
+        poolSize.y,
+        poolSize.z,
+        l1Size.x,
+        l1Size.y,
+        l1Size.z,
+        brickGrid.x,
+        brickGrid.y,
+        brickGrid.z,
+        (double) (bricks.PoolBytes() + slots.size() * sizeof(float)) / (1024.0 * 1024.0));
 
     return true;
   }

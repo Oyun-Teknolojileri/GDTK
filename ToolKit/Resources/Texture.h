@@ -114,10 +114,10 @@ namespace ToolKit
 
    public:
     GpuResourceDataPtr m_gpuData;
-    int m_width       = 0;
-    int m_height      = 0;
-    uint8* m_image    = nullptr;
-    float* m_imagef   = nullptr;
+    int m_width                         = 0;
+    int m_height                        = 0;
+    uint8* m_image                      = nullptr;
+    float* m_imagef                     = nullptr;
 
     /** Block format of m_compressedLevels. None means the pixels live in m_image. */
     CompressedFormat m_compressedFormat = CompressedFormat::None;

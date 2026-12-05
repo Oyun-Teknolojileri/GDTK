@@ -8,10 +8,9 @@
 
 #include "GLBackend.h"
 
-#include "GLProgramCache.h"
-
 #include "EngineSettings.h"
 #include "Framebuffer.h"
+#include "GLProgramCache.h"
 #include "GlErrorReporter.h"
 #include "GpuProgram.h"
 #include "Mesh.h"
@@ -259,13 +258,13 @@ namespace ToolKit
     glGetIntegerv(GL_MINOR_VERSION, &minorVersion);
     const int version = majorVersion * 10 + minorVersion;
 
-    const bool bptc = version >= 42 || HasGlExtension("EXT_texture_compression_bptc") ||
-                      HasGlExtension("ARB_texture_compression_bptc");
+    const bool bptc   = version >= 42 || HasGlExtension("EXT_texture_compression_bptc") ||
+                        HasGlExtension("ARB_texture_compression_bptc");
 
     // S3TC only counts when the sRGB enums are usable too: BC blocks uploaded through the linear
     // enums for a texture the material samples as sRGB come out visibly washed out.
-    const bool s3tcSrgb = HasGlExtension("EXT_texture_compression_s3tc_srgb") ||
-                          HasGlExtension("WEBGL_compressed_texture_s3tc_srgb");
+    const bool s3tcSrgb =
+        HasGlExtension("EXT_texture_compression_s3tc_srgb") || HasGlExtension("WEBGL_compressed_texture_s3tc_srgb");
     const bool s3tc = version >= 44 || s3tcSrgb;
 
     // ETC2 is core in GL ES 3.0, so a phone has it without any extension string. WebGL 2 is ES 3.0
@@ -346,10 +345,7 @@ namespace ToolKit
            m_compressedFormats.empty() ? "none, KTX2 decodes to RGBA8" : supported.c_str());
   }
 
-  const std::vector<CompressedFormat>& GLBackend::GetSupportedCompressedFormats() const
-  {
-    return m_compressedFormats;
-  }
+  const std::vector<CompressedFormat>& GLBackend::GetSupportedCompressedFormats() const { return m_compressedFormats; }
 
   void GLBackend::BeginFrame() { m_firstBind = true; }
 
@@ -987,7 +983,7 @@ namespace ToolKit
     const TKProgramBinaryApi& api = GetProgramBinaryApi();
     const bool supported          = api.ProgramBinary != nullptr && api.GetProgramBinary != nullptr;
 
-    static bool reported = false;
+    static bool reported          = false;
     if (!reported)
     {
       reported = true;
@@ -1027,9 +1023,9 @@ namespace ToolKit
       return false;
     }
 
-    auto glData        = std::make_shared<GLProgramData>();
-    glData->programId  = pid;
-    program->m_gpuData = std::move(glData);
+    auto glData                = std::make_shared<GLProgramData>();
+    glData->programId          = pid;
+    program->m_gpuData         = std::move(glData);
     program->m_loadedFromCache = true;
     return true;
 #else
@@ -1064,8 +1060,8 @@ namespace ToolKit
     }
 
     std::vector<unsigned char> binary((size_t) binarySize);
-    GLenum format     = 0;
-    GLsizei written   = 0;
+    GLenum format   = 0;
+    GLsizei written = 0;
     GetProgramBinaryApi().GetProgramBinary(pid, binarySize, &written, &format, binary.data());
     if (written <= 0)
     {
@@ -1244,15 +1240,7 @@ namespace ToolKit
 
         glGenTextures(1, &glData->textureId);
         BindTextureDirect(GL_TEXTURE_2D, glData->textureId, 0);
-        glTexImage2D(GL_TEXTURE_2D,
-                     0,
-                     (GLint) internalFormat,
-                     tex->m_width,
-                     tex->m_height,
-                     0,
-                     format,
-                     type,
-                     nullptr);
+        glTexImage2D(GL_TEXTURE_2D, 0, (GLint) internalFormat, tex->m_width, tex->m_height, 0, format, type, nullptr);
 
         // A depth attachment is fetched, never filtered, and the default mipmap minification filter
         // would leave the texture incomplete.
@@ -1794,10 +1782,7 @@ namespace ToolKit
     }
     else
     {
-      glFramebufferRenderbuffer(GL_FRAMEBUFFER,
-                                attachment,
-                                GL_RENDERBUFFER,
-                                gl != nullptr ? gl->textureId : 0);
+      glFramebufferRenderbuffer(GL_FRAMEBUFFER, attachment, GL_RENDERBUFFER, gl != nullptr ? gl->textureId : 0);
     }
 
     CheckFramebufferComplete(fb);
@@ -1955,11 +1940,11 @@ namespace ToolKit
       }
 
 #if defined(TK_ANDROID)
-      supported = (TK_GL_EXT_disjoint_timer_query != 0 && tk_glGenQueriesEXT != nullptr &&
-                   tk_glDeleteQueriesEXT != nullptr && tk_glBeginQueryEXT != nullptr &&
-                   tk_glEndQueryEXT != nullptr && tk_glGetQueryObjectuivEXT != nullptr)
-                      ? 1
-                      : 0;
+      supported =
+          (TK_GL_EXT_disjoint_timer_query != 0 && tk_glGenQueriesEXT != nullptr && tk_glDeleteQueriesEXT != nullptr &&
+           tk_glBeginQueryEXT != nullptr && tk_glEndQueryEXT != nullptr && tk_glGetQueryObjectuivEXT != nullptr)
+              ? 1
+              : 0;
 #elif defined(GL_TIME_ELAPSED_EXT)
       supported = (TK_PLATFORM == PLATFORM::TKWindows) ? 1 : 0;
 #else
@@ -2080,7 +2065,7 @@ namespace ToolKit
 
     m_timerQueryWaited = 0;
 
-    GLuint elapsedNs = 0;
+    GLuint elapsedNs   = 0;
 #if defined(TK_ANDROID)
     tk_glGetQueryObjectuivEXT(m_gpuTimerQuery, GL_QUERY_RESULT, &elapsedNs);
 #else
@@ -2345,19 +2330,19 @@ namespace ToolKit
       size_t channels = 4;
       switch (format)
       {
-      case GraphicTypes::FormatRed:
-      case GraphicTypes::FormatDepth24:
-        channels = 1;
-        break;
-      case GraphicTypes::FormatRG:
-        channels = 2;
-        break;
-      case GraphicTypes::FormatRGB:
-        channels = 3;
-        break;
-      default:
-        channels = 4;
-        break;
+        case GraphicTypes::FormatRed:
+        case GraphicTypes::FormatDepth24:
+          channels = 1;
+          break;
+        case GraphicTypes::FormatRG:
+          channels = 2;
+          break;
+        case GraphicTypes::FormatRGB:
+          channels = 3;
+          break;
+        default:
+          channels = 4;
+          break;
       }
 
       // A depth read is asked for as floats or as unsigned bytes, never as half floats, so the type switch only
@@ -2365,15 +2350,15 @@ namespace ToolKit
       size_t perChannel = 1;
       switch (type)
       {
-      case GraphicTypes::TypeHalfFloat:
-        perChannel = 2;
-        break;
-      case GraphicTypes::TypeFloat:
-        perChannel = 4;
-        break;
-      default:
-        perChannel = 1;
-        break;
+        case GraphicTypes::TypeHalfFloat:
+          perChannel = 2;
+          break;
+        case GraphicTypes::TypeFloat:
+          perChannel = 4;
+          break;
+        default:
+          perChannel = 1;
+          break;
       }
 
       return channels * perChannel;
@@ -2535,7 +2520,7 @@ namespace ToolKit
     // rectangles are the same size, and it is what the occlusion grid uses this for - the frame's depth
     // is copied into a single sample texture of the same size. A depth blit is also restricted to
     // matching depth formats, which the caller sets up.
-    const bool srcMultiSampled = src->IsMultiSampled();
+    const bool srcMultiSampled        = src->IsMultiSampled();
     if (srcMultiSampled && (srcSet.width != dstSet.width || srcSet.height != dstSet.height))
     {
       TK_ERR("BlitDepth: a multisampled depth can only be resolved one to one. Source %dx%d, destination %dx%d.",
@@ -2595,10 +2580,7 @@ namespace ToolKit
      * desktop's glQueryCounter. A backend that could not load them reports no support instead of
      * measuring nothing.
      */
-    bool HasTimestampQueries()
-    {
-      return tk_glQueryCounterEXT != nullptr && tk_glGetQueryObjectui64vEXT != nullptr;
-    }
+    bool HasTimestampQueries() { return tk_glQueryCounterEXT != nullptr && tk_glGetQueryObjectui64vEXT != nullptr; }
 
     void GenScopeQueries(int count, GLuint* ids)
     {

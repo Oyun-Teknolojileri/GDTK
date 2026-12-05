@@ -64,27 +64,24 @@ namespace ToolKit
       bool Empty() const { return m_triangles.empty(); }
 
       const Vec3& BoundsMin() const { return m_boundsMin; }
+
       const Vec3& BoundsMax() const { return m_boundsMax; }
 
      private:
       struct Node
       {
-        Vec3 bmin        = Vec3(0.0f);
-        Vec3 bmax        = Vec3(0.0f);
+        Vec3 bmin  = Vec3(0.0f);
+        Vec3 bmax  = Vec3(0.0f);
         /** Interior: index of the right child (left is nodeIndex + 1). Leaf: first triangle. */
-        uint first     = 0;
+        uint first = 0;
         /** Zero for an interior node. */
-        uint count     = 0;
+        uint count = 0;
       };
 
       uint BuildNode(uint begin, uint end, int depth);
 
-      bool IntersectTriangle(uint triangle,
-                             const Vec3& origin,
-                             const Vec3& direction,
-                             float& t,
-                             float& u,
-                             float& v) const;
+      bool IntersectTriangle(uint triangle, const Vec3& origin, const Vec3& direction, float& t, float& u, float& v)
+          const;
 
       std::vector<Triangle> m_triangles;
 

@@ -12,10 +12,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
-#include <atomic>
 #include <memory>
 #include <thread>
 
@@ -26,14 +26,14 @@ namespace ToolKit
     namespace
     {
       /** Corners of a box. */
-      constexpr int BoxCorners          = 8;
+      constexpr int BoxCorners           = 8;
 
       /**
        * Cells of the finer level the verification grid reaches past its brick on every side. The
        * trace fills, denoises and borders its slabs from neighbours, and a grid that stopped at the
        * brick's faces would read the edge of nothing there instead of the scene.
        */
-      constexpr uint VerifyMarginCells  = 4;
+      constexpr uint VerifyMarginCells   = 4;
 
       /** How far off the surface the visibility ray to a probe starts, in cells of the level. */
       constexpr float SurfaceOffsetCells = 0.02f;
@@ -59,7 +59,7 @@ namespace ToolKit
       constexpr float ExposedTilt        = 0.7071f;
 
       /** Volume weight a lookup needs for its value to count: below it the sky decides the pixel. */
-      constexpr float MinLookupWeight   = 0.5f;
+      constexpr float MinLookupWeight    = 0.5f;
 
       struct SurfacePoint
       {
@@ -83,7 +83,6 @@ namespace ToolKit
         float areaPerPoint = 0.0f;
         uint flagged       = 0;
       };
-
 
       /** A brick of the level being split, and the pool that holds that level's probes around it. */
       struct Unit
@@ -126,9 +125,9 @@ namespace ToolKit
        */
       bool IsExposed(const BakeScene& scene, const Vec3& origin, const Vec3& normal)
       {
-        const Vec3 helper    = std::fabs(normal.y) < 0.9f ? Vec3(0.0f, 1.0f, 0.0f) : Vec3(1.0f, 0.0f, 0.0f);
-        const Vec3 tangent   = glm::normalize(glm::cross(normal, helper));
-        const Vec3 bitangent = glm::cross(normal, tangent);
+        const Vec3 helper       = std::fabs(normal.y) < 0.9f ? Vec3(0.0f, 1.0f, 0.0f) : Vec3(1.0f, 0.0f, 0.0f);
+        const Vec3 tangent      = glm::normalize(glm::cross(normal, helper));
+        const Vec3 bitangent    = glm::cross(normal, tangent);
         const Vec3 directions[] = {normal,
                                    glm::normalize(normal * ExposedTilt + tangent * ExposedTilt),
                                    glm::normalize(normal * ExposedTilt - tangent * ExposedTilt),
@@ -175,11 +174,11 @@ namespace ToolKit
        * @return The face area each point stands for.
        */
       float FindSurfacePoints(const BakeScene& scene,
-                             const Mat4& transform,
-                             const Mat4& inverse,
-                             const OctantScan& octant,
-                             float cell,
-                             std::vector<SurfacePoint>& out)
+                              const Mat4& transform,
+                              const Mat4& inverse,
+                              const OctantScan& octant,
+                              float cell,
+                              std::vector<SurfacePoint>& out)
       {
         // The octant's world bounds, for the triangle query.
         Vec3 worldMin(FLT_MAX);
@@ -201,9 +200,9 @@ namespace ToolKit
         const float density                    = PointsPerCellArea / (cell * cell);
         float areaPerPoint                     = 1.0f / density;
         const glm::ivec3 octantKey(glm::floor(octant.boxMin / cell));
-        const uint64 octantSeed =
-            ((uint64) (uint) octantKey.x * 73856093ULL) ^ ((uint64) (uint) octantKey.y * 19349663ULL) ^
-            ((uint64) (uint) octantKey.z * 83492791ULL);
+        const uint64 octantSeed = ((uint64) (uint) octantKey.x * 73856093ULL) ^
+                                  ((uint64) (uint) octantKey.y * 19349663ULL) ^
+                                  ((uint64) (uint) octantKey.z * 83492791ULL);
 
         for (const uint index : triangleIndices)
         {
@@ -284,8 +283,8 @@ namespace ToolKit
         for (SurfacePoint point : octant.points)
         {
           ProbeSampleTaps taps;
-          float weight      = 0.0f;
-          const Vec3 value  = SampleProbeBrickPoolCPU(pool, point.position, point.normal, &weight, 1.0f, &taps);
+          float weight     = 0.0f;
+          const Vec3 value = SampleProbeBrickPoolCPU(pool, point.position, point.normal, &weight, 1.0f, &taps);
           // A point the level hands to the sky is kept: it is the worst read there is - the sky's
           // light on a ceiling in a gap the lattice has no probe in - and the next level may have one.
           // Dropping it left the octant without the very points that made it wrong.
@@ -328,7 +327,7 @@ namespace ToolKit
       }
 
       /** Side of the boxes the grading samples the volume's faces in, and the spacing its points stand for. */
-      constexpr float GradeBoxSize  = 2.4f;
+      constexpr float GradeBoxSize   = 2.4f;
       constexpr float GradePointCell = 0.3f;
 
       /** Whether the verification measures the octant. */
@@ -422,80 +421,76 @@ namespace ToolKit
         std::vector<std::vector<ProbeGradedPoint>> wrongPoints(boxCount);
 
         using poolstl::iota_iter;
-        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
-                      iota_iter<size_t>(0),
-                      iota_iter<size_t>(boxCount),
-                      [&](size_t index)
-                      {
-                        const glm::ivec3 b((int) (index % boxes.x),
-                                           (int) ((index / boxes.x) % boxes.y),
-                                           (int) (index / ((size_t) boxes.x * boxes.y)));
-                        OctantScan box;
-                        box.boxMin = basePool.boxMin + Vec3(b) * GradeBoxSize;
-                        box.boxMax = glm::min(box.boxMin + Vec3(GradeBoxSize), basePool.boxMax);
+        std::for_each(
+            TKExecByConditional(true, WorkerManager::BulkPool),
+            iota_iter<size_t>(0),
+            iota_iter<size_t>(boxCount),
+            [&](size_t index)
+            {
+              const glm::ivec3 b((int) (index % boxes.x),
+                                 (int) ((index / boxes.x) % boxes.y),
+                                 (int) (index / ((size_t) boxes.x * boxes.y)));
+              OctantScan box;
+              box.boxMin = basePool.boxMin + Vec3(b) * GradeBoxSize;
+              box.boxMax = glm::min(box.boxMin + Vec3(GradeBoxSize), basePool.boxMax);
 
-                        std::vector<SurfacePoint> points;
-                        const float area = FindSurfacePoints(scene, transform, inverse, box, GradePointCell, points);
+              std::vector<SurfacePoint> points;
+              const float area = FindSurfacePoints(scene, transform, inverse, box, GradePointCell, points);
 
-                        for (const SurfacePoint& point : points)
-                        {
-                          float truthWeight = 0.0f;
-                          const float truth = MeanIrradiance(
-                              SampleProbeBrickPoolCPU(reference, point.position, point.normal, &truthWeight));
-                          if (truthWeight < MinLookupWeight)
-                          {
-                            continue;
-                          }
+              for (const SurfacePoint& point : points)
+              {
+                float truthWeight = 0.0f;
+                const float truth =
+                    MeanIrradiance(SampleProbeBrickPoolCPU(reference, point.position, point.normal, &truthWeight));
+                if (truthWeight < MinLookupWeight)
+                {
+                  continue;
+                }
 
-                          const Vec3 local  = Vec3(inverse * Vec4(point.position, 1.0f));
-                          float baseWeight  = 0.0f;
-                          const float base  = MeanIrradiance(
-                              SampleProbeBrickPoolCPU(basePool, point.position, point.normal, &baseWeight));
-                          float levelWeight = 0.0f;
-                          size_t answered   = 0;
-                          const float level = MeanIrradiance(SampleComposite(levelUnits,
-                                                                             basePool,
-                                                                             local,
-                                                                             point.position,
-                                                                             point.normal,
-                                                                             &levelWeight,
-                                                                             answered));
-                          gradedByLevel[index * levels + answered] += area;
+                const Vec3 local = Vec3(inverse * Vec4(point.position, 1.0f));
+                float baseWeight = 0.0f;
+                const float base =
+                    MeanIrradiance(SampleProbeBrickPoolCPU(basePool, point.position, point.normal, &baseWeight));
+                float levelWeight = 0.0f;
+                size_t answered   = 0;
+                const float level = MeanIrradiance(
+                    SampleComposite(levelUnits, basePool, local, point.position, point.normal, &levelWeight, answered));
+                gradedByLevel[index * levels + answered] += area;
 
-                          if (output != nullptr)
-                          {
-                            float outputWeight = 0.0f;
-                            const float read   = MeanIrradiance(
-                                SampleProbeBrickPoolCPU(*output, point.position, point.normal, &outputWeight));
-                            if (outputWeight < MinLookupWeight || Wrong(read, truth, params))
-                            {
-                              outputWrong[index] += area;
-                            }
-                          }
+                if (output != nullptr)
+                {
+                  float outputWeight = 0.0f;
+                  const float read =
+                      MeanIrradiance(SampleProbeBrickPoolCPU(*output, point.position, point.normal, &outputWeight));
+                  if (outputWeight < MinLookupWeight || Wrong(read, truth, params))
+                  {
+                    outputWrong[index] += area;
+                  }
+                }
 
-                          graded[index] += area;
-                          // A point the volume hands to the sky is as wrong as a wrong read.
-                          if (baseWeight < MinLookupWeight || Wrong(base, truth, params))
-                          {
-                            baseWrong[index] += area;
-                          }
-                          if (levelWeight < MinLookupWeight || Wrong(level, truth, params))
-                          {
-                            compositeWrong[index] += area;
-                            wrongByLevel[index * levels + answered] += area;
-                            if (params.keepWrongPoints)
-                            {
-                              ProbeGradedPoint graded;
-                              graded.position = point.position;
-                              graded.normal   = point.normal;
-                              graded.level    = (int) answered;
-                              graded.read     = level;
-                              graded.truth    = truth;
-                              wrongPoints[index].push_back(graded);
-                            }
-                          }
-                        }
-                      });
+                graded[index] += area;
+                // A point the volume hands to the sky is as wrong as a wrong read.
+                if (baseWeight < MinLookupWeight || Wrong(base, truth, params))
+                {
+                  baseWrong[index] += area;
+                }
+                if (levelWeight < MinLookupWeight || Wrong(level, truth, params))
+                {
+                  compositeWrong[index]                   += area;
+                  wrongByLevel[index * levels + answered] += area;
+                  if (params.keepWrongPoints)
+                  {
+                    ProbeGradedPoint graded;
+                    graded.position = point.position;
+                    graded.normal   = point.normal;
+                    graded.level    = (int) answered;
+                    graded.read     = level;
+                    graded.truth    = truth;
+                    wrongPoints[index].push_back(graded);
+                  }
+                }
+              }
+            });
 
         report.gradedAreaByLevel.assign(levels, 0.0f);
         report.wrongAreaByLevel.assign(levels, 0.0f);
@@ -512,7 +507,7 @@ namespace ToolKit
           report.baseWrongArea      += baseWrong[index];
           report.compositeWrongArea += compositeWrong[index];
           report.outputWrongArea     = (output != nullptr ? glm::max(report.outputWrongArea, 0.0f) : -1.0f) +
-                                   (output != nullptr ? outputWrong[index] : 0.0f);
+                                       (output != nullptr ? outputWrong[index] : 0.0f);
         }
       }
     } // namespace
@@ -524,8 +519,8 @@ namespace ToolKit
                                 ProbeRefineReport& report,
                                 String& error)
     {
-      const auto startTime = std::chrono::steady_clock::now();
-      report               = ProbeRefineReport {};
+      const auto startTime           = std::chrono::steady_clock::now();
+      report                         = ProbeRefineReport {};
 
       const ProbeBrickPool& basePool = base.bricks;
       if (basePool.Empty() || basePool.indirection.size() != basePool.BrickCount())
@@ -546,8 +541,8 @@ namespace ToolKit
         return false;
       }
 
-      if (params.output != nullptr && (params.split != (int) ProbeBrickPool::LevelSplit ||
-                                       params.levels > (int) ProbeBrickPool::MaxLevels))
+      if (params.output != nullptr &&
+          (params.split != (int) ProbeBrickPool::LevelSplit || params.levels > (int) ProbeBrickPool::MaxLevels))
       {
         error = Format("The pool stores levels of %u children per axis, at most %u deep; asked for %d and %d.",
                        ProbeBrickPool::LevelSplit,
@@ -563,10 +558,11 @@ namespace ToolKit
         int level = 0;
         Unit unit;
       };
+
       std::vector<KeptBrick> keptBricks;
 
-      const Mat4 transform                = basePool.transform;
-      const Mat4 inverse                  = glm::inverse(transform);
+      const Mat4 transform = basePool.transform;
+      const Mat4 inverse   = glm::inverse(transform);
 
       // The base pool belongs to the caller; the units only borrow it.
       const std::shared_ptr<const ProbeBrickPool> basePoolRef(std::shared_ptr<const ProbeBrickPool>(), &basePool);
@@ -588,7 +584,8 @@ namespace ToolKit
             }
 
             Unit unit;
-            unit.boxMin = basePool.boxMin + Vec3((float) x, (float) y, (float) z) * (baseCell * ProbeBrickPool::BrickProbes);
+            unit.boxMin =
+                basePool.boxMin + Vec3((float) x, (float) y, (float) z) * (baseCell * ProbeBrickPool::BrickProbes);
             unit.boxMax = unit.boxMin + Vec3(baseCell * ProbeBrickPool::BrickProbes);
             unit.pool   = basePoolRef;
             units.push_back(unit);
@@ -600,14 +597,14 @@ namespace ToolKit
       for (int level = 1; level <= params.levels && !units.empty() && !report.budgetReached; ++level)
       {
         ProbeRefineLevel stats;
-        const int split        = glm::max(2, params.split);
-        const int childCount   = split * split * split;
-        const float fineCell   = cell / (float) split;
-        const float childSize  = fineCell * ProbeBrickPool::BrickProbes;
+        const int split           = glm::max(2, params.split);
+        const int childCount      = split * split * split;
+        const float fineCell      = cell / (float) split;
+        const float childSize     = fineCell * ProbeBrickPool::BrickProbes;
 
-        stats.spacing          = fineCell;
-        stats.units            = (uint) units.size();
-        stats.octants          = stats.units * childCount;
+        stats.spacing             = fineCell;
+        stats.units               = (uint) units.size();
+        stats.octants             = stats.units * childCount;
 
         const auto reportProgress = [&](ProbeRefineStage stage, size_t done, size_t total, float within)
         {
@@ -628,7 +625,7 @@ namespace ToolKit
         };
 
         // Scan: every unit's octants, in parallel; nothing here traces a path.
-        const auto scanStart   = std::chrono::steady_clock::now();
+        const auto scanStart = std::chrono::steady_clock::now();
         std::atomic<size_t> scannedUnits {0};
         reportProgress(ProbeRefineStage::Scan, 0, units.size(), 0.0f);
         std::vector<std::vector<OctantScan>> scans(units.size(), std::vector<OctantScan>(childCount));
@@ -671,7 +668,7 @@ namespace ToolKit
           }
         }
 
-        stats.scanSeconds = SecondsSince(scanStart);
+        stats.scanSeconds      = SecondsSince(scanStart);
 
         // Verify: one trace at the finer spacing per unit with a candidate. A unit's trace is small
         // (32^3 probes, most of them in open air) and its serial steps and the comparison after it
@@ -685,7 +682,9 @@ namespace ToolKit
         for (size_t index = 0; index < units.size(); ++index)
         {
           const std::vector<OctantScan>& unitScans = scans[index];
-          if (std::any_of(unitScans.begin(), unitScans.end(), [&](const OctantScan& s) { return IsCandidate(s, params); }))
+          if (std::any_of(unitScans.begin(),
+                          unitScans.end(),
+                          [&](const OctantScan& s) { return IsCandidate(s, params); }))
           {
             verifyUnits.push_back(index);
           }
@@ -713,16 +712,16 @@ namespace ToolKit
           std::vector<OctantScan>& unitScans = scans[index];
           const Unit& unit                   = units[index];
 
-          BakeRequest fineRequest       = request;
-          fineRequest.boxMin            = unit.boxMin - Vec3(fineCell * VerifyMarginCells);
-          fineRequest.boxMax            = unit.boxMax + Vec3(fineCell * VerifyMarginCells);
-          fineRequest.resolution        = UVec3(ProbeBrickPool::BrickProbes * split + 2 * VerifyMarginCells);
-          fineRequest.traceDistance     = request.traceDistance * (fineCell / baseCell);
-          fineRequest.memoryBudgetBytes = 0;
-          fineRequest.samples           = params.verifySamples > 0 ? params.verifySamples : request.samples;
-          fineRequest.verbose           = false;
-          fineRequest.onProgress        = nullptr;
-          fineRequest.cancel            = params.cancel;
+          BakeRequest fineRequest            = request;
+          fineRequest.boxMin                 = unit.boxMin - Vec3(fineCell * VerifyMarginCells);
+          fineRequest.boxMax                 = unit.boxMax + Vec3(fineCell * VerifyMarginCells);
+          fineRequest.resolution             = UVec3(ProbeBrickPool::BrickProbes * split + 2 * VerifyMarginCells);
+          fineRequest.traceDistance          = request.traceDistance * (fineCell / baseCell);
+          fineRequest.memoryBudgetBytes      = 0;
+          fineRequest.samples                = params.verifySamples > 0 ? params.verifySamples : request.samples;
+          fineRequest.verbose                = false;
+          fineRequest.onProgress             = nullptr;
+          fineRequest.cancel                 = params.cancel;
 
           BakeResult fineResult;
           if (!TraceBakeScene(scene, fineRequest, fineResult))
@@ -755,23 +754,24 @@ namespace ToolKit
               const Vec3 value = SampleProbeBrickPoolCPU(*finePool, point.position, point.normal, &weight);
               if (params.probeRadius > 0.0f && glm::distance(point.position, params.probePoint) < params.probeRadius)
               {
-                std::printf("Probe refine point: level %d octant (%.2f %.2f %.2f) at (%.3f %.3f %.3f) n (%.2f %.2f %.2f) "
-                       "coarse %.3f fine %.3f weight %.2f missing %d occluded %d\n",
-                       level,
-                       scan.boxMin.x,
-                       scan.boxMin.y,
-                       scan.boxMin.z,
-                       point.position.x,
-                       point.position.y,
-                       point.position.z,
-                       point.normal.x,
-                       point.normal.y,
-                       point.normal.z,
-                       point.coarse,
-                       MeanIrradiance(value),
-                       weight,
-                       point.missing ? 1 : 0,
-                       point.occluded ? 1 : 0);
+                std::printf(
+                    "Probe refine point: level %d octant (%.2f %.2f %.2f) at (%.3f %.3f %.3f) n (%.2f %.2f %.2f) "
+                    "coarse %.3f fine %.3f weight %.2f missing %d occluded %d\n",
+                    level,
+                    scan.boxMin.x,
+                    scan.boxMin.y,
+                    scan.boxMin.z,
+                    point.position.x,
+                    point.position.y,
+                    point.position.z,
+                    point.normal.x,
+                    point.normal.y,
+                    point.normal.z,
+                    point.coarse,
+                    MeanIrradiance(value),
+                    weight,
+                    point.missing ? 1 : 0,
+                    point.occluded ? 1 : 0);
               }
 
               if (weight < MinLookupWeight)
@@ -793,11 +793,11 @@ namespace ToolKit
               weightedWrong += ErrorWeight(point.coarse, fine, point.missing, params);
             }
 
-            verdict.wrongPoints  += wrong;
-            const float wrongArea = weightedWrong * scan.areaPerPoint;
-            const bool largeArea  = wrongArea >= params.minWrongArea;
-            const bool largeShare = counted > 0 && wrong >= params.minWrongPointsForShare &&
-                                    (float) wrong >= params.minWrongShare * (float) counted;
+            verdict.wrongPoints   += wrong;
+            const float wrongArea  = weightedWrong * scan.areaPerPoint;
+            const bool largeArea   = wrongArea >= params.minWrongArea;
+            const bool largeShare  = counted > 0 && wrong >= params.minWrongPointsForShare &&
+                                     (float) wrong >= params.minWrongShare * (float) counted;
 
             Passed entry;
             entry.region.boxMin              = scan.boxMin;
@@ -848,7 +848,8 @@ namespace ToolKit
             }
           };
 
-          const size_t workerCount = glm::clamp(verifyTotal, (size_t) 1, (size_t) glm::max(params.concurrentVerifies, 1));
+          const size_t workerCount =
+              glm::clamp(verifyTotal, (size_t) 1, (size_t) glm::max(params.concurrentVerifies, 1));
           std::vector<std::thread> workers;
           workers.reserve(workerCount);
           for (size_t worker = 0; worker < workerCount; ++worker)
@@ -951,16 +952,16 @@ namespace ToolKit
           const float brickSize     = baseBrickSize / scale;
           const float fineCell      = brickSize / (float) ProbeBrickPool::BrickProbes;
 
-          ProbeLevelBrick& out = levelBricks[index];
-          out.level            = (uint) kept.level;
-          const Vec3 brick     = glm::round((kept.unit.boxMin - basePool.boxMin) / brickSize);
-          out.brick            = UVec3((uint) brick.x, (uint) brick.y, (uint) brick.z);
+          ProbeLevelBrick& out      = levelBricks[index];
+          out.level                 = (uint) kept.level;
+          const Vec3 brick          = glm::round((kept.unit.boxMin - basePool.boxMin) / brickSize);
+          out.brick                 = UVec3((uint) brick.x, (uint) brick.y, (uint) brick.z);
 
-          const Vec3 offset = glm::round((kept.unit.boxMin - src.boxMin) / fineCell);
+          const Vec3 offset         = glm::round((kept.unit.boxMin - src.boxMin) / fineCell);
           const glm::ivec3 first((int) offset.x, (int) offset.y, (int) offset.z);
 
-          const int slab        = (int) ProbeBrickPool::SlabSize;
-          const size_t texels   = (size_t) slab * slab * slab;
+          const int slab      = (int) ProbeBrickPool::SlabSize;
+          const size_t texels = (size_t) slab * slab * slab;
           out.texels.assign(texels * 4, 0);
           out.l1.assign(texels * 4 * ProbeBrickPool::L1Channels, 128);
           for (int z = 0; z < slab; ++z)

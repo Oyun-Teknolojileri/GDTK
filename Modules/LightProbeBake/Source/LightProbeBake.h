@@ -118,22 +118,22 @@ namespace ToolKit
       ProbeBrickPool bricks;
 
       /** Bricks that earned a pool slot, and those left out because nothing was traced in them. */
-      uint slottedBricks = 0;
-      uint emptyBricks   = 0;
+      uint slottedBricks        = 0;
+      uint emptyBricks          = 0;
 
       /** Pool bytes the surface pre-pass predicted, the number the budget is held against. */
       size_t estimatedPoolBytes = 0;
 
       String error;
       /** Probes the trace actually sampled. */
-      uint validProbes        = 0;
+      uint validProbes         = 0;
       /** Probes left at zero: the way to the neighbour they would copy crosses geometry, or the
        *  grid holds no traced probe at all. The pool records them as uncovered probes. */
-      uint invalidProbes      = 0;
+      uint invalidProbes       = 0;
       /** Probes the bake skipped - inside geometry, or too far from any surface - that took the
        *  coefficients of a traced neighbour they can see. They keep a validity mask of zero, the
        *  mask records what was traced, and the brick pool keeps them as covered fill probes. */
-      uint filledProbes       = 0;
+      uint filledProbes        = 0;
       /**
        * Probes the validity test rejected at their lattice position: buried in geometry (most of
        * the sphere is the back of a surface) or closer to a front face than minFrontDistance. They
@@ -142,18 +142,18 @@ namespace ToolKit
        *
        * Reported separately from invalidProbes, which counts the ones a bake could not fix.
        */
-      uint badProbes          = 0;
+      uint badProbes           = 0;
       /**
        * Of badProbes, the ones the bake moved to a position light can be measured at. Their
        * coefficients come from that position while they occupy their lattice texel.
        */
-      uint relocatedProbes    = 0;
+      uint relocatedProbes     = 0;
       /**
        * Of badProbes, the ones no move within maxRelocation could fix. Nothing is traced for them and
        * they are not copied over either, so they hold zero and are recorded as walled off: the
        * runtime drops them through the coverage layer instead of reading them as black.
        */
-      uint stillInvalidProbes = 0;
+      uint stillInvalidProbes  = 0;
       /**
        * Of badProbes, the ones a move could relocate but whose LATTICE cell is still inside geometry
        * - a solid thinner than a cell, which a probe can only leave by crossing to its far side.

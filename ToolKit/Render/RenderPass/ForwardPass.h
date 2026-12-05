@@ -10,9 +10,8 @@
 #include "Pass.h"
 #include "Texture.h"
 
-#include <vector>
-
 #include <functional>
+#include <vector>
 
 namespace ToolKit
 {
@@ -94,13 +93,13 @@ namespace ToolKit
     ForwardRenderPassParams m_params;
 
    private:
-    int m_shadowPCF = 0;
+    int m_shadowPCF    = 0;
 
     /** Cascade blend state the fragment shader was built for. -1 so the first frame always sets it. */
     int m_cascadeBlend = -1;
 
     /** Shadow master switch the fragment shader was built for. -1 so the first frame always sets it. */
-    int m_castShadow = -1;
+    int m_castShadow   = -1;
 
     /** Probe GI debug view the fragment shader was built for. -1 so the first frame always sets it. */
     int m_probeGIDebug = -1;

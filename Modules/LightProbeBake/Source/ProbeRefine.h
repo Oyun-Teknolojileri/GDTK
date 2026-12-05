@@ -81,22 +81,22 @@ namespace ToolKit
        * 0.075 m bake of battle-min it read 1.6 percent of the faces wrong at 6.8 MB, where a fixed
        * 0.6 m lattice read 9 percent at 3.5 MB and halving levels from 0.6 m did worse per megabyte.
        */
-      int levels                    = 3;
+      int levels                                                 = 3;
 
       /**
        * How many children a brick splits into along each axis: 2 halves the spacing per level, 3
        * thirds it. A child brick is still 8 probes a side, so either tiles its parent exactly.
        */
-      int split                     = 3;
+      int split                                                  = 3;
 
       /**
        * A point is read wrong when the coarse and fine lookups differ by more than this in mean
        * irradiance (E / pi, averaged over the channels) ...
        */
-      float errorAbsolute           = 0.08f;
+      float errorAbsolute                                        = 0.08f;
 
       /** ... and by more than this factor. Both, so neither a dim corner nor a bright wall decides alone. */
-      float errorRatio              = 1.8f;
+      float errorRatio                                           = 1.8f;
 
       /**
        * Surface an octant has to read wrong before it is kept, in square world units, each wrong
@@ -104,7 +104,7 @@ namespace ToolKit
        * faces, so a count of wrong points is an area; a quarter of a square metre is a patch a player
        * notices, and a few stray points are the noise of the trace.
        */
-      float minWrongArea            = 0.25f;
+      float minWrongArea                                         = 0.25f;
 
       /**
        * Most a wrong point weighs in the area above. A point weighs the contrast between the coarse
@@ -113,14 +113,14 @@ namespace ToolKit
        * hands to the sky weighs the most. Measured on battle-min's marked corners: unweighted, the
        * 0.3 m level that reads them right was never kept, their wrong area 0.13 to 0.2 m2.
        */
-      float maxErrorWeight          = 4.0f;
+      float maxErrorWeight                                       = 4.0f;
 
       /**
        * Most bricks the levels may add together; zero is no limit. The octants that passed are
        * taken by the surface they read wrong, largest first, a level at a time, so a budget cuts the
        * least visible ones and the coarser levels, whose cells are the larger mistakes, go first.
        */
-      size_t maxAddedBricks         = 0;
+      size_t maxAddedBricks                                      = 0;
 
       /**
        * Which octants the verification measures. False: every octant that holds a face, so detail
@@ -128,32 +128,32 @@ namespace ToolKit
        * True: only the octants where a surface's lookup reads a probe it can not see, which is
        * cheaper and misses the light that is merely too coarse.
        */
-      bool onlyOccluded             = false;
+      bool onlyOccluded                                          = false;
 
       /**
        * A small part - a pole, a railing, a thin ledge - never reads a quarter of a square metre
        * wrong, so an octant is also kept when this share of its faces reads wrong ...
        */
-      float minWrongShare           = 0.2f;
+      float minWrongShare                                        = 0.2f;
 
       /** ... out of at least this many wrong points, so a handful of noisy ones does not. */
-      uint minWrongPointsForShare   = 8;
+      uint minWrongPointsForShare                                = 8;
 
       /** Share of a lookup's weight on probes the point can not see for the point to count in the scan. */
-      float occludedTapShare        = 0.25f;
+      float occludedTapShare                                     = 0.25f;
 
       /**
        * Paths per probe the verification traces with; zero uses the request's. The verification only
        * has to tell a wrong read from a right one, which a fraction of the samples already does.
        */
-      int verifySamples             = 0;
+      int verifySamples                                          = 0;
 
       /**
        * Regions the verification traces at once. Each trace spreads over the bulk pool on its own;
        * more of them in flight fill the gaps its serial steps and small, sparse loops leave. The
        * result does not depend on it: the verdicts are merged in region order.
        */
-      int concurrentVerifies        = 4;
+      int concurrentVerifies                                     = 4;
 
       /**
        * When not null, a bake of the same volume at a fine spacing to grade the result against: the
@@ -161,24 +161,24 @@ namespace ToolKit
        * it - the way the runtime will read the levels - and the surface it reads wrong is reported,
        * next to what the base lattice alone reads wrong. Measurement only; a bake leaves it null.
        */
-      const ProbeBrickPool* reference = nullptr;
+      const ProbeBrickPool* reference                            = nullptr;
 
       /** With a reference, also list the points the levels read wrong. */
-      bool keepWrongPoints          = false;
+      bool keepWrongPoints                                       = false;
 
       /** List every octant the verification measured, kept or not, in ProbeRefineReport::verified. */
-      bool keepVerified             = false;
+      bool keepVerified                                          = false;
 
       /** Diagnostics: with a positive radius, every verified point this close to probePoint is logged. */
-      Vec3 probePoint               = Vec3(0.0f);
-      float probeRadius             = 0.0f;
+      Vec3 probePoint                                            = Vec3(0.0f);
+      float probeRadius                                          = 0.0f;
 
       /**
        * When not null, receives the base pool with every kept brick added as a level
        * (AddProbeBrickLevels), each slab taken from the trace that verified it. Needs split ==
        * ProbeBrickPool::LevelSplit and at most ProbeBrickPool::MaxLevels levels.
        */
-      ProbeBrickPool* output        = nullptr;
+      ProbeBrickPool* output                                     = nullptr;
 
       /**
        * Called as the refinement moves, from worker threads too, so it has to be thread safe. May be
@@ -187,48 +187,48 @@ namespace ToolKit
       std::function<void(const ProbeRefineProgress&)> onProgress = nullptr;
 
       /** Polled between regions. May be null. */
-      std::atomic<bool>* cancel     = nullptr;
+      std::atomic<bool>* cancel                                  = nullptr;
     };
 
     /** What one level of the refinement looked at and kept. */
     struct ProbeRefineLevel
     {
       /** Spacing of the probes the level adds. */
-      float spacing         = 0.0f;
+      float spacing        = 0.0f;
       /** Bricks of the level above that were split. */
-      uint units            = 0;
-      uint octants          = 0;
+      uint units           = 0;
+      uint octants         = 0;
       /** Octants the scan sent to verification, those that read enough wrong, and those kept. */
-      uint candidates       = 0;
-      uint passed           = 0;
-      uint kept             = 0;
-      size_t points         = 0;
-      size_t flaggedPoints  = 0;
-      size_t wrongPoints    = 0;
+      uint candidates      = 0;
+      uint passed          = 0;
+      uint kept            = 0;
+      size_t points        = 0;
+      size_t flaggedPoints = 0;
+      size_t wrongPoints   = 0;
       /** Surface the kept octants read wrong at the level above, square world units. */
-      float wrongArea       = 0.0f;
+      float wrongArea      = 0.0f;
       /** Probes the verification traced. */
-      size_t tracedProbes   = 0;
-      double scanSeconds    = 0.0;
-      double verifySeconds  = 0.0;
+      size_t tracedProbes  = 0;
+      double scanSeconds   = 0.0;
+      double verifySeconds = 0.0;
     };
 
     /** One octant a level kept: a brick the refined pool would hold. */
     struct ProbeRefinedRegion
     {
       /** Volume local space. */
-      Vec3 boxMin      = Vec3(0.0f);
-      Vec3 boxMax      = Vec3(0.0f);
+      Vec3 boxMin              = Vec3(0.0f);
+      Vec3 boxMax              = Vec3(0.0f);
       /** 1 for the first level below the base. */
-      int level        = 0;
-      uint points      = 0;
-      uint wrongPoints = 0;
+      int level                = 0;
+      uint points              = 0;
+      uint wrongPoints         = 0;
       /** Square world units of surface the level above reads wrong in the octant. */
-      float wrongArea  = 0.0f;
+      float wrongArea          = 0.0f;
       /** Wrong points that also read a probe they can not see. */
       uint occludedWrongPoints = 0;
       /** Whether the octant passed the keep rule. */
-      bool kept        = true;
+      bool kept                = true;
     };
 
     /** A graded point the levels read wrong, kept when ProbeRefineParams::keepWrongPoints asks for them. */
@@ -250,11 +250,11 @@ namespace ToolKit
       std::vector<ProbeRefinedRegion> verified;
 
       /** Bricks every level adds together, and the pool bytes they would take on their own. */
-      size_t addedBricks = 0;
-      size_t addedBytes  = 0;
+      size_t addedBricks       = 0;
+      size_t addedBytes        = 0;
 
       /** True when maxAddedBricks stopped the levels: octants that passed were left out. */
-      bool budgetReached = false;
+      bool budgetReached       = false;
 
       /** With a reference: the face area graded, and how much of it the base and the levels read wrong. */
       float gradedArea         = 0.0f;
@@ -273,7 +273,7 @@ namespace ToolKit
 
       /** With keepWrongPoints: every graded point the levels read wrong. */
       std::vector<ProbeGradedPoint> wrongPoints;
-      double seconds     = 0.0;
+      double seconds = 0.0;
     };
 
     /**
