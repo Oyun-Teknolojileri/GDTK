@@ -30,6 +30,9 @@ namespace ToolKit
      protected:
       /** Draws one collapsing section and reports whether it is open. */
       bool ShowSection(const char* label);
+
+      /** The current scene's LightmapSettings, the Bake / Cancel button and the bake status. */
+      void ShowLightmapSection();
     };
 
   } // namespace Editor

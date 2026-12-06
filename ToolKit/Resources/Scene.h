@@ -15,6 +15,7 @@
 #include "EngineSettings.h"
 #include "EnvironmentComponent.h"
 #include "LightProbeVolumeComponent.h"
+#include "LightmapSettings.h"
 #include "Resource.h"
 #include "Sky.h"
 #include "Types.h"
@@ -345,6 +346,9 @@ namespace ToolKit
 
    public:
     PostProcessingSettingsPtr m_postProcessSettings; //!< Post process settings that this scene uses
+
+    /** The scene's lightmap bake settings, saved with the scene. Not written for a prefab. */
+    LightmapSettingsPtr m_lightmapSettings;
 
     /** Bounding box binary tree that encapsulates all entities for this scene. */
     AABBTree m_aabbTree;

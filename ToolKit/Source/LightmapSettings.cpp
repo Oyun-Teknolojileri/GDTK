@@ -5,9 +5,8 @@
  * please visit [otsoftware.tr] or contact us at [info@otsoftare.tr].
  */
 
-#include "LightmapSettingsComponent.h"
+#include "LightmapSettings.h"
 
-#include "Entity.h"
 #include "Scene.h"
 #include "ToolKit.h"
 
@@ -31,55 +30,47 @@ namespace ToolKit
     constexpr int MaxBounces             = 16;
     constexpr int DefaultDenoise         = 2;
     constexpr int MaxDenoise             = 5;
+
+    const String Category                = "Lightmap";
+    constexpr int Priority               = 0;
   } // namespace
 
-  TKDefineClass(LightmapSettingsComponent, Component);
+  TKDefineClass(LightmapSettings, Object);
 
-  LightmapSettingsComponent::LightmapSettingsComponent() {}
+  LightmapSettings::LightmapSettings() {}
 
-  LightmapSettingsComponent::~LightmapSettingsComponent() {}
+  LightmapSettings::~LightmapSettings() {}
 
-  ComponentPtr LightmapSettingsComponent::Copy(EntityPtr ntt)
-  {
-    LightmapSettingsComponentPtr copy = MakeNewPtr<LightmapSettingsComponent>();
-    copy->m_localData                 = m_localData;
-    copy->m_entity                    = ntt;
-    return copy;
-  }
-
-  void LightmapSettingsComponent::ParameterConstructor()
+  void LightmapSettings::ParameterConstructor()
   {
     Super::ParameterConstructor();
 
-    const String& category = LightmapSettingsCategory.Name;
-    const int priority     = LightmapSettingsCategory.Priority;
-
     TexelsPerUnit_Define(DefaultTexelsPerUnit,
-                         category,
-                         priority,
+                         Category,
+                         Priority,
                          true,
                          true,
                          {false, true, 0.05f, MaxTexelsPerUnit, 0.5f});
     AtlasSize_Define(DefaultAtlasSize,
-                     category,
-                     priority,
+                     Category,
+                     Priority,
                      true,
                      true,
                      {false, true, (float) MinAtlasSize, (float) MaxAtlasSize, 128.0f});
     MaxAtlases_Define(DefaultMaxAtlases,
-                      category,
-                      priority,
+                      Category,
+                      Priority,
                       true,
                       true,
                       {false, true, 1.0f, (float) MaxAtlasCount, 1.0f});
-    BakeSamples_Define(DefaultSamples, category, priority, true, true, {false, true, 1.0f, (float) MaxSamples, 16.0f});
-    BakeBounces_Define(DefaultBounces, category, priority, true, true, {false, true, 0.0f, (float) MaxBounces, 1.0f});
-    BakeDenoise_Define(DefaultDenoise, category, priority, true, true, {false, true, 0.0f, (float) MaxDenoise, 1.0f});
-    BakeFile_Define(String(""), category, priority, true, true);
-    BakeOnGpu_Define(true, category, priority, true, true);
+    BakeSamples_Define(DefaultSamples, Category, Priority, true, true, {false, true, 1.0f, (float) MaxSamples, 16.0f});
+    BakeBounces_Define(DefaultBounces, Category, Priority, true, true, {false, true, 0.0f, (float) MaxBounces, 1.0f});
+    BakeDenoise_Define(DefaultDenoise, Category, Priority, true, true, {false, true, 0.0f, (float) MaxDenoise, 1.0f});
+    BakeFile_Define(String(""), Category, Priority, true, true);
+    BakeOnGpu_Define(true, Category, Priority, true, true);
   }
 
-  String LightmapSettingsComponent::ResolveBakeFile()
+  String LightmapSettings::ResolveBakeFile(const Scene* scene) const
   {
     const String file = GetBakeFileVal();
     if (!file.empty())
@@ -88,16 +79,13 @@ namespace ToolKit
     }
 
     String sceneName = "scene";
-    if (EntityPtr owner = OwnerEntity())
+    if (scene != nullptr)
     {
-      if (ScenePtr scene = owner->m_scene.lock())
+      String name;
+      DecomposePath(scene->GetFile(), nullptr, &name, nullptr);
+      if (!name.empty())
       {
-        String name;
-        DecomposePath(scene->GetFile(), nullptr, &name, nullptr);
-        if (!name.empty())
-        {
-          sceneName = name;
-        }
+        sceneName = name;
       }
     }
 

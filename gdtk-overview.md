@@ -1602,9 +1602,12 @@ need a rebake to look right, only to bounce right.
   largest, quantized to 1/32), because a primitive cube stretched into a wall otherwise spends most of
   its texels on the thin faces buried in the next wall.
 - **Components.** `LightmapComponent` (per entity: `LightmapScale`, 0 excludes it, `Intensity`, and the
-  bake written fields `BakeFile`, `UnwrapIndex`, `AtlasIndex`, `ScaleOffset`) and
-  `LightmapSettingsComponent` (per scene: `TexelsPerUnit`, `AtlasSize`, `MaxAtlases`, `BakeSamples`,
-  `BakeBounces`, `BakeDenoise`, `BakeFile`, `BakeOnGpu`). `EnsureReady` runs on the thread that builds
+  bake written fields `BakeFile`, `UnwrapIndex`, `AtlasIndex`, `ScaleOffset`). The bake settings are not
+  a component: `LightmapSettings` (`ToolKit/Source/LightmapSettings.h`: `TexelsPerUnit`, `AtlasSize`,
+  `MaxAtlases`, `BakeSamples`, `BakeBounces`, `BakeDenoise`, `BakeFile`, `BakeOnGpu`) is owned by the
+  scene (`Scene::m_lightmapSettings`) and written into the scene file as a `LightmapSettings` node next
+  to the post processing settings (not for prefabs). The old `LightmapSettingsComponent` and its
+  "Lightmap Baker" entity are gone, with no migration. `EnsureReady` runs on the thread that builds
   the render jobs: it loads the file through a weak cache keyed by absolute path, uploads the atlases
   and builds a `LightmapMesh` per submesh from the first entity's mesh.
 - **Vertex layout.** `VertexLayout::LightmapMesh` / `LightmapVertex` is `Vertex` plus a `Vec2` at
@@ -1644,8 +1647,9 @@ need a rebake to look right, only to bounce right.
   not change the result. The editor probe bake always tries the GPU and falls back to the CPU; the
   command line follows `--cpu`. Lucy, three levels, 512 samples: 23.8 s CPU, 8.5 s GPU (Radeon 660M),
   of which about 4 s is the CPU side.
-- **Entry points.** Inspector: a `LightmapSettingsComponent` (Light menu -> `Lightmap Baker`) with
-  `Bake` / `CancelBake` and a status line; console: `BakeLightmaps`; command line:
+- **Entry points.** World Settings -> Lightmap: the current scene's settings, `Bake Lightmaps` /
+  `Cancel Bake` and a status line, run by `LightmapBaker` (`Editor/Source/LightmapBaker.h`, one per
+  `App`, ticked by `App::Frame`, shut down in `App::Destroy`); console: `BakeLightmaps`; command line:
   `ProbeBake --lightmap <file.lmp> [--tpu --lm-atlas --lm-samples --lm-bounces --lm-denoise --lm-png
   --lm-apply --cpu]`. The bake writes the file at once; the links on the entities are scene data, so
   the scene has to be saved to keep them (`--lm-apply` saves it).
@@ -2873,8 +2877,8 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Lightmap bake (unwrap, pack, trace, filter, apply) | `Modules/LightProbeBake/Source/LightmapBake.h` |
 | GPU (GL 4.3 compute) bake tracer and its context | `Modules/LightProbeBake/Source/GpuPathTracer.h` |
 | Lightmap file format (`.lmp`) | `ToolKit/Resources/LightmapData.h` |
-| Lightmap runtime / bake settings components | `ToolKit/Components/LightmapComponent.h`, `ToolKit/Components/LightmapSettingsComponent.h` |
-| Editor lightmap bake runner | `Editor/Components/EditorLightmapSettingsComponent.h` |
+| Lightmap runtime component / scene bake settings | `ToolKit/Components/LightmapComponent.h`, `ToolKit/Source/LightmapSettings.h` |
+| Editor lightmap bake runner | `Editor/Source/LightmapBaker.h` |
 | Probe refinement (varying density levels, written into the pool) | `Modules/LightProbeBake/Source/ProbeRefine.h` |
 | Open work collected from the retired plan docs | `gdtk-overview.md` 16 |
 | Host / platform glue (exec paths, shortcuts, app icon) | `ToolKit/Common/PlatformHelper.h` |

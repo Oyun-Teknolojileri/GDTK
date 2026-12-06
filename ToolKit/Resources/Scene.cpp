@@ -39,6 +39,7 @@ namespace ToolKit
   {
     Super::NativeConstruct();
     m_postProcessSettings = MakeNewPtr<PostProcessingSettings>();
+    m_lightmapSettings    = MakeNewPtr<LightmapSettings>();
   }
 
   void Scene::NativeConstruct(const String& file)
@@ -813,6 +814,9 @@ namespace ToolKit
     {
       XmlNode* postProcessNode = CreateXmlNode(doc, PostProcessingSettings::StaticClass()->Name, scene);
       m_postProcessSettings->Serialize(doc, postProcessNode);
+
+      XmlNode* lightmapNode = CreateXmlNode(doc, LightmapSettings::StaticClass()->Name, scene);
+      m_lightmapSettings->Serialize(doc, lightmapNode);
     }
 
     return scene;
@@ -1009,6 +1013,14 @@ namespace ToolKit
       if (postProcessNode = postProcessNode->first_node())
       {
         m_postProcessSettings->DeSerialize(info, postProcessNode);
+      }
+    }
+
+    if (XmlNode* lightmapNode = root->first_node(LightmapSettings::StaticClass()->Name.c_str()))
+    {
+      if (XmlNode* objectNode = lightmapNode->first_node())
+      {
+        m_lightmapSettings->DeSerialize(info, objectNode);
       }
     }
   }

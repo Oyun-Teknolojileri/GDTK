@@ -8,34 +8,32 @@
 #pragma once
 
 /**
- * @file LightmapSettingsComponent.h
+ * @file LightmapSettings.h
  *
- * The scene's lightmap bake settings. One per scene, on any entity; the editor's "Lightmap Baker"
- * entity carries it. A game only stores it: the bake lives in Modules/LightProbeBake, which the
- * engine does not link, so the editor overrides this class with one that has the Bake button.
+ * The scene's lightmap bake settings. Every scene owns one (Scene::m_lightmapSettings) and writes
+ * it into its file next to the post processing settings, so it needs no entity to live on; the
+ * editor shows it under World Settings -> Lightmap. A game only stores it: the bake lives in
+ * Modules/LightProbeBake, which the engine does not link. What each entity gets from a bake - its
+ * atlas, scale and offset - stays on that entity's LightmapComponent.
  */
 
-#include "Component.h"
+#include "Object.h"
 
 namespace ToolKit
 {
 
-  typedef std::shared_ptr<class LightmapSettingsComponent> LightmapSettingsComponentPtr;
+  typedef std::shared_ptr<class LightmapSettings> LightmapSettingsPtr;
 
-  static VariantCategory LightmapSettingsCategory {"Lightmap Bake", 93};
-
-  class TK_API LightmapSettingsComponent : public Component
+  class TK_API LightmapSettings : public Object
   {
    public:
-    TKDeclareClass(LightmapSettingsComponent, Component);
+    TKDeclareClass(LightmapSettings, Object);
 
-    LightmapSettingsComponent();
-    ~LightmapSettingsComponent() override;
-
-    ComponentPtr Copy(EntityPtr ntt) override;
+    LightmapSettings();
+    ~LightmapSettings() override;
 
     /** BakeFile, or Lightmaps/<scene name>.lmp when it is empty. */
-    String ResolveBakeFile();
+    String ResolveBakeFile(const class Scene* scene) const;
 
    protected:
     void ParameterConstructor() override;

@@ -10,7 +10,6 @@
 #include "Action.h"
 #include "App.h"
 #include "EditorLightProbeVolumeComponent.h"
-#include "EditorLightmapSettingsComponent.h"
 #include "EditorScene.h"
 #include "EditorViewport.h"
 #include "OutlinerWindow.h"
@@ -435,36 +434,16 @@ namespace ToolKit
         return;
       }
 
-      // The scene's settings component, or a Lightmap Baker entity with the defaults when the scene
-      // has none yet: the command alone is enough to lightmap a scene.
-      EditorLightmapSettingsComponentPtr settings = nullptr;
-      for (const EntityPtr& ntt : scene->GetEntities())
-      {
-        if (EditorLightmapSettingsComponentPtr comp = ntt->GetComponent<EditorLightmapSettingsComponent>())
-        {
-          settings = comp;
-          break;
-        }
-      }
-
-      if (settings == nullptr)
-      {
-        EntityPtr baker = MakeNewPtr<Entity>();
-        baker->SetNameVal("Lightmap Baker");
-        settings = MakeNewPtr<EditorLightmapSettingsComponent>();
-        baker->AddComponent(settings);
-        scene->AddEntity(baker);
-        WriteConsoleLine("BakeLightmaps: added a 'Lightmap Baker' entity with the default settings.", LogType::Memo);
-      }
-
-      if (settings->IsBaking())
+      // The scene's own settings (World Settings -> Lightmap).
+      LightmapBaker& baker = GetApp()->m_lightmapBaker;
+      if (baker.IsBaking())
       {
         WriteConsoleLine("BakeLightmaps: a bake is already running.", LogType::Warning);
         return;
       }
 
-      settings->RequestBake();
-      WriteConsoleLine("BakeLightmaps: " + settings->GetBakeStatus(), LogType::Memo);
+      baker.RequestBake(scene);
+      WriteConsoleLine("BakeLightmaps: " + baker.GetStatus(), LogType::Memo);
     }
 
     void SelectByTag(TagArgArray tagArgs)

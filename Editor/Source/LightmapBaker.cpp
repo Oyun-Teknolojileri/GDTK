@@ -5,12 +5,12 @@
  * please visit [otsoftware.tr] or contact us at [info@otsoftare.tr].
  */
 
-#include "EditorLightmapSettingsComponent.h"
+#include "LightmapBaker.h"
 
-#include "App.h"
-
-#include <Entity.h>
+#include <GpuPathTracer.h>
+#include <LightmapBake.h>
 #include <LightmapData.h>
+#include <LightmapSettings.h>
 #include <Scene.h>
 #include <ToolKit.h>
 
@@ -37,11 +37,11 @@ namespace ToolKit
       }
     } // namespace
 
-    TKDefineClass(EditorLightmapSettingsComponent, LightmapSettingsComponent);
+    LightmapBaker::LightmapBaker() {}
 
-    EditorLightmapSettingsComponent::EditorLightmapSettingsComponent() {}
+    LightmapBaker::~LightmapBaker() { Shutdown(); }
 
-    EditorLightmapSettingsComponent::~EditorLightmapSettingsComponent()
+    void LightmapBaker::Shutdown()
     {
       // The worker writes the status this object owns, so it is stopped before the object goes.
       m_cancel = true;
@@ -49,59 +49,14 @@ namespace ToolKit
       {
         m_bakeThread.join();
       }
+      m_baking     = false;
       m_gpuContext = nullptr;
+      m_job        = nullptr;
     }
 
-    ComponentPtr EditorLightmapSettingsComponent::Copy(EntityPtr ntt)
+    void LightmapBaker::RequestBake(const ScenePtr& scene)
     {
-      EditorLightmapSettingsComponentPtr copy = MakeNewPtr<EditorLightmapSettingsComponent>();
-      copy->m_localData                       = m_localData;
-      copy->m_entity                          = ntt;
-      return copy;
-    }
-
-    void EditorLightmapSettingsComponent::ParameterConstructor()
-    {
-      Super::ParameterConstructor();
-
-      std::weak_ptr<EditorLightmapSettingsComponent> weakSelf = Self<EditorLightmapSettingsComponent>();
-
-      Bake_Define(
-          [weakSelf]() -> void
-          {
-            if (EditorLightmapSettingsComponentPtr self = weakSelf.lock())
-            {
-              self->RequestBake();
-            }
-          },
-          LightmapSettingsCategory.Name,
-          LightmapSettingsCategory.Priority,
-          true,
-          true);
-
-      CancelBake_Define(
-          [weakSelf]() -> void
-          {
-            if (EditorLightmapSettingsComponentPtr self = weakSelf.lock())
-            {
-              self->RequestCancelBake();
-            }
-          },
-          LightmapSettingsCategory.Name,
-          LightmapSettingsCategory.Priority,
-          true,
-          true);
-
-      Status_Define(String("Not baked."),
-                    LightmapSettingsCategory.Name,
-                    LightmapSettingsCategory.Priority,
-                    true,
-                    false);
-    }
-
-    void EditorLightmapSettingsComponent::RequestBake()
-    {
-      if (m_baking.load())
+      if (m_baking.load() || scene == nullptr || scene->m_lightmapSettings == nullptr)
       {
         return;
       }
@@ -110,23 +65,19 @@ namespace ToolKit
       if (m_bakeThread.joinable())
       {
         m_bakeThread.join();
+        m_gpuContext = nullptr;
       }
 
-      EntityPtr owner = OwnerEntity();
-      ScenePtr scene  = owner != nullptr ? owner->m_scene.lock() : nullptr;
-      if (scene == nullptr)
-      {
-        return;
-      }
+      const LightmapSettingsPtr settings = scene->m_lightmapSettings;
 
       LightProbeBake::LightmapBakeRequest request;
       request.scene         = scene.get();
-      request.texelsPerUnit = GetTexelsPerUnitVal();
-      request.atlasSize     = (uint) glm::max(GetAtlasSizeVal(), 64);
-      request.maxAtlases    = (uint) glm::max(GetMaxAtlasesVal(), 1);
-      request.samples       = glm::max(GetBakeSamplesVal(), 1);
-      request.bounces       = glm::max(GetBakeBouncesVal(), 0);
-      request.denoise       = glm::max(GetBakeDenoiseVal(), 0);
+      request.texelsPerUnit = settings->GetTexelsPerUnitVal();
+      request.atlasSize     = (uint) glm::max(settings->GetAtlasSizeVal(), 64);
+      request.maxAtlases    = (uint) glm::max(settings->GetMaxAtlasesVal(), 1);
+      request.samples       = glm::max(settings->GetBakeSamplesVal(), 1);
+      request.bounces       = glm::max(settings->GetBakeBouncesVal(), 0);
+      request.denoise       = glm::max(settings->GetBakeDenoiseVal(), 0);
       request.cancel        = &m_cancel;
       request.onProgress    = [this](float progress, const char* step) -> void
       {
@@ -151,7 +102,7 @@ namespace ToolKit
       // The GPU context is made here on the frame thread, which owns SDL's windows; the worker
       // makes it current for the trace. Without one the bake simply runs on the CPU.
       m_gpuContext  = nullptr;
-      if (GetBakeOnGpuVal())
+      if (settings->GetBakeOnGpuVal())
       {
         auto context = std::make_unique<LightProbeBake::GpuBakeContext>();
         String gpuError;
@@ -166,7 +117,7 @@ namespace ToolKit
         }
       }
 
-      const String relativeFile   = ResolveBakeFile();
+      const String relativeFile   = settings->ResolveBakeFile(scene.get());
       const bool absoluteBakeFile = std::filesystem::path(relativeFile).is_absolute();
       const String absoluteFile   = absoluteBakeFile ? relativeFile : ConcatPaths({ResourcePath(), relativeFile});
 
@@ -184,9 +135,6 @@ namespace ToolKit
       m_bakeSucceeded = false;
       m_cancel        = false;
       m_baking        = true;
-
-      // Ticked by the App, which joins the thread once it is done.
-      GetApp()->RegisterLightmapBake(Self<EditorLightmapSettingsComponent>());
 
       m_bakeThread = std::thread(
           [this, job, request, absoluteFile]() -> void
@@ -229,7 +177,7 @@ namespace ToolKit
           });
     }
 
-    void EditorLightmapSettingsComponent::RequestCancelBake()
+    void LightmapBaker::RequestCancel()
     {
       if (m_baking.load())
       {
@@ -239,20 +187,14 @@ namespace ToolKit
       }
     }
 
-    String EditorLightmapSettingsComponent::GetBakeStatus() const
+    String LightmapBaker::GetStatus() const
     {
       std::lock_guard<std::mutex> lock(m_statusMutex);
       return m_status;
     }
 
-    void EditorLightmapSettingsComponent::Update()
+    void LightmapBaker::Update()
     {
-      const String status = GetBakeStatus();
-      if (GetStatusVal() != status)
-      {
-        SetStatusVal(status);
-      }
-
       if (m_baking.load() || !m_bakeThread.joinable())
       {
         return;
@@ -261,6 +203,7 @@ namespace ToolKit
       m_bakeThread.join();
       m_gpuContext = nullptr;
 
+      // The links are weak: entities of a scene closed during the bake are simply gone.
       if (m_bakeSucceeded && m_job != nullptr)
       {
         LightProbeBake::ApplyLightmapBake(*m_job, m_bakeFile);

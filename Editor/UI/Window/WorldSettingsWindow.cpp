@@ -7,10 +7,14 @@
 
 #include "WorldSettingsWindow.h"
 
+#include "App.h"
 #include "CustomDataView.h"
+#include "EditorScene.h"
 #include "EditorTypes.h"
 #include "UI.h"
+
 #include <EngineSettings.h>
+#include <LightmapSettings.h>
 
 namespace ToolKit
 {
@@ -352,10 +356,57 @@ namespace ToolKit
         }
       }
 
+      if (ShowSection("Lightmap"))
+      {
+        ShowLightmapSection();
+      }
+
         ImGui::EndChild();
       }
 
       ImGui::End();
+    }
+
+    void WorldSettingsWindow::ShowLightmapSection()
+    {
+      EditorScenePtr scene = GetApp()->GetCurrentScene();
+      if (scene == nullptr || scene->m_lightmapSettings == nullptr)
+      {
+        ImGui::TextDisabled("No scene.");
+        return;
+      }
+
+      // The scene's own bake settings, saved with the scene. What each entity got from the last bake
+      // stays on its LightmapComponent.
+      LightmapSettingsPtr settings = scene->m_lightmapSettings;
+      LightmapBaker& baker         = GetApp()->m_lightmapBaker;
+      const bool baking            = baker.IsBaking();
+
+      ImGui::BeginDisabled(baking);
+      CustomDataView::ShowVariant(&settings->ParamTexelsPerUnit(), nullptr);
+      CustomDataView::ShowVariant(&settings->ParamAtlasSize(), nullptr);
+      CustomDataView::ShowVariant(&settings->ParamMaxAtlases(), nullptr);
+      CustomDataView::ShowVariant(&settings->ParamBakeSamples(), nullptr);
+      CustomDataView::ShowVariant(&settings->ParamBakeBounces(), nullptr);
+      CustomDataView::ShowVariant(&settings->ParamBakeDenoise(), nullptr);
+      CustomDataView::ShowVariant(&settings->ParamBakeFile(), nullptr);
+      UI::AddTooltipToLastItem("Relative to Resources. Empty writes Lightmaps/<scene>.lmp.");
+      CustomDataView::ShowVariant(&settings->ParamBakeOnGpu(), nullptr);
+      ImGui::EndDisabled();
+
+      if (baking)
+      {
+        if (ImGui::Button("Cancel Bake##lightmap"))
+        {
+          baker.RequestCancel();
+        }
+      }
+      else if (ImGui::Button("Bake Lightmaps##lightmap"))
+      {
+        baker.RequestBake(scene);
+      }
+
+      ImGui::TextWrapped("%s", baker.GetStatus().c_str());
     }
 
   } // namespace Editor
