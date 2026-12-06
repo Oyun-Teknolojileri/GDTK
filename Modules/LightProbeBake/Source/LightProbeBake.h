@@ -27,6 +27,8 @@ namespace ToolKit
 {
   namespace LightProbeBake
   {
+    class GpuBakeContext;
+    class SharedGpuTracer;
 
     struct BakeRequest
     {
@@ -102,6 +104,21 @@ namespace ToolKit
        */
       bool verbose                          = true;
 
+      /**
+       * OpenGL 4.3 context to path trace on; null traces on the CPU. The probe placement stays on the
+       * CPU either way, only the paths and their projection run on the GPU. Each trace makes the
+       * context current around itself, so it must not be current on any thread while the bake runs.
+       * A GPU that fails falls back to the CPU with a warning.
+       */
+      GpuBakeContext* gpu                   = nullptr;
+
+      /**
+       * A tracer that already holds this snapshot, shared by many traces of it: the refinement
+       * traces hundreds of regions of one scene and uploads it once. Set inside the module; a
+       * caller leaves it null and sets `gpu`.
+       */
+      SharedGpuTracer* gpuTracer            = nullptr;
+
       /** Polled once per probe. May be null. */
       std::atomic<bool>* cancel             = nullptr;
 
@@ -165,6 +182,8 @@ namespace ToolKit
        */
       uint buriedLatticeProbes = 0;
       double seconds           = 0.0;
+      /** What traced the paths: the GPU's GL_RENDERER string, or "CPU". */
+      String device            = "CPU";
     };
 
     /**

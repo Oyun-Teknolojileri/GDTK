@@ -18,10 +18,12 @@
  * thread live here and the editor registers this subclass over the engine type.
  */
 
+#include <GpuPathTracer.h>
 #include <LightProbeBake.h>
 #include <LightProbeVolumeComponent.h>
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -68,6 +70,13 @@ namespace ToolKit
 
       std::thread m_bakeThread;
       mutable std::mutex m_statusMutex;
+
+      /**
+       * GL 4.3 context the worker traces the probe paths on. Created and destroyed on the frame
+       * thread, because windows belong to it; each trace makes it current on the worker around
+       * itself. Without one the bake traces on the CPU.
+       */
+      std::unique_ptr<LightProbeBake::GpuBakeContext> m_gpuContext;
 
       std::atomic<bool> m_baking {false};
       std::atomic<bool> m_cancel {false};

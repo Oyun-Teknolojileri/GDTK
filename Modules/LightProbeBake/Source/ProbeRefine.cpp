@@ -7,6 +7,8 @@
 
 #include "ProbeRefine.h"
 
+#include "GpuPathTracer.h"
+
 #include "Logger.h"
 #include "Threads.h"
 
@@ -695,6 +697,25 @@ namespace ToolKit
         return false;
       }
 
+      // Every region traces the same snapshot, so on the GPU it is uploaded once and the regions
+      // take turns on the tracer; their probe placement still runs side by side on the CPU.
+      std::unique_ptr<SharedGpuTracer> sharedTracer;
+      SharedGpuTracer* gpuTracer = request.gpuTracer;
+      if (gpuTracer == nullptr && request.gpu != nullptr)
+      {
+        sharedTracer = std::make_unique<SharedGpuTracer>();
+        String gpuError;
+        if (sharedTracer->Start(request.gpu, scene, gpuError))
+        {
+          gpuTracer = sharedTracer.get();
+        }
+        else
+        {
+          TK_WRN("Probe refine: GPU tracer unavailable (%s), tracing on the CPU.", gpuError.c_str());
+          sharedTracer = nullptr;
+        }
+      }
+
       // The octants are cubes of the lattice, so the cells have to be.
       const Vec3 cellSize  = (basePool.boxMax - basePool.boxMin) / Vec3(basePool.probeGrid);
       const float baseCell = cellSize.x;
@@ -896,6 +917,8 @@ namespace ToolKit
           fineRequest.verbose                = false;
           fineRequest.onProgress             = nullptr;
           fineRequest.cancel                 = params.cancel;
+          fineRequest.gpuTracer              = gpuTracer;
+          fineRequest.gpu                    = nullptr;
 
           BakeResult fineResult;
           if (!TraceBakeScene(scene, fineRequest, fineResult))

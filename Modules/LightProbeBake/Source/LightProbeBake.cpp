@@ -7,6 +7,8 @@
 
 #include "LightProbeBake.h"
 
+#include "GpuPathTracer.h"
+
 #include "PathTracer.h"
 #include "ProbeValidity.h"
 #include "Scene.h"
@@ -285,6 +287,13 @@ namespace ToolKit
         const uint64 mixed = (uint64) probeIndex * 0x9e3779b97f4a7c15ULL ^ ((uint64) seed << 32u);
         return Pcg32(mixed);
       }
+
+      /** The GPU kernel's per probe seed; the shader hashes it again per sample. */
+      uint GpuProbeSeed(size_t probeIndex, uint seed)
+      {
+        const uint64 mixed = (uint64) probeIndex * 0x9e3779b97f4a7c15ULL ^ ((uint64) seed << 32u);
+        return (uint) (mixed ^ (mixed >> 32u));
+      }
     } // namespace
 
     bool Bake(const BakeRequest& request, BakeResult& result)
@@ -526,6 +535,26 @@ namespace ToolKit
       const int samples = glm::max(1, request.samples);
       const TraceContext traceContext {&scene, glm::max(1, request.bounces)};
 
+      // The GPU traces the paths when the caller gave it a context; the placement below stays on the
+      // CPU either way. A refinement region arrives with the shared tracer that already holds the
+      // snapshot, a lone bake uploads it here.
+      std::unique_ptr<SharedGpuTracer> ownTracer;
+      SharedGpuTracer* gpuTracer = request.gpuTracer;
+      if (gpuTracer == nullptr && request.gpu != nullptr)
+      {
+        ownTracer = std::make_unique<SharedGpuTracer>();
+        String gpuError;
+        if (ownTracer->Start(request.gpu, scene, gpuError))
+        {
+          gpuTracer = ownTracer.get();
+        }
+        else
+        {
+          TK_WRN("Probe bake: GPU tracer unavailable (%s), tracing on the CPU.", gpuError.c_str());
+          ownTracer = nullptr;
+        }
+      }
+
       const uint coefficientCount = (uint) request.quality;
       const size_t stride         = (size_t) coefficientCount * 3;
 
@@ -558,6 +587,41 @@ namespace ToolKit
       // buried lattice position and the shader snaps a face onto empty texels again.
       std::vector<Vec3> tracePositions = positions;
 
+      // The CPU trace of one probe, at the position the placement chose for it.
+      const auto traceOnCpu = [&](size_t index)
+      {
+        float* row = &data.coefficients[index * stride];
+        Pcg32 rng  = ProbeRng(index, request.seed);
+
+        for (int sample = 0; sample < samples; ++sample)
+        {
+          const Vec3 direction = rng.SampleUniformSphere();
+          const Vec3 radiance  = TraceRadiance(traceContext, tracePositions[index], direction, rng);
+
+          float basis[ShCoefficientCount];
+          ShBasis(direction, basis);
+
+          for (uint coefficient = 0; coefficient < coefficientCount; ++coefficient)
+          {
+            const Vec3 weighted       = radiance * basis[coefficient];
+            row[coefficient * 3 + 0] += weighted.x;
+            row[coefficient * 3 + 1] += weighted.y;
+            row[coefficient * 3 + 2] += weighted.z;
+          }
+        }
+
+        // 4 pi / N for the sphere integral, then the cosine convolution and the division by pi that
+        // the shader expects.
+        const float scale = 4.0f * Pi / (float) samples;
+        for (uint coefficient = 0; coefficient < coefficientCount; ++coefficient)
+        {
+          const float factor        = scale * ShBandFactor[coefficient];
+          row[coefficient * 3 + 0] *= factor;
+          row[coefficient * 3 + 1] *= factor;
+          row[coefficient * 3 + 2] *= factor;
+        }
+      };
+
       {
         using poolstl::iota_iter;
 
@@ -566,8 +630,6 @@ namespace ToolKit
                       iota_iter<size_t>(probeCount),
                       [&](size_t index)
                       {
-                        float* row = &data.coefficients[index * stride];
-
                         if (request.cancel != nullptr && request.cancel->load())
                         {
                           return;
@@ -639,35 +701,16 @@ namespace ToolKit
                         {
                           tracePositions[index] = tracePosition;
 
-                          Pcg32 rng             = ProbeRng(index, request.seed);
-
-                          for (int sample = 0; sample < samples; ++sample)
+                          // On the GPU every accepted probe is traced in one batch after this loop.
+                          if (gpuTracer == nullptr)
                           {
-                            const Vec3 direction = rng.SampleUniformSphere();
-                            const Vec3 radiance  = TraceRadiance(traceContext, tracePosition, direction, rng);
-
-                            float basis[ShCoefficientCount];
-                            ShBasis(direction, basis);
-
-                            for (uint coefficient = 0; coefficient < coefficientCount; ++coefficient)
-                            {
-                              const Vec3 weighted       = radiance * basis[coefficient];
-                              row[coefficient * 3 + 0] += weighted.x;
-                              row[coefficient * 3 + 1] += weighted.y;
-                              row[coefficient * 3 + 2] += weighted.z;
-                            }
+                            traceOnCpu(index);
                           }
+                        }
 
-                          // 4 pi / N for the sphere integral, then the cosine convolution and
-                          // the division by pi that the shader expects.
-                          const float scale = 4.0f * Pi / (float) samples;
-                          for (uint coefficient = 0; coefficient < coefficientCount; ++coefficient)
-                          {
-                            const float factor        = scale * ShBandFactor[coefficient];
-                            row[coefficient * 3 + 0] *= factor;
-                            row[coefficient * 3 + 1] *= factor;
-                            row[coefficient * 3 + 2] *= factor;
-                          }
+                        if (gpuTracer != nullptr)
+                        {
+                          return;
                         }
 
                         const size_t done = completed.fetch_add(1) + 1;
@@ -676,6 +719,71 @@ namespace ToolKit
                           request.onProgress((float) done / (float) probeCount);
                         }
                       });
+      }
+
+      if (gpuTracer != nullptr && !(request.cancel != nullptr && request.cancel->load()))
+      {
+        std::vector<size_t> traced;
+        std::vector<GpuTexel> items;
+        for (size_t index = 0; index < probeCount; ++index)
+        {
+          if (data.valid[index] != 0)
+          {
+            GpuTexel item;
+            item.origin = tracePositions[index];
+            item.seed   = GpuProbeSeed(index, request.seed);
+            items.push_back(item);
+            traced.push_back(index);
+          }
+        }
+
+        GpuTraceParams params;
+        params.samples = samples;
+        params.bounces = glm::max(1, request.bounces);
+        params.cancel  = request.cancel;
+        if (request.onProgress != nullptr)
+        {
+          const size_t total = glm::max(traced.size(), (size_t) 1);
+          params.onProgress  = [&request, total](size_t done) { request.onProgress((float) done / (float) total); };
+        }
+
+        std::vector<float> sums;
+        String gpuError;
+        if (gpuTracer->TraceProbes(items, params, coefficientCount, sums, gpuError))
+        {
+          const float scale = 4.0f * Pi / (float) samples;
+          for (size_t i = 0; i < traced.size(); ++i)
+          {
+            float* row       = &data.coefficients[traced[i] * stride];
+            const float* sum = &sums[i * ShCoefficientCount * 3];
+            for (uint value = 0; value < coefficientCount * 3; ++value)
+            {
+              row[value] = sum[value] * scale * ShBandFactor[value / 3];
+            }
+          }
+          result.device = gpuTracer->DeviceName();
+        }
+        else if (!(request.cancel != nullptr && request.cancel->load()))
+        {
+          TK_WRN("Probe bake: GPU trace failed (%s), tracing on the CPU.", gpuError.c_str());
+
+          using poolstl::iota_iter;
+          std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                        iota_iter<size_t>(0),
+                        iota_iter<size_t>(traced.size()),
+                        [&](size_t i)
+                        {
+                          if (request.cancel == nullptr || !request.cancel->load())
+                          {
+                            traceOnCpu(traced[i]);
+                          }
+                        });
+        }
+
+        if (request.verbose)
+        {
+          TK_LOG("Probe bake: traced %zu probes on %s.", traced.size(), result.device.c_str());
+        }
       }
 
       if (request.cancel != nullptr && request.cancel->load())

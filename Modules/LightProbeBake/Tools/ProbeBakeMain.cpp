@@ -796,8 +796,9 @@ namespace ToolKit
       printf("  --lm-denoise <n>   Lightmap denoise iterations. Default 2.\n");
       printf("  --lm-png <prefix>  Also write each atlas as <prefix><index>.png, tone mapped.\n");
       printf("  --lm-apply         Link the entities to the bake and save the scene.\n");
-      printf("  --cpu              Trace the lightmaps on the CPU. By default an OpenGL 4.3 compute tracer\n");
-      printf("                     runs them on the GPU, falling back to the CPU when there is none.\n");
+      printf("  --cpu              Trace the probes and the lightmaps on the CPU. By default an OpenGL 4.3\n");
+      printf("                     compute tracer runs the paths on the GPU, falling back to the CPU when\n");
+      printf("                     there is none.\n");
       printf("  --res <x,y,z>      Probes per axis, rounded up to whole 8 probe bricks. Default 8,4,8.\n");
       printf("  --spacing <m>      Probe spacing in world units, kept exactly: the box grows around its\n");
       printf("                     centre to whole 8 probe bricks at it. Overrides --res.\n");
@@ -2113,6 +2114,26 @@ namespace ToolKit
     }
 
     request.scene = scene.get();
+
+    // The probe paths trace on the GPU too, as the lightmaps do. The context is released from this
+    // thread at once: every trace makes it current around itself, and the refinement traces from
+    // several threads, so it may be current on none of them in between.
+    LightProbeBake::GpuBakeContext probeGpuContext;
+    if (lightmapGpu)
+    {
+      SDL_SetHint(SDL_HINT_VIDEODRIVER, nullptr);
+
+      String gpuError;
+      if (probeGpuContext.Create(gpuError))
+      {
+        probeGpuContext.ReleaseCurrent();
+        request.gpu = &probeGpuContext;
+      }
+      else
+      {
+        printf("[ProbeBake] no GPU tracer (%s), tracing the probes on the CPU.\n", gpuError.c_str());
+      }
+    }
 
     LightProbeBake::BakeResult result;
     if (refineLevels == 0)

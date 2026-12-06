@@ -32,6 +32,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 
 namespace ToolKit
 {
@@ -145,6 +146,20 @@ namespace ToolKit
                  std::vector<Vec4>& out,
                  String& error);
 
+      /**
+       * Traces every probe over the whole sphere and projects the radiance onto spherical
+       * harmonics on the GPU. `out` receives 27 floats per probe - nine coefficients, rgb each,
+       * in ShBasis order - holding the plain sum of radiance times basis over the samples; the
+       * caller applies 4 pi / N and the band factors. Coefficients past `coefficientCount` stay
+       * zero. GpuTexel::normal, geoNormal and reach are not read.
+       * @return False on cancel or a GL failure.
+       */
+      bool TraceProbes(const std::vector<GpuTexel>& probes,
+                       const GpuTraceParams& params,
+                       uint coefficientCount,
+                       std::vector<float>& out,
+                       String& error);
+
       /** The GL_RENDERER string of the context, for the log. */
       const String& DeviceName() const { return m_deviceName; }
 
@@ -154,6 +169,40 @@ namespace ToolKit
      private:
       struct Impl;
       std::unique_ptr<Impl> m_impl;
+      String m_deviceName;
+    };
+
+    /**
+     * A GpuPathTracer several threads trace through, the probe bake's. The scene is uploaded once,
+     * and every call takes a lock and makes the context current around itself, because a GL context
+     * is current on one thread at a time and the refinement verifies its regions from several. The
+     * context must therefore not be current on any thread while this is in use.
+     */
+    class SharedGpuTracer
+    {
+     public:
+      SharedGpuTracer();
+      ~SharedGpuTracer();
+
+      SharedGpuTracer(const SharedGpuTracer&)            = delete;
+      SharedGpuTracer& operator=(const SharedGpuTracer&) = delete;
+
+      /** Builds the tracer on `context` and uploads `scene`. False with `error` filled on failure. */
+      bool Start(GpuBakeContext* context, const BakeScene& scene, String& error);
+
+      /** GpuPathTracer::TraceProbes, under the lock. */
+      bool TraceProbes(const std::vector<GpuTexel>& probes,
+                       const GpuTraceParams& params,
+                       uint coefficientCount,
+                       std::vector<float>& out,
+                       String& error);
+
+      const String& DeviceName() const { return m_deviceName; }
+
+     private:
+      std::mutex m_mutex;
+      GpuBakeContext* m_context = nullptr;
+      std::unique_ptr<GpuPathTracer> m_tracer;
       String m_deviceName;
     };
 

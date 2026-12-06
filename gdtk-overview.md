@@ -1632,6 +1632,18 @@ need a rebake to look right, only to bounce right.
   2.4 M texel, 128 sample scene in 44 s against 151 s; the BVH leaf size moved from 8 to 2 in the same
   pass (faster on both). Without a 4.3 context, or with `BakeOnGpu` off / `ProbeBake --cpu`, the CPU
   tracer runs.
+- **Probe bake on the GPU.** `BakeRequest::gpu` puts the probe paths on the same tracer: a
+  `PROBE_PASS` kernel traces each accepted probe over the whole sphere and projects onto SH9 as it
+  goes (`GpuPathTracer::TraceProbes`, raw sums back, 4 pi / N and band factors on the CPU). Probe
+  placement, neighbour visibility, denoise and fill stay on the CPU. `SharedGpuTracer` uploads the
+  snapshot once and serializes traces behind a lock, making the context current around each call,
+  because the refinement verifies regions from several threads; the context must therefore be current
+  on no thread while a bake runs (the editor's `GpuBakeContext::Create` restores the editor context,
+  `ProbeBake` releases it). Region batches are a few thousand probes, so the samples per dispatch double
+  while a dispatch is under a quarter of the target; seeds follow the sample index, so the split does
+  not change the result. The editor probe bake always tries the GPU and falls back to the CPU; the
+  command line follows `--cpu`. Lucy, three levels, 512 samples: 23.8 s CPU, 8.5 s GPU (Radeon 660M),
+  of which about 4 s is the CPU side.
 - **Entry points.** Inspector: a `LightmapSettingsComponent` (Light menu -> `Lightmap Baker`) with
   `Bake` / `CancelBake` and a status line; console: `BakeLightmaps`; command line:
   `ProbeBake --lightmap <file.lmp> [--tpu --lm-atlas --lm-samples --lm-bounces --lm-denoise --lm-png

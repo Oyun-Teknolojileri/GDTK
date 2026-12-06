@@ -67,6 +67,13 @@ namespace ToolKit
       /** Samples one invocation takes per dispatch. */
       constexpr int SamplesPerPass               = 4;
 
+      /**
+       * Most samples a probe dispatch may take. A refinement region is a few thousand probes, too few
+       * to fill the GPU, so its dispatches would each be a fraction of a millisecond with a wait
+       * behind every one; TraceProbes grows the samples per dispatch instead, up to this.
+       */
+      constexpr int MaxProbeSamplesPerPass       = 256;
+
       /** Scene buffer slots, the shader's binding points. */
       enum Binding : uint
       {
@@ -78,13 +85,19 @@ namespace ToolKit
         SkyBinding      = 5,
         TexelBinding    = 6,
         AccumBinding    = 7,
-        BindingCount    = 8
+        ShBinding       = 8,
+        BindingCount    = 9
       };
 
+      /** Floats a probe accumulates: nine spherical harmonic coefficients, three channels each. */
+      constexpr uint ProbeShFloats = 27;
+
       /**
-       * Compiled twice: VALIDITY_PASS 1 runs the inside-geometry test once per texel and seeds the
-       * accumulator, VALIDITY_PASS 0 adds samples. Keeping the test out of the trace kernel keeps
-       * the latter's register count, and with it the occupancy, down.
+       * Compiled three times: VALIDITY_PASS 1 runs the inside-geometry test once per texel and seeds
+       * the accumulator, VALIDITY_PASS 0 adds samples. Keeping the test out of the trace kernel keeps
+       * the latter's register count, and with it the occupancy, down. PROBE_PASS 1 is the probe
+       * bake's kernel: the item is a probe, the directions cover the whole sphere and the radiance is
+       * projected onto spherical harmonics as it is traced, so only the coefficients come back.
        */
       const char* TraceShaderSource = R"(
 layout(local_size_x = 32) in;
@@ -102,6 +115,9 @@ layout(std430, binding = 4) readonly buffer LightBuffer { LightData lights[]; };
 layout(std430, binding = 5) readonly buffer SkyBuffer { float hdri[]; };
 layout(std430, binding = 6) readonly buffer TexelBuffer { TexelData texels[]; };
 layout(std430, binding = 7) buffer AccumBuffer { vec4 accum[]; };
+#if PROBE_PASS
+layout(std430, binding = 8) buffer ShBuffer { float shAccum[]; };
+#endif
 
 uniform uint u_texelCount;
 uniform uint u_sampleBase;
@@ -119,6 +135,7 @@ uniform vec3 u_skyBottom;
 uniform float u_skyExponent;
 uniform ivec2 u_hdriSize;
 uniform mat3 u_skyRotation;
+uniform uint u_coefficientCount;
 
 const float Pi = 3.14159265359;
 const float ShadowEpsilon = 1e-3;
@@ -148,6 +165,14 @@ float NextFloat()
   uint word = ((g_rng >> ((g_rng >> 28u) + 4u)) ^ g_rng) * 277803737u;
   word = (word >> 22u) ^ word;
   return float(word >> 8u) * (1.0 / 16777216.0);
+}
+
+vec3 SampleUniformSphere()
+{
+  float z = 1.0 - 2.0 * NextFloat();
+  float r = sqrt(max(0.0, 1.0 - z * z));
+  float phi = 6.28318530718 * NextFloat();
+  return vec3(r * cos(phi), r * sin(phi), z);
 }
 
 vec3 SampleCosineHemisphere(vec3 normal)
@@ -695,6 +720,45 @@ void main()
   }
 
   accum[item] = vec4(0.0, 0.0, 0.0, valid);
+#elif PROBE_PASS
+  // Same basis and order as ShBasis on the CPU; the band factors and the 4 pi / N are applied
+  // after the readback.
+  float sh[27];
+  uint base = item * 27u;
+  for (int c = 0; c < 27; ++c)
+  {
+    sh[c] = u_sampleBase == 0u ? 0.0 : shAccum[base + uint(c)];
+  }
+
+  for (uint s = 0u; s < u_sampleCount; ++s)
+  {
+    g_rng = Hash(seed ^ Hash(u_sampleBase + s + 1u));
+    vec3 d = SampleUniformSphere();
+    vec3 radiance = TraceRadiance(origin, d);
+
+    float basis[9];
+    basis[0] = 0.282095;
+    basis[1] = 0.488603 * d.y;
+    basis[2] = 0.488603 * d.z;
+    basis[3] = 0.488603 * d.x;
+    basis[4] = 1.092548 * d.x * d.y;
+    basis[5] = 1.092548 * d.y * d.z;
+    basis[6] = 0.315392 * (3.0 * d.z * d.z - 1.0);
+    basis[7] = 1.092548 * d.x * d.z;
+    basis[8] = 0.546274 * (d.x * d.x - d.y * d.y);
+
+    for (uint c = 0u; c < u_coefficientCount; ++c)
+    {
+      sh[c * 3u + 0u] += radiance.x * basis[c];
+      sh[c * 3u + 1u] += radiance.y * basis[c];
+      sh[c * 3u + 2u] += radiance.z * basis[c];
+    }
+  }
+
+  for (int c = 0; c < 27; ++c)
+  {
+    shAccum[base + uint(c)] = sh[c];
+  }
 #else
   vec4 previous = accum[item];
   if (previous.w < 0.0)
@@ -963,9 +1027,11 @@ void main()
 
       uint program                              = 0;
       uint validityProgram                      = 0;
+      uint probeProgram                         = 0;
       uint timerQuery                           = 0;
       uint buffers[BindingCount]                = {};
       size_t texelCapacity                      = 0;
+      size_t probeCapacity                      = 0;
       int64 maxBlockSize                        = 0;
 
       // Scene state the uniforms carry.
@@ -1134,8 +1200,9 @@ void main()
       m_deviceName         = renderer != nullptr ? renderer : "unknown device";
       gl.getInteger64v(GlMaxShaderStorageBlockSize, &gl.maxBlockSize);
 
-      if (!gl.BuildProgram("#version 430\n#define VALIDITY_PASS 1\n", gl.validityProgram, error) ||
-          !gl.BuildProgram("#version 430\n#define VALIDITY_PASS 0\n", gl.program, error))
+      if (!gl.BuildProgram("#version 430\n#define VALIDITY_PASS 1\n#define PROBE_PASS 0\n", gl.validityProgram, error) ||
+          !gl.BuildProgram("#version 430\n#define VALIDITY_PASS 0\n#define PROBE_PASS 0\n", gl.program, error) ||
+          !gl.BuildProgram("#version 430\n#define VALIDITY_PASS 0\n#define PROBE_PASS 1\n", gl.probeProgram, error))
       {
         Release();
         return false;
@@ -1306,7 +1373,7 @@ void main()
         gl.texelCapacity = capacity;
       }
 
-      for (uint binding = 0; binding < BindingCount; ++binding)
+      for (uint binding = 0; binding <= AccumBinding; ++binding)
       {
         gl.bindBufferBase(GlShaderStorageBuffer, binding, gl.buffers[binding]);
       }
@@ -1400,6 +1467,137 @@ void main()
       return true;
     }
 
+    bool GpuPathTracer::TraceProbes(const std::vector<GpuTexel>& probes,
+                                    const GpuTraceParams& params,
+                                    uint coefficientCount,
+                                    std::vector<float>& out,
+                                    String& error)
+    {
+      if (m_impl == nullptr)
+      {
+        error = "GPU tracer is not initialized.";
+        return false;
+      }
+
+      Impl& gl = *m_impl;
+      out.assign(probes.size() * ProbeShFloats, 0.0f);
+      if (probes.empty())
+      {
+        return true;
+      }
+
+      const size_t capacity = glm::min(probes.size(), MaxChunk);
+      if (capacity > gl.texelCapacity)
+      {
+        gl.bindBuffer(GlShaderStorageBuffer, gl.buffers[TexelBinding]);
+        gl.bufferData(GlShaderStorageBuffer, (intptr_t) (capacity * sizeof(GpuTexel)), nullptr, GlDynamicCopy);
+        gl.bindBuffer(GlShaderStorageBuffer, gl.buffers[AccumBinding]);
+        gl.bufferData(GlShaderStorageBuffer, (intptr_t) (capacity * sizeof(Vec4)), nullptr, GlDynamicCopy);
+        gl.texelCapacity = capacity;
+      }
+
+      if (capacity > gl.probeCapacity)
+      {
+        gl.bindBuffer(GlShaderStorageBuffer, gl.buffers[ShBinding]);
+        gl.bufferData(GlShaderStorageBuffer,
+                      (intptr_t) (capacity * ProbeShFloats * sizeof(float)),
+                      nullptr,
+                      GlDynamicCopy);
+        gl.probeCapacity = capacity;
+      }
+
+      for (uint binding = 0; binding < BindingCount; ++binding)
+      {
+        gl.bindBufferBase(GlShaderStorageBuffer, binding, gl.buffers[binding]);
+      }
+
+      gl.UseWithSceneUniforms(gl.probeProgram, params);
+      gl.uniform1ui(gl.getUniformLocation(gl.probeProgram, "u_coefficientCount"),
+                    glm::min(coefficientCount, ProbeShFloats / 3));
+
+      const int texelCountLocation  = gl.getUniformLocation(gl.probeProgram, "u_texelCount");
+      const int sampleBaseLocation  = gl.getUniformLocation(gl.probeProgram, "u_sampleBase");
+      const int sampleCountLocation = gl.getUniformLocation(gl.probeProgram, "u_sampleCount");
+
+      const int samples             = glm::max(params.samples, 1);
+      size_t chunk                  = glm::min(InitialChunk, capacity);
+
+      for (size_t offset = 0; offset < probes.size();)
+      {
+        const size_t count = glm::min(chunk, probes.size() - offset);
+
+        gl.bindBuffer(GlShaderStorageBuffer, gl.buffers[TexelBinding]);
+        gl.bufferSubData(GlShaderStorageBuffer, 0, (intptr_t) (count * sizeof(GpuTexel)), probes.data() + offset);
+
+        const uint groups = (uint) ((count + GroupSize - 1) / GroupSize);
+        double slowest    = 0.0;
+
+        gl.uniform1ui(texelCountLocation, (uint) count);
+
+        // The seeds follow the sample index, not the dispatch, so how the samples are split over
+        // dispatches does not change the result.
+        int perPass = SamplesPerPass;
+        for (int base = 0; base < samples;)
+        {
+          if (params.cancel != nullptr && params.cancel->load())
+          {
+            error = "Cancelled.";
+            return false;
+          }
+
+          const int taken = glm::min(perPass, samples - base);
+
+          // Sample base zero clears the accumulator, so the buffer needs no separate reset.
+          gl.uniform1ui(sampleBaseLocation, (uint) base);
+          gl.uniform1ui(sampleCountLocation, (uint) taken);
+          gl.beginQuery(GlTimeElapsed, gl.timerQuery);
+          gl.dispatchCompute(groups, 1, 1);
+          gl.endQuery(GlTimeElapsed);
+          gl.memoryBarrier(GlShaderStorageBarrierBit);
+
+          // One dispatch deep, timed on the GPU, for the same reasons as Trace.
+          uint64 nanoseconds = 0;
+          gl.getQueryObjectui64v(gl.timerQuery, GlQueryResult, &nanoseconds);
+          const double seconds = (double) nanoseconds * 1.0e-9;
+          slowest              = glm::max(slowest, seconds * (double) SamplesPerPass / (double) taken);
+          base                += taken;
+
+          // A short dispatch is mostly the wait behind it: take more samples in the next one.
+          if (seconds < TargetDispatchSeconds * 0.25)
+          {
+            perPass = glm::min(perPass * 2, MaxProbeSamplesPerPass);
+          }
+        }
+
+        gl.memoryBarrier(GlBufferUpdateBarrierBit);
+        gl.bindBuffer(GlShaderStorageBuffer, gl.buffers[ShBinding]);
+        gl.getBufferSubData(GlShaderStorageBuffer,
+                            0,
+                            (intptr_t) (count * ProbeShFloats * sizeof(float)),
+                            out.data() + offset * ProbeShFloats);
+
+        if (gl.getError() != GlNoError)
+        {
+          error = "GL error while tracing probes.";
+          return false;
+        }
+
+        offset += count;
+        if (params.onProgress)
+        {
+          params.onProgress(offset);
+        }
+
+        if (slowest > 0.0)
+        {
+          const double scale = glm::clamp(TargetDispatchSeconds / slowest, 0.5, 2.0);
+          chunk              = glm::clamp((size_t) ((double) chunk * scale), MinChunk, capacity);
+        }
+      }
+
+      return true;
+    }
+
     void GpuPathTracer::Release()
     {
       if (m_impl == nullptr)
@@ -1419,6 +1617,10 @@ void main()
         {
           gl.deleteProgram(gl.validityProgram);
         }
+        if (gl.probeProgram != 0)
+        {
+          gl.deleteProgram(gl.probeProgram);
+        }
         if (gl.timerQuery != 0)
         {
           gl.deleteQueries(1, &gl.timerQuery);
@@ -1426,6 +1628,74 @@ void main()
       }
 
       m_impl = nullptr;
+    }
+
+
+    ////////////////////////////////////////
+    // SharedGpuTracer
+    ////////////////////////////////////////
+
+    SharedGpuTracer::SharedGpuTracer() {}
+
+    SharedGpuTracer::~SharedGpuTracer()
+    {
+      std::lock_guard<std::mutex> lock(m_mutex);
+      if (m_tracer != nullptr && m_context != nullptr && m_context->MakeCurrent())
+      {
+        // The tracer frees its GL objects, which needs the context current.
+        m_tracer = nullptr;
+        m_context->ReleaseCurrent();
+      }
+      m_tracer = nullptr;
+    }
+
+    bool SharedGpuTracer::Start(GpuBakeContext* context, const BakeScene& scene, String& error)
+    {
+      std::lock_guard<std::mutex> lock(m_mutex);
+      if (context == nullptr || !context->MakeCurrent())
+      {
+        error = "the GPU context could not be made current";
+        return false;
+      }
+
+      m_context = context;
+      m_tracer  = std::make_unique<GpuPathTracer>();
+      bool ok   = m_tracer->Init(error) && m_tracer->Upload(scene, error);
+      if (!ok)
+      {
+        m_tracer = nullptr;
+      }
+      else
+      {
+        m_deviceName = m_tracer->DeviceName();
+      }
+
+      m_context->ReleaseCurrent();
+      return ok;
+    }
+
+    bool SharedGpuTracer::TraceProbes(const std::vector<GpuTexel>& probes,
+                                      const GpuTraceParams& params,
+                                      uint coefficientCount,
+                                      std::vector<float>& out,
+                                      String& error)
+    {
+      std::lock_guard<std::mutex> lock(m_mutex);
+      if (m_tracer == nullptr)
+      {
+        error = "GPU tracer is not started.";
+        return false;
+      }
+
+      if (!m_context->MakeCurrent())
+      {
+        error = "the GPU context could not be made current";
+        return false;
+      }
+
+      const bool ok = m_tracer->TraceProbes(probes, params, coefficientCount, out, error);
+      m_context->ReleaseCurrent();
+      return ok;
     }
 
   } // namespace LightProbeBake
