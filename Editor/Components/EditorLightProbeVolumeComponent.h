@@ -104,14 +104,13 @@ namespace ToolKit
       TKDeclareParam(bool, VisualiseProbeStatus);
 
       /**
-       * Paints the scene with the path the probe GI lookup took for each pixel instead of lighting
-       * it: grey no volume, blue outside the box, red no brick, green the taps, cyan snapped to a
-       * wall's side, yellow the cell fallback, orange the ring fallback, magenta nothing found. The
-       * three sky paths (blue, red, magenta) are where a pixel gets no GI. Applies to the whole
+       * Paints the scene with the probe lattice level each pixel reads instead of lighting it: blue
+       * the base spacing, green, yellow and red each a third of the one before, grey where the
+       * volume gives no GI. Shows where the bake made the lattice dense. Applies to the whole
        * viewport while any volume has it on, and is a shader variant of its own, so it costs
        * nothing while off.
        */
-      TKDeclareParam(bool, VisualiseGIPath);
+      TKDeclareParam(bool, VisualiseDensity);
     };
 
     typedef std::shared_ptr<EditorLightProbeVolumeComponent> EditorLightProbeVolumeComponentPtr;

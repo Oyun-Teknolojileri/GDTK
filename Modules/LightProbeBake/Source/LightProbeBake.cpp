@@ -279,67 +279,6 @@ namespace ToolKit
         return visible;
       }
 
-      /**
-       * Where the first surface stands between each probe and its +x, +y and +z neighbours, as the
-       * pool's wall fields (PackProbeWalls).
-       *
-       * The shader needs this, not only whether a wall is there: when a surface lies along an axis
-       * (a floor beside a wall), the two probes of that axis are both in front of it and the pixel
-       * belongs to whichever one is on its own side of the wall. Knowing only that a wall is
-       * somewhere between them, it split the cell at its middle and lit the strip between the wall
-       * and the middle from the far side.
-       *
-       * Cast along the lattice lines, from lattice point to lattice point, because the shader
-       * compares the result with the pixel's fraction of the cell, which is measured on the
-       * lattice. A probe the bake relocated keeps the walls of its lattice line.
-       */
-      std::vector<uint16> BuildProbeWalls(const BakeScene& scene,
-                                          const std::vector<Vec3>& positions,
-                                          const UVec3& resolution)
-      {
-        std::vector<uint16> walls(positions.size(), 0);
-
-        using poolstl::iota_iter;
-        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
-                      iota_iter<size_t>(0),
-                      iota_iter<size_t>(positions.size()),
-                      [&](size_t index)
-                      {
-                        const uint x          = (uint) (index % resolution.x);
-                        const uint y          = (uint) ((index / resolution.x) % resolution.y);
-                        const uint z          = (uint) (index / ((size_t) resolution.x * resolution.y));
-                        const uint lattice[3] = {x, y, z};
-                        const size_t step[3]  = {1, resolution.x, (size_t) resolution.x * resolution.y};
-
-                        uint fields[3]        = {0, 0, 0};
-                        for (int axis = 0; axis < 3; ++axis)
-                        {
-                          if (lattice[axis] + 1 >= resolution[axis])
-                          {
-                            continue; // No neighbour to wall off: the box edge clamps the taps.
-                          }
-
-                          const Vec3 from      = positions[index];
-                          const Vec3 delta     = positions[index + step[axis]] - from;
-                          const float distance = glm::length(delta);
-                          if (distance <= 0.0f)
-                          {
-                            continue;
-                          }
-
-                          RayHit hit;
-                          if (scene.bvh.Intersect(from, delta / distance, distance, hit))
-                          {
-                            fields[axis] = ProbeWallFieldFromFraction(hit.t / distance);
-                          }
-                        }
-
-                        walls[index] = PackProbeWalls(fields[0], fields[1], fields[2]);
-                      });
-
-        return walls;
-      }
-
       /** Deterministic per probe stream, independent of how the pool split the work. */
       Pcg32 ProbeRng(size_t probeIndex, uint seed)
       {
@@ -787,8 +726,7 @@ namespace ToolKit
 
       // The six bit neighbour record keeps the denoise from blending
       // across geometry. Cast it from the positions the probes were traced at (not the lattice),
-      // before the fill touches the coefficients. The shader reads the walls instead
-      // (BuildProbeWalls), which say where the geometry is and not only that it is there.
+      // before the fill touches the coefficients.
       std::vector<uint8> neighbourVisible = BuildNeighbourVisibility(scene, tracePositions, resolution);
 
       DenoiseProbes(data, request.denoiseIterations, neighbourVisible);
@@ -827,8 +765,7 @@ namespace ToolKit
       // Pack the dense grid into the sparse bordered pool the runtime uploads. A brick with no
       // traced probe is not written at all; that is where the pool's sparsity comes from.
       String poolError;
-      const std::vector<uint16> walls = BuildProbeWalls(scene, positions, resolution);
-      if (!BuildProbeBrickPool(data, walls, result.bricks, poolError))
+      if (!BuildProbeBrickPool(data, result.bricks, poolError))
       {
         result.error = poolError;
         return false;

@@ -488,11 +488,11 @@ namespace ToolKit
 
     Renderer* renderer     = GetRenderer();
 
-    const int probeGIDebug = renderer->m_probeGIDebug ? 1 : 0;
-    if (probeGIDebug != m_probeGIDebug)
+    const int probeGIDensity = renderer->m_probeGIDensity ? 1 : 0;
+    if (probeGIDensity != m_probeGIDensity)
     {
-      m_probeGIDebug = probeGIDebug;
-      frag->SetDefine("ProbeGIDebug", std::to_string(m_probeGIDebug));
+      m_probeGIDensity = probeGIDensity;
+      frag->SetDefine("ProbeGIDensity", std::to_string(m_probeGIDensity));
     }
 
     switch (renderer->m_shadingMode)

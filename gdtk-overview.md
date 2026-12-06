@@ -1107,7 +1107,8 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   the same quantity `Hdri::m_diffuseEnvMap` holds, which is what lets the shader multiply albedo with
   either. `ProbeBake.exe` (`--selftest` for the analytic checks) runs the bake. It is also the
   diagnosis tool for a baked pool: `--inspect <pbs> --sample x,y,z,nx,ny,nz` prints the lookup at a
-  point with the 4x4x4 probes around its cell (coverage, walls, value); `--pick x,y,z,dx,dy,dz` with
+  point, the probes it read with their weights and the 4x4x4 base probes around its cell (coverage,
+  value); `--pick x,y,z,dx,dy,dz` with
   `--root` and `--scene` casts a ray into the scene and, with `--inspect`, samples where it hits, so
   a patch on a wall is found without knowing its coordinates; `--refine <levels>` runs the varying
   density refinement (`ProbeRefine.h`; finer bricks at a third of the spacing per level, stored in
@@ -1120,8 +1121,8 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   `.pbs` format it travels in. A brick is 8x8x8 probes and the pool stores it as a bordered
   10x10x10 RGBA16F slab: the border holds the neighbouring brick's real edge probe (the brick's own
   edge at the volume boundary), so the eight taps of a trilinear sample never leave one slab. rgb is
-  the DC harmonic, alpha carries the coverage and the probe's three wall fields (below), or zero for a
-  probe that carries no value. The indirection is a separate R32F 3D texture, one texel per brick
+  the DC harmonic, alpha is 1.0 for a probe that carries a value and zero for one the lookup drops
+  (`PackProbeAlpha`; older bakes wrote other positive numbers, which still read as covered). The indirection is a separate R32F 3D texture, one texel per brick
   cell, slot zero meaning "no brick". The bake packs a `ProbeBrickPool` from its dense grid and the
   runtime never builds the dense grid again; the `.pgi` reader and writer are retired.
 
@@ -1131,7 +1132,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   term and by `ProbeL1RatioMax` (2/sqrt 3, the largest ratio light that is never negative can have),
   as `128 + 127 s`, so zero is exact. With that scale the shader evaluates `E / pi = DC * (1 + 2 s.n)`
   per channel against the normal mapped world normal, folded into each tap as it is read, so the
-  blend and both fallbacks weight evaluated values; the sum is clamped at zero. Without it a probe
+  blend weights evaluated values; the sum is clamped at zero. Without it a probe
   touching a surface - and the surface contact rule keeps many of them - averages a sphere half of
   which is the surface itself, so the middle of a face read darker than its edges (Lucy's pillars:
   0.093 in the middle of a face against 0.119 in open air 0.4 m out; with L1 0.119). It is one
@@ -1177,40 +1178,20 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   stop at the level that fills it; a base that fills the budget alone bakes with no level. The editor's point view reads the same pool back, so
   the points that appear are the ones a slotted brick actually holds. `VisualiseProbeStatus` colours
   them by coverage instead: green for a probe that carries a value (traced or filled, the pool does
-  not keep the difference) and red for one the shader drops. That is how a bake's holes and the
-  walls it straddles read off the frame, and it is the difference between drawing what was measured
+  not keep the difference) and red for one the shader drops. That is how a bake's holes read off
+  the frame, and it is the difference between drawing what was measured
   and drawing the grid. Zero traces every probe.
 
-  **`VisualiseGIPath`** (editor half of the volume, next to the other Visualise rows) paints the
-  viewport by the path `ProbeIrradiance` took for each pixel instead of lighting it - the first thing
-  to turn on when a patch reads white or black, because it says which exit of the lookup the pixel
-  took rather than leaving it to a guess:
-
-  | Colour | Path | GI comes from | Usually means |
-  |---|---|---|---|
-  | grey | the draw has no volume, or it is off | sky | the per draw volume pick (`Pass.cpp`) gave this object none |
-  | blue | outside the box | sky | the box does not reach the surface |
-  | red | no brick around the cell | sky | the bake kept no brick there: nothing it counted as near a surface |
-  | green | the eight taps | probe | the normal case |
-  | cyan | the eight taps, snapped to one side of a wall | probe | a wall stands between the pair the pixel straddles; the wall's position picked the side |
-  | yellow | cell fallback: every tap was dropped | probe | the cell's probes all sit behind the surface or uncovered |
-  | orange | ring fallback: nothing covered in the cell | probe | the cell is inside or against a mesh, read from the 4x4x4 ring |
-  | magenta | nothing covered in the ring either | sky | a hole a cell wide; worth a look at the bake there |
-
-  Both fallbacks keep to the face's side of a wall the pixel stands on: an axis the geometric normal
-  crosses at `ProbeFaceAxisMin` (0.5) or more, and whose snap put the probe in front, admits no probe
-  behind it. Reading past that wall was the flat bright patch on a room's inner wall beside a window
-  in `unity-battle-royale`: the probes just inside the thick wall were too close to carry a value, and
-  the cell fallback took the covered ones outside it. A snap decided by wall position, on an axis the
-  face lies along, is not kept: a lattice line grazing the face finds walls on it that the fallback
-  must be free to read past.
-
-  A probe colour fades towards blue by the edge fade - the share the box boundary hands to the sky.
-  Dark diagonal stripes on top of any colour mark a pixel whose nearest probe's brick is empty and
-  that read a neighbouring corner's brick instead. The view applies to the whole viewport while any
-  volume has it on. It is its own shader variant (`ProbeGIDebug`, declared in `probeGI.shader`): the
-  path marks expand to nothing in the default variant, so it costs nothing while off, and the editor
-  sets `Renderer::m_probeGIDebug` for its own viewport frames only and clears it after.
+  **`VisualiseDensity`** (editor half of the volume, next to the other Visualise rows) paints the
+  viewport by the lattice level `ProbeIrradiance` read for each pixel instead of lighting it: blue
+  the base spacing, then green, yellow and red for levels 1 to 3, each a third of the spacing before
+  it, and grey where the volume gives the pixel no GI (outside the box, no brick, nothing covered).
+  It shows where the refinement made the lattice dense. The view applies to the whole viewport while
+  any volume has it on. It is its own shader variant (`ProbeGIDensity`, declared in
+  `probeGI.shader`): the default variant has no trace of it, so it costs nothing while off, and the
+  editor sets `Renderer::m_probeGIDensity` for its own viewport frames only and clears it after. It
+  replaced `VisualiseGIPath`, which coloured the exits of the wall snap and the cell and ring
+  fallbacks; those are gone (see the normal offset below).
 
   Being far from a surface is not the only reason a probe is not worth tracing. The cells are laid
   out without looking at the geometry, so a probe can land inside a wall, and light measured there is
@@ -1270,12 +1251,12 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   carries the near surface correction it approximated. A scene saved with the parameter drops it on
   load (`DropRetiredProbeVolumeParams`) rather than keeping it as custom data.
 
-  The runtime half used to be `NormalOffset`, which shifted the lookup along the surface normal so
-  the trilinear footprint stayed on the side the pixel belonged to. The geometric side test below
-  replaced it and the two do not compose - one moves the whole cell, the other drops the probes
-  behind the surface - so the parameter is gone rather than left doing nothing: it reached the GPU
-  as `probeRes.w` and the shader only ever read it in a branch `ForwardRenderPass` never compiled.
-  Old scenes still load; an unknown serialized parameter is kept as custom data.
+  The runtime half is a fixed normal offset (`ProbeNormalOffset`, 0.5): the lookup moves half a cell
+  of the level that covers the surface along the geometric normal, so the trilinear footprint sits on
+  the surface's side. It is a constant rather than a parameter because the refinement samples the
+  pool through the same lookup (`SampleProbeBrickPoolCPU`) to decide where the lattice has to be
+  finer, and the two must agree. The old `NormalOffset` parameter is not read; an old scene keeps it
+  as custom data.
 
   Filling is for the shader, not for the view. It interpolates the grid trilinearly and has no
   notion of a probe being valid, so a skipped probe left at zero would pull every surface that
@@ -1337,68 +1318,36 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
 
   Coverage rides in the pool alpha instead of a fourth array layer. Alpha is zero where the bake
   left a probe without a value, so the shader drops that tap; the surviving taps are renormalised by
-  the sum of their weights (`max(sum(w), 1e-3)`), which is the same as dropping the empty probes and
-  dividing by the weight that is left. Unreal's volumetric lightmap and Unity's adaptive probe
+  the sum of their weights, which is the same as dropping the empty probes and dividing by the weight
+  that is left. Unreal's volumetric lightmap and Unity's adaptive probe
   volumes do the same, and it is what lets the bake leave a walled-off probe at zero instead of
   copying a value through a wall. When nothing is left - an **empty brick** (slot zero) or a sample
   whose eight taps are all uncovered - the weight goes to zero with the value, so the pixel keeps the
-  sky the bake was made against. The same channel carries the walls (below) as a bit pattern rather
-  than a quantity: always a normal FP16 number, so a `texelFetch` returns it exactly and
-  `packHalf2x16` gives back the bits, with no extra texture, sampler or array layer.
+  sky the bake was made against.
 
   The sampler is nearest and the trilinear weights are computed by hand from eight `texelFetch` taps.
-  A hardware filter could not see the coverage, the side test or the walls, and the packed alpha needs
-  the unfiltered fetch to stay exact. The slab is chosen by the probe nearest the sample, so a two
+  A hardware filter could not drop an uncovered tap and renormalise the rest. The slab is chosen by the probe nearest the sample, so a two
   tap block that straddles a brick face stays in one slab: the tap across the face is that slab's
   border texel, which already holds the neighbour's real edge probe. The taps are clamped at the
-  volume boundary, and the edge fade is still measured from the unshifted position in cells of each
-  axis.
+  volume boundary, and the edge fade is measured from the unshifted position in cells of each axis.
 
-  The primary leak fix is geometric and per tap, and it is the only path: there is no define or
-  parameter that turns it off. For each of the eight taps the shader computes `side = dot(probeLocal - surfaceLocal, nLocal)` in
-  volume local space, against the offset-less surface point and the normalised geometric normal. A
-  probe behind the surface gets weight zero; the weight ramps in over a quarter cell
-  (`smoothstep(0, 0.25 * cell, side)`) so the cut does not facet. The lookup itself is never
-  shifted along the normal any more: that shift and the side test do not compose, one moving the
-  whole cell while the other drops individual probes, so `NormalOffset` was removed once the side
-  test shipped.
+  The lookup is one path: find the level that covers the surface, move half of its cell along the
+  geometric normal (`ProbeNormalOffset`), find the level again where the shift lands, and blend the
+  eight covered corners. The level is found twice because the shift is in cells of that level and
+  can leave the brick the surface is in. There is no branch beyond that and no fallback: a sample
+  with no covered corner reads the sky.
 
-  The second half of the fix is the **walls**. For every probe the bake casts one ray along each
-  lattice line to its +x, +y and +z neighbour (`BuildProbeWalls`) and records where the first surface
-  stands, as one of 30 slices of the cell, or open. The pool packs the three fields into the alpha
-  (`PackProbeAlpha`: the 31^3 combinations numbered as a normal FP16 pattern, the sign the coverage),
-  so an uncovered probe keeps its walls too - the geometry is there whether or not light could be
-  measured at the probe. The pair a surface straddles on an axis is described by the lower probes of
-  the cell's four pairs along it: on an axis the face separates (|n| >= `ProbeFaceAxisMin`) the column
-  in front of the face, on an axis the surface runs along every column the pixel blends. When one of
-  them is walled (on a running axis, columns carrying at least half the pixel's weight), the shader
-  stops blending along that axis and snaps the fraction: to the probe **in front of the geometric
-  normal** when the normal separates the two (the face is the wall) - or, where the face's plane
-  carried to the probes puts both on one side (a roof's underside at its ridge), to the probe the
-  normal points to - and otherwise - a floor beside a wall, a wall above a floor, both probes in
-  front - to the probe on the pixel's own side of the wall, by comparing the pixel's fraction of the
-  cell (nudged `ProbeWallBias` along its normal) with the farthest of the columns' walls. One column
-  picked by the normal's sign read a sloped roof's height at the probe's line rather than at the
-  pixel, and the light outside stepped across a gable's top in whole cells; an average of the
-  columns placed a wall nowhere where they hit different surfaces (a roof in one row, an end wall in
-  the next, a ladder rail in front of a wall). Thin geometry that a probe line runs inside - a
-  gable 17 cm thick on a 0.6 m lattice - still gives walls that belong to different objects per
-  column; that is a lattice resolution limit, not something the rule can read past.
-
-  That last case is why the bake records where the wall is and not only that it is there. With a six
-  bit "something is between them" mask the shader had to split the cell at its middle, and the strip
-  between the wall and the middle read the far side: a flat band up to half a cell wide along every
-  wall's foot, ending in a hard edge, and a dark line at the bottom of every wall standing on a floor
-  that read the probes under the floor (Lucy's `brokenwall` on `brokenfloor`, measured probe by probe
-  with `ProbeBake --inspect`). The mask also needed both ends covered, so an uncovered probe at one
-  end skipped the test and the cell blended across the wall it stood in. The six bit mask is still
-  cast - from the positions the probes were traced at - because the denoise and the visibility
-  dimming use it, but the shader no longer sees it.
-
-  The walls are cast along the lattice, not from relocated positions, because the shader compares
-  them with a fraction measured on the lattice. Reading the pair on the normal side, not at the
-  base corner, keeps a wall on a line the surface does not sample from cutting a flat face into
-  patches (the old rectangular patches on Lucy's dummies came from the base corner's buried probe).
+  The probe volume is the coarse diffuse term. Detail below the lattice spacing - an inner corner, a
+  wall thinner than a cell, a contact - is the lightmap's job, and the bake answers a leak the lookup
+  still makes by refining the lattice there (`ProbeRefine.h`), not by teaching the shader about the
+  geometry. The shader used to: a per tap side test against the geometric normal, wall positions cast
+  along the lattice lines (`BuildProbeWalls`) and packed into the pool alpha, a per axis snap of the
+  trilinear fraction to the probe on the pixel's side of a wall, and a cell and a 4x4x4 ring fallback
+  for a pixel whose taps the snap had all dropped. Each fixed one case and opened another - flat
+  one tone bands where a snap stopped the blend, and dashed bright lines along inner corners where a
+  pixel on the wall itself was sent to the probes behind the other wall - and the whole was removed in
+  favour of the normal offset and the refinement. Older `.pbs` files still load: their alpha's sign
+  is the coverage, and the wall bits are ignored.
 
   `MemoryBudget` replaced `ProbeCapacity`, which checked the 3D texture side a grid would need as if
   every brick were kept. With the per axis cap of 256 probes that side was at most 320 texels, under
@@ -2892,11 +2841,9 @@ tracks that follow a clip fade (`ApplyParamTracks` gets no blend factor today).
 probe buried deeper than the reach keeps the value it measured inside the wall; what it no longer does
 is keep that value when the move crossed to the *other* side of the solid, which is the live case for
 any wall thinner than a cell (see the `latticeBuried` paragraph in 6.3). Denoising can still lift some
-probes sealed in a closed room. The axis the surface normal is perpendicular to, with the blocking
-geometry between the two probe planes, is now decided by the wall position the bake records per
-probe (see the walls in 6.3) rather than by the cell's middle, which is what left a band along a
-wall's foot. All bakes on disk from before this change are refused by the
-version check and need a re-bake; the `MultiverseGo` probes used for the checks were re-baked. A bake
+probes sealed in a closed room. The lookup is the plain normal offset plus trilinear over the covered
+corners (see 6.3); inner corners and walls thinner than the lattice still leak by design, and the
+fine detail there is planned to come from a lightmap, with the refinement as the probe side answer. A bake
 still carries no settings hash, so an out of date bake looks current, and there is no fit to selection
 or probe budget. The Vulkan pool path is written but this tree is configured with `TK_VULKAN=OFF`, so
 it has not been run on a device. The pool carries DC and L1 (version 3); L2 is baked on request but

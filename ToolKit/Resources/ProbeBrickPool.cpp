@@ -94,24 +94,6 @@ namespace ToolKit
       return UVec3(glm::max(x, 1u), glm::max(y, 1u), glm::max(z, 1u));
     }
 
-    /**
-     * Whether a probe at `offset` from the cell's lower corner lies on the side each axis snapped
-     * to: at or below the lower probe for 0, at or above the upper one for 1. An axis that did not
-     * snap (-1) lets every probe through.
-     */
-    bool OnSnappedSide(const glm::ivec3& snapSide, const glm::ivec3& offset)
-    {
-      for (int axis = 0; axis < 3; ++axis)
-      {
-        if ((snapSide[axis] == 0 && offset[axis] > 0) || (snapSide[axis] == 1 && offset[axis] < 1))
-        {
-          return false;
-        }
-      }
-
-      return true;
-    }
-
     size_t BrickIndex(const UVec3& brickGrid, uint x, uint y, uint z)
     {
       return ((size_t) z * brickGrid.y + y) * brickGrid.x + x;
@@ -126,14 +108,13 @@ namespace ToolKit
                         const UVec3& poolTextureSize,
                         const glm::ivec3& texel,
                         const Vec3& dc,
-                        bool coverage,
-                        uint16 walls)
+                        bool coverage)
     {
       const size_t index = TexelIndex(poolTextureSize, texel) * 4;
       pool[index + 0]    = ProbeHalfFromFloat(dc.x);
       pool[index + 1]    = ProbeHalfFromFloat(dc.y);
       pool[index + 2]    = ProbeHalfFromFloat(dc.z);
-      pool[index + 3]    = PackProbeAlpha(coverage, walls);
+      pool[index + 3]    = PackProbeAlpha(coverage);
     }
 
     void ReadPoolTexel(const std::vector<uint16>& pool,
@@ -295,12 +276,6 @@ namespace ToolKit
       return level;
     }
 
-    /** Mirror of GLSL smoothstep. */
-    float SmoothStep(float edge0, float edge1, float x)
-    {
-      const float t = glm::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
-      return t * t * (3.0f - 2.0f * t);
-    }
   } // namespace
 
   UVec3 PackProbeBrickPoolGrid(size_t brickCount) { return PackPoolGrid(brickCount); }
@@ -442,36 +417,8 @@ namespace ToolKit
     return result;
   }
 
-  uint ProbeWallFieldFromFraction(float fraction)
-  {
-    if (!(fraction < 1.0f))
-    {
-      return 0;
-    }
 
-    const int slice = (int) std::floor(glm::max(fraction, 0.0f) * (float) ProbeWallSteps);
-    return 1u + (uint) glm::clamp(slice, 0, (int) ProbeWallSteps - 1);
-  }
-
-  float ProbeWallFraction(uint field) { return ((float) field - 0.5f) / (float) ProbeWallSteps; }
-
-  uint16 PackProbeWalls(uint x, uint y, uint z)
-  {
-    return (uint16) ((glm::min(x, 31u)) | (glm::min(y, 31u) << 5) | (glm::min(z, 31u) << 10));
-  }
-
-  uint ProbeWallField(uint16 walls, int axis) { return ((uint) walls >> (5 * axis)) & 31u; }
-
-  uint16 PackProbeAlpha(bool coverage, uint16 walls)
-  {
-    const uint number = glm::min(ProbeWallField(walls, 0), ProbeWallSteps) +
-                        31u * glm::min(ProbeWallField(walls, 1), ProbeWallSteps) +
-                        961u * glm::min(ProbeWallField(walls, 2), ProbeWallSteps);
-
-    // Exponent 1 + number / 1024 stays within 1..30 for the 31^3 combinations: a normal number.
-    const uint bits   = ((1u + number / 1024u) << 10) | (number % 1024u);
-    return (uint16) (coverage ? bits : (bits | 0x8000u));
-  }
+  uint16 PackProbeAlpha(bool coverage) { return coverage ? ProbeAlphaCoveredBits : (uint16) 0; }
 
   ubyte EncodeProbeL1(float ratio)
   {
@@ -483,25 +430,10 @@ namespace ToolKit
 
   bool ProbeAlphaCovered(uint16 alpha) { return (alpha & 0x8000u) == 0 && (alpha & 0x7fffu) != 0; }
 
-  bool UnpackProbeAlpha(uint16 alpha, uint16& walls)
-  {
-    const uint bits = (uint) alpha & 0x7fffu;
-    if (bits == 0)
-    {
-      walls = 0;
-      return false;
-    }
-
-    const uint number = ((bits >> 10) - 1u) * 1024u + (bits & 1023u);
-    walls             = PackProbeWalls(number % 31u, (number / 31u) % 31u, number / 961u);
-    return ProbeAlphaCovered(alpha);
-  }
-
-  bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool, const UVec3& probe, Vec3& dc, bool& coverage, uint16& walls)
+  bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool, const UVec3& probe, Vec3& dc, bool& coverage)
   {
     dc       = Vec3(0.0f);
     coverage = false;
-    walls    = 0;
 
     if (probe.x >= pool.probeGrid.x || probe.y >= pool.probeGrid.y || probe.z >= pool.probeGrid.z)
     {
@@ -541,7 +473,7 @@ namespace ToolKit
 
     uint16 alpha           = 0;
     ReadPoolTexel(pool.pool, pool.PoolTextureSize(), texel, dc, alpha);
-    coverage = UnpackProbeAlpha(alpha, walls);
+    coverage = ProbeAlphaCovered(alpha);
     return true;
   }
 
@@ -708,12 +640,10 @@ namespace ToolKit
                               uint slot,
                               const UVec3& local,
                               Vec3& dc,
-                              bool& coverage,
-                              uint16& walls)
+                              bool& coverage)
   {
     dc                      = Vec3(0.0f);
     coverage                = false;
-    walls                   = 0;
 
     const size_t poolBricks = (size_t) pool.poolGrid.x * pool.poolGrid.y * pool.poolGrid.z;
     if (slot == ProbeBrickPool::SlotNone || (size_t) slot > poolBricks ||
@@ -726,7 +656,7 @@ namespace ToolKit
         SlabOrigin(pool.poolGrid, (size_t) slot - 1) + glm::ivec3(local) + (int) ProbeBrickPool::BrickBorder;
     uint16 alpha = 0;
     ReadPoolTexel(pool.pool, pool.PoolTextureSize(), texel, dc, alpha);
-    coverage = UnpackProbeAlpha(alpha, walls);
+    coverage = ProbeAlphaCovered(alpha);
     return true;
   }
 
@@ -1002,10 +932,7 @@ namespace ToolKit
     return empty;
   }
 
-  bool BuildProbeBrickPool(const ProbeVolumeData& data,
-                           const std::vector<uint16>& walls,
-                           ProbeBrickPool& out,
-                           String& error)
+  bool BuildProbeBrickPool(const ProbeVolumeData& data, ProbeBrickPool& out, String& error)
   {
     out = ProbeBrickPool {};
     error.clear();
@@ -1099,7 +1026,6 @@ namespace ToolKit
 
     const UVec3 poolTextureSize = out.PoolTextureSize();
     const glm::ivec3 probeGrid((int) resolution.x, (int) resolution.y, (int) resolution.z);
-    const bool hasWalls = walls.size() == probeCount;
 
     for (uint bz = 0; bz < out.brickGrid.z; ++bz)
     {
@@ -1142,11 +1068,9 @@ namespace ToolKit
                               data.coefficients[probe * stride + 1],
                               data.coefficients[probe * stride + 2]);
 
-                const bool coverage     = !blockedKnown || data.blocked[probe] == 0;
-                const uint16 probeWalls = hasWalls ? walls[probe] : (uint16) 0;
-
-                const glm::ivec3 texel  = origin + glm::ivec3((int) sx, (int) sy, (int) sz);
-                WritePoolTexel(out.pool, poolTextureSize, texel, dc, coverage, probeWalls);
+                const bool coverage    = !blockedKnown || data.blocked[probe] == 0;
+                const glm::ivec3 texel = origin + glm::ivec3((int) sx, (int) sy, (int) sz);
+                WritePoolTexel(out.pool, poolTextureSize, texel, dc, coverage);
 
                 // L1 over DC per channel, in the basis order y, z, x stored as x, y, z. A probe with
                 // no light keeps the neutral 128 the texture was cleared to.
@@ -1506,6 +1430,69 @@ namespace ToolKit
     return true;
   }
 
+  namespace
+  {
+    /** Where a lookup at `clamped` (uvw in the volume box) reads: the slab, its level and brick. */
+    struct ProbeLookupCell
+    {
+      uint slot        = ProbeBrickPool::SlotNone;
+      uint level       = 0;
+      glm::ivec3 brick = glm::ivec3(0);
+    };
+
+    /**
+     * Mirror of ProbeLocate in probeGI.shader. The slab is picked by the nearest probe, so a two tap
+     * block that straddles a brick face is read from the slab that owns the near side; the far tap
+     * is that slab's border. When the nearest probe's brick is empty any corner's brick serves, the
+     * other corners being one probe away and inside its border. A refined base brick then hands
+     * the point to the finest brick covering it.
+     * @return False when no brick around the point holds a slot.
+     */
+    bool LocateProbeCell(const ProbeBrickPool& pool, const Vec3& clamped, ProbeLookupCell& out)
+    {
+      const Vec3 grid(pool.probeGrid);
+      const glm::ivec3 last(glm::ivec3(pool.probeGrid) - 1);
+      const Vec3 q = glm::clamp(clamped * grid - Vec3(0.5f), Vec3(0.0f), Vec3(last));
+      const glm::ivec3 cellIndex(std::floor(q.x), std::floor(q.y), std::floor(q.z));
+      const glm::ivec3 nearest = glm::clamp(glm::ivec3(glm::round(q)), glm::ivec3(0), last);
+
+      const auto slotOf        = [&](const glm::ivec3& b) -> uint
+      {
+        const size_t index = BrickIndex(pool.brickGrid, (uint) b.x, (uint) b.y, (uint) b.z);
+        return index < pool.indirection.size() ? pool.indirection[index] : ProbeBrickPool::SlotNone;
+      };
+
+      out.brick      = nearest / glm::ivec3((int) ProbeBrickPool::BrickProbes);
+      out.slot       = slotOf(out.brick);
+      bool viaCorner = false;
+      for (int i = 0; i < 8 && out.slot == ProbeBrickPool::SlotNone; ++i)
+      {
+        const glm::ivec3 corner =
+            glm::clamp(cellIndex + glm::ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1), glm::ivec3(0), last);
+        const glm::ivec3 cornerBrick = corner / glm::ivec3((int) ProbeBrickPool::BrickProbes);
+        const uint cornerSlot        = slotOf(cornerBrick);
+        if (cornerSlot != ProbeBrickPool::SlotNone)
+        {
+          out.brick = cornerBrick;
+          out.slot  = cornerSlot;
+          viaCorner = true;
+        }
+      }
+
+      if (out.slot == ProbeBrickPool::SlotNone)
+      {
+        return false;
+      }
+
+      out.level = ResolveProbeLevel(pool,
+                                    clamped * grid / (float) ProbeBrickPool::BrickProbes,
+                                    viaCorner,
+                                    out.slot,
+                                    out.brick);
+      return out.slot != ProbeBrickPool::SlotNone;
+    }
+  } // namespace
+
   Vec3 SampleProbeBrickPoolCPU(const ProbeBrickPool& pool,
                                const Vec3& worldPos,
                                const Vec3& geoNormal,
@@ -1523,17 +1510,6 @@ namespace ToolKit
       tapsOut->count = 0;
     }
 
-    // Records a probe the lookup read, for a caller that asked which ones.
-    const auto recordTap = [&](const Vec3& probeLocal, float tapWeight)
-    {
-      if (tapsOut != nullptr && tapsOut->count < ProbeSampleTaps::MaxTaps)
-      {
-        tapsOut->positions[tapsOut->count] = Vec3(pool.transform * Vec4(probeLocal, 1.0f));
-        tapsOut->weights[tapsOut->count]   = tapWeight;
-        ++tapsOut->count;
-      }
-    };
-
     if (pool.Empty() || pool.indirection.size() != pool.BrickCount())
     {
       return Vec3(0.0f);
@@ -1545,7 +1521,7 @@ namespace ToolKit
       return Vec3(0.0f);
     }
 
-    Vec3 grid(pool.probeGrid);
+    const Vec3 baseGrid(pool.probeGrid);
     const Mat4 invTransform = glm::inverse(pool.transform);
     const Vec3 local        = Vec3(invTransform * Vec4(worldPos, 1.0f));
     const Vec3 uvw          = (local - pool.boxMin) / size;
@@ -1553,361 +1529,98 @@ namespace ToolKit
     // The hand off to the sky fades over half a cell at the volume boundary, in cells of the axis
     // it belongs to. This is also the weight the forward shader blends the probe against the sky
     // with, so zero outside the box.
-    const Vec3 edgeCells    = glm::min(uvw, Vec3(1.0f) - uvw) * grid;
+    const Vec3 edgeCells    = glm::min(uvw, Vec3(1.0f) - uvw) * baseGrid;
     const float weight      = glm::clamp(2.0f * glm::min(edgeCells.x, glm::min(edgeCells.y, edgeCells.z)), 0.0f, 1.0f);
-
-    if (weightOut != nullptr)
-    {
-      *weightOut = weight;
-    }
-
     if (weight <= 0.0f)
     {
       return Vec3(0.0f);
     }
 
-    const Vec3 nLocal  = glm::normalize(Vec3(invTransform * Vec4(geoNormal, 0.0f)));
-    Vec3 cellSize      = size / grid;
-    float cell         = glm::min(cellSize.x, glm::min(cellSize.y, cellSize.z));
-
-    // The lookup is not shifted along the normal: the per tap side test below decides what stands
-    // between the surface and a probe, which the shift could only approximate.
-    const Vec3 clamped = glm::clamp(uvw, Vec3(0.0f), Vec3(1.0f));
-    glm::ivec3 baseGrid(glm::ivec3(pool.probeGrid) - 1);
-    Vec3 q = glm::clamp(clamped * grid - Vec3(0.5f), Vec3(0.0f), Vec3(baseGrid));
-    glm::ivec3 cellIndex(std::floor(q.x), std::floor(q.y), std::floor(q.z));
-    Vec3 frac                = q - Vec3(cellIndex);
-
-    // The slab is chosen by the nearest probe, so a two tap block that straddles a brick face is
-    // read entirely from the slab that owns the near side; the far tap is the slab's border.
-    const glm::ivec3 nearest = glm::clamp(glm::ivec3(glm::round(q)), glm::ivec3(0), baseGrid);
-    const auto slotOf        = [&](const glm::ivec3& b) -> uint
+    // The lookup moves ProbeNormalOffset cells along the geometric normal, in cells of the level
+    // that covers the surface: the filter then reaches the probes in front of the surface rather
+    // than the ones behind it. The level is found twice because the shift can leave the brick the
+    // surface is in; the second answer is the one read.
+    ProbeLookupCell cell;
+    if (!LocateProbeCell(pool, glm::clamp(uvw, Vec3(0.0f), Vec3(1.0f)), cell))
     {
-      const size_t index = BrickIndex(pool.brickGrid, (uint) b.x, (uint) b.y, (uint) b.z);
-      return index < pool.indirection.size() ? pool.indirection[index] : ProbeBrickPool::SlotNone;
-    };
-
-    glm::ivec3 brick = nearest / glm::ivec3((int) ProbeBrickPool::BrickProbes);
-    uint slot        = slotOf(brick);
-    bool viaCorner   = false;
-
-    // The nearest probe's brick can be empty while the cell straddles a face into one the pool
-    // holds. Any corner's brick serves: the other corners are one probe away from it, inside that
-    // slab's border, so the eight taps read the same values whichever slab they come from.
-    for (int i = 0; i < 8 && slot == ProbeBrickPool::SlotNone; ++i)
-    {
-      const glm::ivec3 corner =
-          glm::clamp(cellIndex + glm::ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1), glm::ivec3(0), baseGrid);
-      const glm::ivec3 cornerBrick = corner / glm::ivec3((int) ProbeBrickPool::BrickProbes);
-      const uint cornerSlot        = slotOf(cornerBrick);
-      if (cornerSlot != ProbeBrickPool::SlotNone)
-      {
-        brick     = cornerBrick;
-        slot      = cornerSlot;
-        viaCorner = true;
-      }
-    }
-
-    if (slot == ProbeBrickPool::SlotNone)
-    {
-      // No brick here: the pixel falls back to the sky, so the volume weight goes with it.
-      if (weightOut != nullptr)
-      {
-        *weightOut = 0.0f;
-      }
-
       return Vec3(0.0f);
     }
 
-    // A refined base brick hands the point to the finest brick that covers it. The rest of the
-    // lookup is the same on every level, on that level's lattice: the slab's border holds the
-    // probes one cell past the brick, so the eight taps stay inside it.
-    const uint level =
-        ResolveProbeLevel(pool, clamped * grid / (float) ProbeBrickPool::BrickProbes, viaCorner, slot, brick);
-    if (level > 0)
+    const Vec3 nLocal    = glm::normalize(Vec3(invTransform * Vec4(geoNormal, 0.0f)));
+    const Vec3 levelCell = size / (baseGrid * (float) LevelScale(cell.level));
+    const float shift    = ProbeNormalOffset * glm::min(levelCell.x, glm::min(levelCell.y, levelCell.z));
+    const Vec3 clamped   = glm::clamp((local + nLocal * shift - pool.boxMin) / size, Vec3(0.0f), Vec3(1.0f));
+    if (!LocateProbeCell(pool, clamped, cell))
     {
-      const float scale       = (float) LevelScale(level);
-      grid                   *= scale;
-      baseGrid                = glm::ivec3(grid) - 1;
-      cellSize               /= scale;
-      cell                   /= scale;
-
-      const glm::ivec3 first  = brick * (int) ProbeBrickPool::BrickProbes;
-      q                       = glm::clamp(clamped * grid - Vec3(0.5f), Vec3(0.0f), Vec3(baseGrid));
-      cellIndex               = glm::clamp(glm::ivec3(std::floor(q.x), std::floor(q.y), std::floor(q.z)),
-                                           first - 1,
-                                           first + (int) ProbeBrickPool::BrickProbes - 1);
-      frac                    = glm::clamp(q - Vec3(cellIndex), Vec3(0.0f), Vec3(1.0f));
+      return Vec3(0.0f);
     }
 
-    const size_t slotIndex = (size_t) slot - 1;
+    const Vec3 grid = baseGrid * (float) LevelScale(cell.level);
+    const glm::ivec3 last(glm::ivec3(grid) - 1);
+    const glm::ivec3 brickOrigin = cell.brick * (int) ProbeBrickPool::BrickProbes;
+    const Vec3 q                 = glm::clamp(clamped * grid - Vec3(0.5f), Vec3(0.0f), Vec3(last));
+    glm::ivec3 cellIndex(std::floor(q.x), std::floor(q.y), std::floor(q.z));
+    if (cell.level > 0)
+    {
+      // A finer brick only holds its own probes and a one probe border.
+      cellIndex = glm::clamp(cellIndex, brickOrigin - 1, brickOrigin + (int) ProbeBrickPool::BrickProbes - 1);
+    }
+
+    const Vec3 frac        = glm::clamp(q - Vec3(cellIndex), Vec3(0.0f), Vec3(1.0f));
+
+    const size_t slotIndex = (size_t) cell.slot - 1;
     const glm::ivec3 poolBrick((int) (slotIndex % pool.poolGrid.x),
                                (int) ((slotIndex / pool.poolGrid.x) % pool.poolGrid.y),
                                (int) (slotIndex / ((size_t) pool.poolGrid.x * pool.poolGrid.y)));
-    const glm::ivec3 origin      = poolBrick * (int) ProbeBrickPool::SlabSize;
-    const glm::ivec3 brickOrigin = brick * (int) ProbeBrickPool::BrickProbes;
-    const UVec3 poolTextureSize  = pool.PoolTextureSize();
+    const glm::ivec3 origin     = poolBrick * (int) ProbeBrickPool::SlabSize;
+    const UVec3 poolTextureSize = pool.PoolTextureSize();
 
-    Vec3 taps[8];
-    uint16 alphas[8] = {};
-
-    for (int i = 0; i < 8; ++i)
-    {
-      const glm::ivec3 bit(i & 1, (i >> 1) & 1, (i >> 2) & 1);
-      const glm::ivec3 probe = glm::clamp(cellIndex + bit, glm::ivec3(0), baseGrid);
-      const glm::ivec3 rel   = probe - brickOrigin;
-      const glm::ivec3 texel = origin + rel + (int) ProbeBrickPool::BrickBorder;
-
-      ReadPoolTexel(pool.pool, poolTextureSize, texel, taps[i], alphas[i]);
-      taps[i] *= ProbeL1Factor(pool, slotIndex, rel + (int) ProbeBrickPool::BrickBorder, geoNormal, directional);
-    }
-
-    // The fraction before any axis snaps, for the fallback below.
-    const Vec3 fracRaw = frac;
-
-    // The side each axis snapped to when the face itself is the wall (its normal separates the
-    // pair): 0 lower, 1 upper, -1 otherwise. The fallbacks below keep to it, since that wall is
-    // still there when the taps on its side turn out empty. A snap by wall position is not kept: a
-    // lattice line grazing the face finds walls on it that a fallback has to be free to read past.
-    glm::ivec3 snapSide(-1);
-
-    {
-      const glm::ivec3 chosenBit(nLocal.x > 0.0f ? 1 : 0, nLocal.y > 0.0f ? 1 : 0, nLocal.z > 0.0f ? 1 : 0);
-
-      // Side the surface reads on each axis: the probe in front of it along the normal, which is the
-      // slab the side test keeps. An axis that snaps may replace its own bit.
-      uint chosen = (uint) (chosenBit.x | (chosenBit.y << 1) | (chosenBit.z << 2));
-
-      for (int axis = 0; axis < 3; ++axis)
-      {
-        const uint tapBit   = 1u << axis;
-
-        // Where the first surface stands between the pair, read from the lower probe of each of the
-        // cell's four pairs along this axis that the pixel draws on, whether or not the probe carries
-        // a value - the geometry is there either way. An axis the face separates keeps the column in
-        // front of the face; an axis the surface runs along takes every column the pixel blends.
-        //
-        // The pixel goes to the upper probe only past the farthest of those walls. One column, picked
-        // by the normal's sign, read a sloped roof's height at the probe's line rather than at the
-        // pixel, and the side test stepped across the slope in whole cells, handing a gable's top
-        // the light outside. Averaging the columns does not help where they hit different surfaces -
-        // the roof in one row, the end wall in the next, a ladder rail in front of a wall - and places
-        // a wall where there is none.
-        const bool faceAxis = std::fabs(nLocal[axis]) >= ProbeFaceAxisMin;
-        float walledWeight  = 0.0f;
-        float wallFraction  = 0.0f;
-        for (int i = 0; i < 8; ++i)
-        {
-          if ((i & (int) tapBit) != 0)
-          {
-            continue;
-          }
-
-          float weight = 1.0f;
-          for (int other = 0; other < 3; ++other)
-          {
-            if (other == axis)
-            {
-              continue;
-            }
-
-            const int bit = (i >> other) & 1;
-            if (std::fabs(nLocal[other]) >= ProbeFaceAxisMin)
-            {
-              weight *= bit == (int) ((chosen >> other) & 1u) ? 1.0f : 0.0f;
-            }
-            else
-            {
-              weight *= bit ? frac[other] : 1.0f - frac[other];
-            }
-          }
-
-          uint16 columnWalls = 0;
-          UnpackProbeAlpha(alphas[i], columnWalls);
-          const uint field = ProbeWallField(columnWalls, axis);
-          if (weight > 0.0f && field != 0)
-          {
-            walledWeight += weight;
-            wallFraction  = glm::max(wallFraction, ProbeWallFraction(field));
-          }
-        }
-
-        // A face on this axis crosses the pair at the pixel, so any wall in the cell is its own. A
-        // surface running along the axis only has a wall to respect where most of the pixel's
-        // columns find one: past the end of a slope the pair is on one side of it.
-        if (walledWeight <= 0.0f || (!faceAxis && walledWeight < 0.5f))
-        {
-          continue;
-        }
-
-        // A face whose normal separates the two probes belongs to the one in front of it. It must
-        // not snap onto the probe behind it: that probe is inside the solid (covered only because
-        // the bake relocated it), the side test drops it, and every tap ends up rejected.
-        const glm::ivec3 axisStep(axis == 0 ? 1 : 0, axis == 1 ? 1 : 0, axis == 2 ? 1 : 0);
-        const glm::ivec3 lowerProbe = glm::clamp(cellIndex, glm::ivec3(0), baseGrid);
-        const glm::ivec3 upperProbe = glm::clamp(lowerProbe + axisStep, glm::ivec3(0), baseGrid);
-        const Vec3 lowerLocal       = pool.boxMin + (Vec3(lowerProbe) + Vec3(0.5f)) / grid * size;
-        const Vec3 upperLocal       = pool.boxMin + (Vec3(upperProbe) + Vec3(0.5f)) / grid * size;
-        const bool lowerFront       = glm::dot(lowerLocal - local, nLocal) > 0.0f;
-        const bool upperFront       = glm::dot(upperLocal - local, nLocal) > 0.0f;
-
-        if (lowerFront != upperFront)
-        {
-          frac[axis] = upperFront ? 1.0f : 0.0f;
-          if (faceAxis)
-          {
-            snapSide[axis] = upperFront ? 1 : 0;
-          }
-        }
-        else if (faceAxis)
-        {
-          // The face separates the pair, but its plane, carried to the probes, puts both on one
-          // side: a ridge or a crease, where the plane is not the surface a cell away. The probe the
-          // normal points to is the one in front of the face; the wall test read the far slope's
-          // height and handed a roof's underside the light above it.
-          frac[axis]     = nLocal[axis] > 0.0f ? 1.0f : 0.0f;
-          snapSide[axis] = nLocal[axis] > 0.0f ? 1 : 0;
-        }
-        else
-        {
-          // Both probes stand on the same side of the surface - a floor beside a wall, a wall above
-          // a floor - so the wall between them crosses the surface, and the pixel belongs to the
-          // probe on its own side of it. That side used to be decided at the middle of the cell, which
-          // handed the strip between the wall and the middle the light of the far side: a flat band
-          // up to half a cell wide along every wall's foot, ending in a hard edge.
-          const float pixel = frac[axis] + nLocal[axis] * ProbeWallBias;
-          frac[axis]        = pixel < wallFraction ? 0.0f : 1.0f;
-        }
-
-        // Record the side this axis took, so an axis decided after it reads the pair the surface
-        // samples rather than the base corner of the cell.
-        chosen = (frac[axis] >= 0.5f) ? (chosen | tapBit) : (chosen & ~tapBit);
-      }
-    }
-
+    // Trilinear over the eight corners, dropping the probes that carry no value and renormalising
+    // what is left, so an empty probe acts as an absent one rather than as a black one.
     Vec3 sum(0.0f);
     float weightSum = 0.0f;
-
     for (int i = 0; i < 8; ++i)
     {
       const glm::ivec3 bit(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+      const glm::ivec3 probe = glm::clamp(cellIndex + bit, glm::ivec3(0), last);
+      const glm::ivec3 rel   = probe - brickOrigin + (int) ProbeBrickPool::BrickBorder;
+
+      Vec3 tap(0.0f);
+      uint16 alpha = 0;
+      ReadPoolTexel(pool.pool, poolTextureSize, origin + rel, tap, alpha);
+      if (!ProbeAlphaCovered(alpha))
+      {
+        continue;
+      }
+
       const float trilinear =
           (bit.x ? frac.x : 1.0f - frac.x) * (bit.y ? frac.y : 1.0f - frac.y) * (bit.z ? frac.z : 1.0f - frac.z);
-
-      const bool coverage = ProbeAlphaCovered(alphas[i]);
-      if (!coverage || trilinear <= 0.0f)
+      if (trilinear <= 0.0f)
       {
         continue;
       }
 
-      // In volume local space, against the offset-less surface point and the geometric normal.
-      const glm::ivec3 probe = glm::clamp(cellIndex + bit, glm::ivec3(0), baseGrid);
-      const Vec3 probeLocal  = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
-      const float side       = glm::dot(probeLocal - local, nLocal);
-      const float tapWeight  = side <= 0.0f ? 0.0f : trilinear * SmoothStep(0.0f, 0.25f * cell, side);
-      if (tapWeight <= 0.0f)
+      sum       += tap * ProbeL1Factor(pool, slotIndex, rel, geoNormal, directional) * trilinear;
+      weightSum += trilinear;
+
+      if (tapsOut != nullptr && tapsOut->count < ProbeSampleTaps::MaxTaps)
       {
-        continue;
-      }
-
-      sum       += taps[i] * tapWeight;
-      weightSum += tapWeight;
-      recordTap(probeLocal, tapWeight);
-    }
-
-    // Weight of a probe in front of the surface against one behind it in the fallbacks below: the
-    // front one wins whenever there is one, the back one only fills in when nothing else is left.
-    const auto frontPreference = [&](const glm::ivec3& probe) -> float
-    {
-      const Vec3 probeLocal = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
-      return glm::dot(probeLocal - local, nLocal) > 0.0f ? 1.0f : 1.0e-3f;
-    };
-
-    // Dividing by the sum of the weights renormalises what is left, so a probe the pool drops
-    // behaves as an absent probe rather than as a black one. The test is for an exactly empty sum,
-    // not a small one: a floor just under a lattice plane gives its front probes a side taper near
-    // zero, and an absolute cut there handed whole patches of an indoor floor to the sky.
-    if (weightSum <= 0.0f)
-    {
-      // Every tap was dropped by the snap, the side test or coverage, yet the cell has a brick: the
-      // pixel is inside the volume and the sky is the wrong answer for it. Fall back to the covered
-      // taps with the unsnapped fraction, strongly preferring those in front of the surface. The
-      // small floor on the trilinear term keeps a covered corner the fraction zeroes in play.
-      for (int i = 0; i < 8; ++i)
-      {
-        const glm::ivec3 bit(i & 1, (i >> 1) & 1, (i >> 2) & 1);
-        if (!ProbeAlphaCovered(alphas[i]) || !OnSnappedSide(snapSide, bit))
-        {
-          continue;
-        }
-
-        const float trilinear   = (bit.x ? fracRaw.x : 1.0f - fracRaw.x) * (bit.y ? fracRaw.y : 1.0f - fracRaw.y) *
-                                  (bit.z ? fracRaw.z : 1.0f - fracRaw.z);
-        const glm::ivec3 probe  = glm::clamp(cellIndex + bit, glm::ivec3(0), baseGrid);
-        const float tapWeight   = (trilinear + 1.0e-4f) * frontPreference(probe);
-
-        sum                    += taps[i] * tapWeight;
-        weightSum              += tapWeight;
-        recordTap(pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size, tapWeight);
+        const Vec3 probeLocal              = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
+        tapsOut->positions[tapsOut->count] = Vec3(pool.transform * Vec4(probeLocal, 1.0f));
+        tapsOut->weights[tapsOut->count]   = trilinear;
+        ++tapsOut->count;
       }
     }
 
+    // Nothing covered around the point: nothing to read, so the sky keeps it.
     if (weightSum <= 0.0f)
     {
-      // No covered probe in the whole cell: typical under a car body or on a hood, where every
-      // corner of the cell sits inside or against the mesh and the bake left it untraced. Widen to
-      // the ring around the cell (4x4x4) before giving up, weighting by inverse squared distance and
-      // again preferring probes in front of the surface. Only what the slab holds is read: its
-      // border reaches one probe past the brick on each side, and that is enough for the ring
-      // except where it crosses a brick face, which is skipped rather than looked up again.
-      const glm::ivec3 slabLo = glm::max(brickOrigin - (int) ProbeBrickPool::BrickBorder, glm::ivec3(0));
-      const glm::ivec3 slabHi =
-          glm::min(brickOrigin + (int) ProbeBrickPool::BrickProbes - 1 + (int) ProbeBrickPool::BrickBorder, baseGrid);
-
-      for (int i = 0; i < 64; ++i)
-      {
-        const glm::ivec3 probe = cellIndex + glm::ivec3(i & 3, (i >> 2) & 3, (i >> 4) & 3) - 1;
-        if (glm::any(glm::lessThan(probe, slabLo)) || glm::any(glm::greaterThan(probe, slabHi)) ||
-            !OnSnappedSide(snapSide, probe - cellIndex))
-        {
-          continue;
-        }
-
-        const glm::ivec3 texel = origin + (probe - brickOrigin) + (int) ProbeBrickPool::BrickBorder;
-        Vec3 tap(0.0f);
-        uint16 alpha = 0;
-        ReadPoolTexel(pool.pool, poolTextureSize, texel, tap, alpha);
-
-        if (!ProbeAlphaCovered(alpha))
-        {
-          continue;
-        }
-
-        tap                   *= ProbeL1Factor(pool,
-                                               slotIndex,
-                                               probe - brickOrigin + (int) ProbeBrickPool::BrickBorder,
-                                               geoNormal,
-                                               directional);
-
-        const Vec3 probeLocal  = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
-        const Vec3 toProbe     = (probeLocal - local) / cell;
-        const float tapWeight  = frontPreference(probe) / (glm::dot(toProbe, toProbe) + 1.0e-2f);
-
-        sum                   += tap * tapWeight;
-        weightSum             += tapWeight;
-        recordTap(probeLocal, tapWeight);
-      }
-    }
-
-    // Nothing covered within a cell of the pixel either: nothing to read, so the sky keeps it.
-    if (weightSum <= 0.0f)
-    {
-      if (weightOut != nullptr)
-      {
-        *weightOut = 0.0f;
-      }
-
       return Vec3(0.0f);
+    }
+
+    if (weightOut != nullptr)
+    {
+      *weightOut = weight;
     }
 
     // The taps already carry their L1 factor, so this is the DC evaluation: 0.282095 is Y00. An L1

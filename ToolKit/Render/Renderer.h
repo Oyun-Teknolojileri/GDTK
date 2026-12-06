@@ -606,11 +606,11 @@ namespace ToolKit
     ShadingMode m_shadingMode = ShadingMode::None;
 
     /**
-     * Paints the forward pass with the path the probe GI lookup took per pixel instead of shading it
-     * (a light probe volume's VisualiseGIPath). Compiled in as its own shader variant, so it costs
+     * Paints the forward pass with the probe lattice level each pixel reads instead of shading it
+     * (a light probe volume's VisualiseDensity). Compiled in as its own shader variant, so it costs
      * nothing while false. The editor sets it for the frames it renders and clears it after.
      */
-    bool m_probeGIDebug       = false;
+    bool m_probeGIDensity     = false;
 
     /** Global gpu buffers for renderer. */
     GlobalGpuBuffers* m_globalGpuBuffers;

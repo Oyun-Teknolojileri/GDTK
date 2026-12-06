@@ -102,7 +102,7 @@ namespace ToolKit
     int m_castShadow   = -1;
 
     /** Probe GI debug view the fragment shader was built for. -1 so the first frame always sets it. */
-    int m_probeGIDebug = -1;
+    int m_probeGIDensity = -1;
 
     MaterialPtr m_programConfigMat;
 

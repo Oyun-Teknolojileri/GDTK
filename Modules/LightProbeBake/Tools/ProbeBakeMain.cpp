@@ -187,55 +187,16 @@ namespace ToolKit
         }
       }
 
-      // 4. The packed pool alpha. Every combination of the three wall fields has to survive the
-      // pack with its coverage, as a normal FP16 number - a denormal, an infinity or a NaN would not
-      // come back through a texelFetch the same on every GPU - and a zero texel has to read as an
-      // uncovered, open probe.
+      // 4. The pool alpha: a covered probe is a positive half the shader's `a > 0` keeps, an uncovered
+      // one zero, which it drops.
       {
-        int packFailures = 0;
-        for (uint z = 0; z <= ProbeWallSteps; ++z)
+        const bool packed = ProbeAlphaCovered(PackProbeAlpha(true)) && !ProbeAlphaCovered(PackProbeAlpha(false)) &&
+                            ProbeFloatFromHalf(PackProbeAlpha(true)) > 0.0f &&
+                            ProbeFloatFromHalf(PackProbeAlpha(false)) <= 0.0f;
+        printf("[selftest] probe alpha packing: %s\n", packed ? "passed" : "FAILED");
+        if (!packed)
         {
-          for (uint y = 0; y <= ProbeWallSteps; ++y)
-          {
-            for (uint x = 0; x <= ProbeWallSteps; ++x)
-            {
-              const uint16 walls = PackProbeWalls(x, y, z);
-              for (int covered = 0; covered < 2; ++covered)
-              {
-                const uint16 packed   = PackProbeAlpha(covered != 0, walls);
-                const uint exponent   = ((uint) packed >> 10) & 31u;
-                uint16 back           = 0;
-                const bool coverage   = UnpackProbeAlpha(packed, back);
-                const bool normalHalf = exponent >= 1 && exponent <= 30;
-                if (coverage != (covered != 0) || back != walls || !normalHalf ||
-                    (ProbeFloatFromHalf(packed) > 0.0f) != (covered != 0))
-                {
-                  packFailures++;
-                }
-              }
-            }
-          }
-        }
-
-        uint16 emptyWalls = 123;
-        if (UnpackProbeAlpha(0, emptyWalls) || emptyWalls != 0)
-        {
-          packFailures++;
-        }
-
-        // The field boundaries: a surface right at the probe is the first slice, one at the
-        // neighbour is open, and every slice decodes inside itself.
-        if (ProbeWallFieldFromFraction(0.0f) != 1 || ProbeWallFieldFromFraction(0.999f) != ProbeWallSteps ||
-            ProbeWallFieldFromFraction(1.0f) != 0 ||
-            std::fabs(ProbeWallFraction(ProbeWallFieldFromFraction(0.178f)) - 0.178f) > 0.5f / ProbeWallSteps)
-        {
-          packFailures++;
-        }
-
-        printf("[selftest] probe alpha packing: %s\n", packFailures == 0 ? "passed" : "FAILED");
-        if (packFailures != 0)
-        {
-          printf("[selftest] FAIL: %d wall combinations did not survive the FP16 pack.\n", packFailures);
+          printf("[selftest] FAIL: the pool alpha does not carry the coverage.\n");
           failures++;
         }
       }
@@ -297,7 +258,7 @@ namespace ToolKit
       String sparseError;
       {
         const size_t empty = CountEmptyProbeBricks(sparseGrid);
-        const bool built   = BuildProbeBrickPool(sparseGrid, std::vector<uint16>(), sparsePool, sparseError);
+        const bool built   = BuildProbeBrickPool(sparseGrid, sparsePool, sparseError);
 
         printf("[selftest] empty bricks: %zu, build %s, %zu of %zu slotted, pool grid %ux%ux%u\n",
                empty,
@@ -319,12 +280,11 @@ namespace ToolKit
       // 6. Manual tap addressing: a sample at a probe centre reads that probe, and a sample between
       // two probes on a brick face reads the near slab's border, not a second slab.
       //
-      // The samples sit a tenth of a cell under the y = 3 probe plane with the normal up, so the side
-      // test keeps that layer alone and the checks see x and z addressing only. A sample on the plane
-      // itself would put the probe it should read at side zero, which the side test drops.
+      // The samples sit half a cell under the y = 3 probe plane with the normal up, so the normal
+      // offset lands them on that plane and the checks see x and z addressing only.
       {
         float weight      = 0.0f;
-        const Vec3 center = SampleProbeBrickPoolCPU(sparsePool, Vec3(4.5f, 3.4f, 3.5f), Vec3(0, 1, 0), &weight);
+        const Vec3 center = SampleProbeBrickPoolCPU(sparsePool, Vec3(4.5f, 3.0f, 3.5f), Vec3(0, 1, 0), &weight);
         expectClose("probe centre tap", center.x, 4.5f * 0.282095f, 1.0e-4f);
         expectClose("probe centre tap y", center.y, 3.5f * 0.282095f, 1.0e-4f);
         if (weight <= 0.0f)
@@ -335,7 +295,7 @@ namespace ToolKit
 
         // World 7.9 is 0.4 of the way from probe 7 to probe 8, which is the first probe of the
         // untraced brick. The right border of brick 0 has to carry probe 8's value.
-        const Vec3 across = SampleProbeBrickPoolCPU(sparsePool, Vec3(7.9f, 3.4f, 3.5f), Vec3(0, 1, 0));
+        const Vec3 across = SampleProbeBrickPoolCPU(sparsePool, Vec3(7.9f, 3.0f, 3.5f), Vec3(0, 1, 0));
         expectClose("brick border tap", across.x, (0.6f * 7.5f + 0.4f * 8.5f) * 0.282095f, 1.0e-4f);
       }
 
@@ -345,7 +305,7 @@ namespace ToolKit
       // brick holds both taps, probe 8 through its border.
       {
         float weight       = 0.0f;
-        const Vec3 crossed = SampleProbeBrickPoolCPU(sparsePool, Vec3(8.2f, 3.4f, 3.5f), Vec3(0, 1, 0), &weight);
+        const Vec3 crossed = SampleProbeBrickPoolCPU(sparsePool, Vec3(8.2f, 3.0f, 3.5f), Vec3(0, 1, 0), &weight);
         expectClose("empty nearest brick", crossed.x, (0.3f * 7.5f + 0.7f * 8.5f) * 0.282095f, 1.0e-4f);
         if (weight <= 0.0f)
         {
@@ -367,7 +327,7 @@ namespace ToolKit
 
         ProbeBrickPool pool;
         String error;
-        const bool built = BuildProbeBrickPool(grid, std::vector<uint16>(), pool, error);
+        const bool built = BuildProbeBrickPool(grid, pool, error);
         if (!built || pool.SlottedBrickCount() != 2 || CountEmptyProbeBricks(grid) != 0)
         {
           printf("[selftest] FAIL: a brick with a probe dropped against geometry must own a pool slot.\n");
@@ -447,7 +407,7 @@ namespace ToolKit
 
         ProbeBrickPool pool;
         String error;
-        const bool built = BuildProbeBrickPool(grid, std::vector<uint16>(), pool, error);
+        const bool built = BuildProbeBrickPool(grid, pool, error);
         if (!built || pool.SlottedBrickCount() != 2 || CountEmptyProbeBricks(grid) != 1 ||
             pool.indirection[2] != ProbeBrickPool::SlotNone)
         {
@@ -457,37 +417,35 @@ namespace ToolKit
       }
 
       // 7. Coverage renormalisation: an uncovered tap contributes nothing and the rest divide by
-      // the weight that is left, not by the full trilinear weight. The normal points up, so the
-      // side test keeps only the upper y layer of each cell; the uncovered probe is put in it.
+      // the weight that is left, not by the full trilinear weight.
       {
         ProbeVolumeData grid                               = makeGrid(UVec3(8, 8, 8));
         grid.blocked[probeIndex(grid.resolution, 3, 3, 3)] = 1;
 
         ProbeBrickPool pool;
         String error;
-        if (!BuildProbeBrickPool(grid, std::vector<uint16>(), pool, error))
+        if (!BuildProbeBrickPool(grid, pool, error))
         {
           printf("[selftest] FAIL: the renormalisation grid did not pack: %s\n", error.c_str());
           failures++;
         }
         else
         {
-          // World 3.9 is 0.4 from probe 3 to probe 4; probe 3 is uncovered. y 3.4 reads the y = 3
-          // layer alone, which is the one probe 3 is in.
-          const Vec3 value = SampleProbeBrickPoolCPU(pool, Vec3(3.9f, 3.4f, 3.5f), Vec3(0, 1, 0));
+          // World 3.9 is 0.4 from probe 3 to probe 4; probe 3 is uncovered. y 3.0 plus the normal
+          // offset reads the y = 3 layer alone, which is the one probe 3 is in.
+          const Vec3 value = SampleProbeBrickPoolCPU(pool, Vec3(3.9f, 3.0f, 3.5f), Vec3(0, 1, 0));
           expectClose("coverage renormalisation", value.x, 4.5f * 0.282095f, 1.0e-4f);
 
-          // The four upper taps of a cell, one of them uncovered: the expected value is the
-          // weighted mean of the remaining three, written out here rather than read back from the
-          // sampler. The lower four sit behind the surface and the side test drops them; the upper
-          // four stand three quarters of a cell in front, past the taper.
+          // The eight taps of a cell, one of them uncovered: the expected value is the weighted mean
+          // of the remaining seven, written out here rather than read back from the sampler. y 3.25
+          // plus the normal offset puts the sample a quarter of the way up the cell.
           ProbeVolumeData full                               = makeGrid(UVec3(8, 8, 8));
           full.blocked[probeIndex(full.resolution, 3, 4, 3)] = 1;
 
           ProbeBrickPool fullPool;
-          if (BuildProbeBrickPool(full, std::vector<uint16>(), fullPool, error))
+          if (BuildProbeBrickPool(full, fullPool, error))
           {
-            const Vec3 p = SampleProbeBrickPoolCPU(fullPool, Vec3(3.75f, 3.75f, 3.75f), Vec3(0, 1, 0));
+            const Vec3 p = SampleProbeBrickPoolCPU(fullPool, Vec3(3.75f, 3.25f, 3.75f), Vec3(0, 1, 0));
 
             Vec3 sum(0.0f);
             float weightSum = 0.0f;
@@ -496,12 +454,7 @@ namespace ToolKit
               const int bx = tap & 1;
               const int by = (tap >> 1) & 1;
               const int bz = (tap >> 2) & 1;
-              if (by == 0)
-              {
-                continue; // Behind the surface.
-              }
-
-              if (bx == 0 && bz == 0)
+              if (bx == 0 && by == 1 && bz == 0)
               {
                 continue; // The probed texel at (3, 4, 3) is uncovered.
               }
@@ -521,101 +474,25 @@ namespace ToolKit
         }
       }
 
-      // 8. Normal side test: a probe behind the geometric normal is dropped, and the visible one is
-      // renormalised to full weight.
+      // 8. The normal offset: the lookup moves half a cell along the geometric normal before it
+      // samples. A face looking +x at x 4.2 reads at 4.7, 0.2 of the way from probe 4 to probe 5.
       {
         ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
         ProbeBrickPool pool;
         String error;
-        if (!BuildProbeBrickPool(grid, std::vector<uint16>(), pool, error))
+        if (!BuildProbeBrickPool(grid, pool, error))
         {
-          printf("[selftest] FAIL: the normal test grid did not pack: %s\n", error.c_str());
+          printf("[selftest] FAIL: the normal offset grid did not pack: %s\n", error.c_str());
           failures++;
         }
         else
         {
           const Vec3 lit = SampleProbeBrickPoolCPU(pool, Vec3(4.2f, 3.5f, 3.5f), Vec3(1, 0, 0));
-          expectClose("normal side test", lit.x, 4.5f * 0.282095f, 1.0e-4f);
+          expectClose("normal offset", lit.x, (0.8f * 4.5f + 0.2f * 5.5f) * 0.282095f, 1.0e-4f);
         }
       }
 
-      // 9. A surface lying along an axis - here a floor, normal +y, with both y = 4 probes in front of
-      // it - belongs to the probe on its own side of the wall between them, wherever that wall
-      // stands, and not to whichever half of the cell it is in. The pixel sits at the middle of the
-      // cell (x 4.0, fraction 0.5): a wall at 0.3 of the cell puts it on the upper side, one at 0.7
-      // on the lower side. Splitting at the middle lit the strip between the wall and the middle
-      // from the far side - the band along brokenwall's foot in Lucy.
-      {
-        const auto sampleWithWall = [&](float wallFraction) -> float
-        {
-          ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
-          std::vector<uint16> walls(grid.ProbeCount(), 0);
-          walls[probeIndex(grid.resolution, 3, 4, 3)] = PackProbeWalls(ProbeWallFieldFromFraction(wallFraction), 0, 0);
-
-          ProbeBrickPool pool;
-          String error;
-          if (!BuildProbeBrickPool(grid, walls, pool, error))
-          {
-            printf("[selftest] FAIL: the wall grid did not pack: %s\n", error.c_str());
-            failures++;
-            return 0.0f;
-          }
-
-          // y 3.6 puts the y = 4 layer in front of the surface and the y = 3 layer behind it, so the
-          // side test leaves the x snap as the only thing deciding the value. Without the snap the
-          // sample sits halfway between probe 3 and probe 4 and would read 4.0.
-          return SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.6f, 3.5f), Vec3(0, 1, 0)).x;
-        };
-
-        expectClose("wall before the pixel", sampleWithWall(0.3f), 4.5f * 0.282095f, 1.0e-4f);
-        expectClose("wall past the pixel", sampleWithWall(0.7f), 3.5f * 0.282095f, 1.0e-4f);
-      }
-
-      // 10. A face whose normal separates the pair belongs to the probe in front of it, whatever the
-      // wall position says: the face is the wall. Normal +x, wall recorded on the lower probe.
-      {
-        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
-        std::vector<uint16> walls(grid.ProbeCount(), 0);
-        walls[probeIndex(grid.resolution, 3, 3, 3)] = PackProbeWalls(ProbeWallFieldFromFraction(0.6f), 0, 0);
-
-        ProbeBrickPool pool;
-        String error;
-        if (!BuildProbeBrickPool(grid, walls, pool, error))
-        {
-          printf("[selftest] FAIL: the solid side grid did not pack: %s\n", error.c_str());
-          failures++;
-        }
-        else
-        {
-          const Vec3 solid = SampleProbeBrickPoolCPU(pool, Vec3(4.2f, 3.5f, 3.5f), Vec3(1, 0, 0));
-          expectClose("solid side covered", solid.x, 4.5f * 0.282095f, 1.0e-4f);
-        }
-      }
-
-      // 11. The wall has to come from the pair the surface samples, on the normal side. A wall on
-      // the base corner's line (y = 3) says nothing about the y = 4 line the surface reads, and
-      // snapping on it would cut a flat face into hard patches.
-      {
-        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
-        std::vector<uint16> walls(grid.ProbeCount(), 0);
-        walls[probeIndex(grid.resolution, 3, 3, 3)] = PackProbeWalls(ProbeWallFieldFromFraction(0.3f), 0, 0);
-
-        ProbeBrickPool pool;
-        String error;
-        if (!BuildProbeBrickPool(grid, walls, pool, error))
-        {
-          printf("[selftest] FAIL: the visible side grid did not pack: %s\n", error.c_str());
-          failures++;
-        }
-        else
-        {
-          // y 3.6 as in 9: the side test keeps the y = 4 layer, whose line is open.
-          const Vec3 smooth = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.6f, 3.5f), Vec3(0, 1, 0));
-          expectClose("visible side wall", smooth.x, 4.0f * 0.282095f, 1.0e-4f);
-        }
-      }
-
-      // 12. An empty brick and a brick whose taps are all uncovered both hand the pixel back to the
+      // 9. An empty brick and a brick whose taps are all uncovered both hand the pixel back to the
       // sky: the pool has no light to give there, and the caller's own sky is the reference it was
       // baked against.
       {
@@ -632,7 +509,7 @@ namespace ToolKit
 
         ProbeBrickPool pool;
         String error;
-        if (!BuildProbeBrickPool(grid, std::vector<uint16>(), pool, error))
+        if (!BuildProbeBrickPool(grid, pool, error))
         {
           printf("[selftest] FAIL: the coverage hole grid did not pack: %s\n", error.c_str());
           failures++;
@@ -646,115 +523,7 @@ namespace ToolKit
         }
       }
 
-      // 13. The snap has to pick the probe in front of the geometric normal. A face looking down an
-      // axis must not be snapped onto the probe behind it (inside the solid): that probe is dropped
-      // by the side test and the whole cell goes dark.
-      {
-        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
-        std::vector<uint16> walls(grid.ProbeCount(), 0);
-        walls[probeIndex(grid.resolution, 3, 3, 3)] = PackProbeWalls(ProbeWallFieldFromFraction(0.5f), 0, 0);
-
-        ProbeBrickPool pool;
-        String error;
-        if (!BuildProbeBrickPool(grid, walls, pool, error))
-        {
-          printf("[selftest] FAIL: the negative normal grid did not pack: %s\n", error.c_str());
-          failures++;
-        }
-        else
-        {
-          const Vec3 side = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 3.5f, 3.5f), Vec3(-1, 0, 0));
-          expectClose("negative normal side", side.x, 3.5f * 0.282095f, 1.0e-4f);
-        }
-      }
-
-      // 13b. The fallbacks keep to the side the snap chose. A face just inside a wall (normal -x, the
-      // wall at 0.1 of the cell) snaps to the probes inside, and here those are all empty - too close
-      // to the wall to carry a value, as the bake leaves them. The cell fallback used to take the
-      // covered taps behind the wall instead (4.5, the light outside); it has to go on to the ring
-      // on its own side and read the probes one step further in (2.5).
-      {
-        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
-        std::vector<uint16> walls(grid.ProbeCount(), 0);
-        for (uint z = 0; z < 8; ++z)
-        {
-          for (uint y = 0; y < 8; ++y)
-          {
-            const size_t inside  = probeIndex(grid.resolution, 3, y, z);
-            walls[inside]        = PackProbeWalls(ProbeWallFieldFromFraction(0.1f), 0, 0);
-            grid.blocked[inside] = 1;
-          }
-        }
-
-        ProbeBrickPool pool;
-        String error;
-        if (!BuildProbeBrickPool(grid, walls, pool, error))
-        {
-          printf("[selftest] FAIL: the empty side grid did not pack: %s\n", error.c_str());
-          failures++;
-        }
-        else
-        {
-          const Vec3 kept = SampleProbeBrickPoolCPU(pool, Vec3(3.55f, 3.5f, 3.5f), Vec3(-1, 0, 0));
-          expectClose("fallback keeps its side", kept.x, 2.5f * 0.282095f, 1.0e-4f);
-        }
-      }
-
-      // 13e. A surface running along an axis reads the wall of every column it blends. A roof
-      // crossing the y pair at 0.25 of the cell in the z = 3 column and at 0.75 in the z = 4 column
-      // stands at about 0.55 where a wall pixel at z frac 0.6 is; the pixel at 0.4 is under it and
-      // reads the lower layer (G 3.5). The column the normal's sign picked (z = 3) put it above the
-      // roof, on the upper layer (4.5) - the stepped light across a gable.
-      {
-        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
-        std::vector<uint16> walls(grid.ProbeCount(), 0);
-        walls[probeIndex(grid.resolution, 3, 3, 3)] = PackProbeWalls(0, ProbeWallFieldFromFraction(0.25f), 0);
-        walls[probeIndex(grid.resolution, 3, 3, 4)] = PackProbeWalls(0, ProbeWallFieldFromFraction(0.75f), 0);
-
-        ProbeBrickPool pool;
-        String error;
-        if (!BuildProbeBrickPool(grid, walls, pool, error))
-        {
-          printf("[selftest] FAIL: the sloped wall grid did not pack: %s\n", error.c_str());
-          failures++;
-        }
-        else
-        {
-          const Vec3 under = SampleProbeBrickPoolCPU(pool, Vec3(3.6f, 3.9f, 4.1f), Vec3(-1, 0, 0));
-          expectClose("under a sloped roof", under.y, 3.5f * 0.282095f, 1.0e-4f);
-        }
-      }
-
-      // 13f. A face the normal separates goes to the probe the normal points to even where its plane,
-      // carried to the probes, puts both in front: a roof's underside at its ridge. The wall test
-      // read 0.8 there and handed the pixel at 0.9 the probe above the roof (G 4.5).
-      {
-        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
-        std::vector<uint16> walls(grid.ProbeCount(), 0);
-        for (uint z = 3; z <= 4; ++z)
-        {
-          for (uint x = 3; x <= 4; ++x)
-          {
-            walls[probeIndex(grid.resolution, x, 3, z)] = PackProbeWalls(0, ProbeWallFieldFromFraction(0.8f), 0);
-          }
-        }
-
-        ProbeBrickPool pool;
-        String error;
-        if (!BuildProbeBrickPool(grid, walls, pool, error))
-        {
-          printf("[selftest] FAIL: the ridge grid did not pack: %s\n", error.c_str());
-          failures++;
-        }
-        else
-        {
-          const Vec3 normal  = glm::normalize(Vec3(0.0f, -0.94f, -0.34f));
-          const Vec3 ceiling = SampleProbeBrickPoolCPU(pool, Vec3(4.0f, 4.4f, 4.0f), normal);
-          expectClose("ridge underside", ceiling.y, 3.5f * 0.282095f, 1.0e-4f);
-        }
-      }
-
-      // 13c. A lattice point lying on a face is on the surface, not inside the solid behind it: it is
+      // 10. A lattice point lying on a face is on the surface, not inside the solid behind it: it is
       // moved out to the side the face looks at and kept, not dropped as buried. A point a quarter
       // of a cell inside still crosses the face on its way out and stays buried. A 1.2 x 3 x 1.2
       // box on a 0.4 grid puts lattice points exactly on its faces - Lucy's pillars.
@@ -844,7 +613,7 @@ namespace ToolKit
         }
       }
 
-      // 13d. The directional term. Every probe carries the same light, with a red L1 pointing down +x
+      // 11. The directional term. Every probe carries the same light, with a red L1 pointing down +x
       // at a quarter of the largest a non negative light can have. A face looking +x has to read
       // 1 + 2 * 0.25 of the DC term, one looking -x 1 - 2 * 0.25, and green, which has no L1, the DC
       // term either way. The ratio travels as a byte, so a step of 1/127 is the tolerance.
@@ -861,7 +630,7 @@ namespace ToolKit
 
         ProbeBrickPool pool;
         String error;
-        if (!BuildProbeBrickPool(grid, {}, pool, error))
+        if (!BuildProbeBrickPool(grid, pool, error))
         {
           printf("[selftest] FAIL: the L1 grid did not pack: %s\n", error.c_str());
           failures++;
@@ -885,7 +654,7 @@ namespace ToolKit
         }
       }
 
-      // 14. The .pbs round trip: every byte of the indirection and the pool has to come back.
+      // 12. The .pbs round trip: every byte of the indirection and the pool has to come back.
       {
         const std::filesystem::path path =
             std::filesystem::temp_directory_path() / "gdtk_probe_brick_pool_selftest.pbs";
@@ -910,14 +679,14 @@ namespace ToolKit
         }
       }
 
-      // 15. Levels: a finer brick answers the cells it covers through the two level table, the base
+      // 13. Levels: a finer brick answers the cells it covers through the two level table, the base
       // brick everything else, and both survive the .pbs round trip. The base DC term is the probe's
       // position (cell 1); the level 1 brick's is a hundred times its own probe's position, so the x
       // channel tells which brick answered and that its lattice is a third of the base one.
       {
         ProbeBrickPool levelPool;
         String levelError;
-        bool ok = BuildProbeBrickPool(makeGrid(UVec3(8, 8, 8)), std::vector<uint16>(), levelPool, levelError);
+        bool ok = BuildProbeBrickPool(makeGrid(UVec3(8, 8, 8)), levelPool, levelError);
 
         const float fineScale = 100.0f;
         const float fineCell  = 1.0f / (float) ProbeBrickPool::LevelSplit;
@@ -941,7 +710,7 @@ namespace ToolKit
               fine.texels[at + 0] = ProbeHalfFromFloat(position.x * fineScale);
               fine.texels[at + 1] = ProbeHalfFromFloat(position.y * fineScale);
               fine.texels[at + 2] = ProbeHalfFromFloat(position.z * fineScale);
-              fine.texels[at + 3] = PackProbeAlpha(true, 0);
+              fine.texels[at + 3] = PackProbeAlpha(true);
             }
           }
         }
@@ -954,7 +723,7 @@ namespace ToolKit
         }
         else
         {
-          // Y00 times the interpolated position; x is linear in the taps whatever the side test keeps.
+          // Y00 times the interpolated position; the normal offset moves the samples along y only.
           const float y00 = 0.282095f;
           const Vec3 normal(0.0f, 1.0f, 0.0f);
           const Vec3 inside(4.1f, 4.3f, 4.2f);
@@ -1033,7 +802,7 @@ namespace ToolKit
       printf("                     Run the bake's probe placement at a lattice position for a cell size and\n");
       printf("                     print the verdict. Needs --root and --scene. May repeat.\n");
       printf("  --inspect <file>   Read a baked .pbs instead of baking, and for every --sample print the\n");
-      printf("                     value and the 4x4x4 probes around its cell: coverage, walls, value.\n");
+      printf("                     value and the 4x4x4 probes around its cell: coverage, value.\n");
       printf("                     Needs only --sample; --sample may repeat.\n");
       printf("  --sample <x,y,z,nx,ny,nz>\n");
       printf("                     After the round trip, sample the loaded pool at that point and\n");
@@ -1075,9 +844,10 @@ namespace ToolKit
     }
 
     /**
-     * Prints what the lookup sees at a point of a baked pool: the sample itself and every probe of
-     * the 4x4x4 block around the cell, with its coverage, value and walls, so a band or a
-     * leak can be read probe by probe instead of guessed at from the frame.
+     * Prints what the lookup sees at a point of a baked pool: the sample, the probes it read with
+     * their weights, and every probe of the base lattice's 4x4x4 block around the cell with its
+     * coverage and value, so a band or a leak can be read probe by probe instead of guessed at from
+     * the frame.
      */
     /** --directional: the L1 strength --inspect and --pick sample with; the runtime uses 1. */
     float g_inspectDirectional = 1.0f;
@@ -1085,7 +855,8 @@ namespace ToolKit
     void InspectProbeBrickPool(const ProbeBrickPool& pool, const Vec3& position, const Vec3& normal)
     {
       float weight   = 0.0f;
-      const Vec3 lit = SampleProbeBrickPoolCPU(pool, position, normal, &weight, g_inspectDirectional);
+      ProbeSampleTaps taps;
+      const Vec3 lit = SampleProbeBrickPoolCPU(pool, position, normal, &weight, g_inspectDirectional, &taps);
       printf("Sample (%.3f %.3f %.3f) n (%.2f %.2f %.2f): %.4f %.4f %.4f (weight %.3f).\n",
              position.x,
              position.y,
@@ -1106,7 +877,16 @@ namespace ToolKit
       const Vec3 frac       = q - Vec3(cell);
       const Vec3 localN     = glm::normalize(Vec3(glm::inverse(pool.transform) * Vec4(normal, 0.0f)));
 
-      printf("  cell %d %d %d, frac %.3f %.3f %.3f. Walls: first surface toward +x +y +z, in cells.\n",
+      for (int i = 0; i < taps.count; ++i)
+      {
+        printf("  read (%7.3f %7.3f %7.3f) weight %.3f\n",
+               taps.positions[i].x,
+               taps.positions[i].y,
+               taps.positions[i].z,
+               taps.weights[i]);
+      }
+
+      printf("  base cell %d %d %d, frac %.3f %.3f %.3f.\n",
              cell.x,
              cell.y,
              cell.z,
@@ -1125,8 +905,7 @@ namespace ToolKit
 
         Vec3 dc(0.0f);
         bool coverage         = false;
-        uint16 walls          = 0;
-        const bool slotted    = ReadProbeBrickPoolProbe(pool, UVec3(probe), dc, coverage, walls);
+        const bool slotted    = ReadProbeBrickPoolProbe(pool, UVec3(probe), dc, coverage);
 
         const Vec3 probeLocal = pool.boxMin + (Vec3(probe) + 0.5f) / grid * size;
         const Vec3 probeWorld = Vec3(pool.transform * Vec4(probeLocal, 1.0f));
@@ -1134,18 +913,7 @@ namespace ToolKit
         const bool corner =
             glm::all(glm::greaterThanEqual(probe, cell)) && glm::all(glm::lessThanEqual(probe, cell + glm::ivec3(1)));
 
-        // Where the first surface stands towards each +axis neighbour, in cells; '-' is open.
-        char wallText[32] = {};
-        int written       = 0;
-        for (int axis = 0; axis < 3; ++axis)
-        {
-          const uint field = ProbeWallField(walls, axis);
-          written += field == 0
-                         ? snprintf(wallText + written, sizeof(wallText) - written, " ----")
-                         : snprintf(wallText + written, sizeof(wallText) - written, " %.2f", ProbeWallFraction(field));
-        }
-
-        printf("  %s %3d %3d %3d at (%7.3f %7.3f %7.3f) side %+.3f  %s %s  %.4f %.4f %.4f\n",
+        printf("  %s %3d %3d %3d at (%7.3f %7.3f %7.3f) side %+.3f  %s  %.4f %.4f %.4f\n",
                corner ? "*" : " ",
                probe.x,
                probe.y,
@@ -1155,7 +923,6 @@ namespace ToolKit
                probeWorld.z,
                side,
                !slotted ? "no brick " : (coverage ? "covered  " : "uncovered"),
-               slotted ? wallText : "",
                dc.x * 0.282095f,
                dc.y * 0.282095f,
                dc.z * 0.282095f);
@@ -1648,8 +1415,7 @@ namespace ToolKit
                               i / (ProbeBrickPool::BrickProbes * ProbeBrickPool::BrickProbes));
             Vec3 dc(0.0f);
             bool coverage = false;
-            uint16 walls  = 0;
-            ReadProbeBrickPoolSlab(pool, brick.slot, local, dc, coverage, walls);
+            ReadProbeBrickPoolSlab(pool, brick.slot, local, dc, coverage);
             if (!coverage)
             {
               ++uncovered;

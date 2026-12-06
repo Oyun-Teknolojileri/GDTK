@@ -24,19 +24,16 @@
  * for light nothing samples.
  *
  * Pool texels are RGBA16F: rgb is the DC spherical harmonic of the probe (already convolved and
- * divided by pi, the same quantity the dense path stored first), and alpha carries whether the
- * probe holds a value and where the first surface stands on the way to each of its three +axis
- * neighbours (see PackProbeAlpha). The alpha is a bit pattern, not a quantity: it is always a
- * normal FP16 number, which a texelFetch returns exactly and packHalf2x16 turns back into the same
- * bits, so the shader never filters it. Alpha zero means an empty texel.
+ * divided by pi, the same quantity the dense path stored first), and alpha says whether the probe
+ * holds a value (see PackProbeAlpha): positive for a probe the lookup reads, zero for one it drops.
  *
  * The directional (L1) term travels in a second texture, RGBA8: three slabs per slotted brick, one
  * per colour channel, holding that channel's L1 vector divided by its DC term (see
  * EncodeProbeL1). The shader evaluates E / pi = DC * (1 + 2 * dot(s, n)) per channel. Without it
  * a probe touching a surface reads the surface itself in half its sphere and comes out darker
  * than the room; with it the surface's normal weights the side the light comes from. It is a
- * separate texture because the pool's alpha already carries the walls, and a single sampler
- * because the default fragment shader has only two free sampler slots on a 16 unit device.
+ * single sampler because the default fragment shader has only two free sampler slots on a 16 unit
+ * device.
  *
  * The indirection table is one R32F texel per brick cell, slot zero meaning "no brick". It is a
  * separate texture rather than another pool layer: a half float cannot hold a slot number above
@@ -199,54 +196,23 @@ namespace ToolKit
   TK_API float ProbeFloatFromHalf(uint16 value);
 
   /**
-   * Positions a wall field can name between a probe and its +axis neighbour. A field is 0 when
-   * nothing stands between them, or 1..ProbeWallSteps for a surface in that slice of the cell.
+   * How far the lookup moves along the surface's geometric normal before it samples, in cells of the
+   * level that covers the surface. The trilinear filter reaches one cell past the sample point, so an
+   * unshifted surface reads the probes behind it as much as the ones in front; half a cell keeps the
+   * footprint on the surface's own side of a wall half a cell thick. Thinner geometry still leaks,
+   * which the bake answers by refining there and a lightmap answers properly. probeGI.shader uses the
+   * same constant.
    */
-  constexpr uint ProbeWallSteps    = 30;
+  constexpr float ProbeNormalOffset = 0.5f;
+
+  /** The alpha of a covered probe: 1.0 as a half. Older bakes wrote any positive number. */
+  constexpr uint16 ProbeAlphaCoveredBits = 0x3c00;
 
   /**
-   * How far a pixel is moved along its normal, in cells, before it is compared with a wall. A
-   * surface lying in the wall's own plane then lands on its own side despite the quantisation.
+   * The pool alpha for a probe: ProbeAlphaCoveredBits when it carries a value, zero when the lookup
+   * must drop it. The shader tests the sign only.
    */
-  constexpr float ProbeWallBias    = 0.05f;
-
-  /**
-   * The smallest normal component on an axis for a face to count as a wall across that axis when
-   * the lookup falls back: the fallbacks then keep to the face's side of it. A wall face tilted a few
-   * degrees also separates the pair on the axes it lies along, and keeping to those sides left a
-   * fallback with nothing to read.
-   */
-  constexpr float ProbeFaceAxisMin = 0.5f;
-
-  /** Wall field for a surface `fraction` of a cell past the probe; 0 (open) at 1 and beyond. */
-  TK_API uint ProbeWallFieldFromFraction(float fraction);
-
-  /** Where a wall field puts the surface, as a fraction of the cell. Field 0 is never asked. */
-  TK_API float ProbeWallFraction(uint field);
-
-  /** Packs the +x, +y and +z wall fields of a probe, five bits each. */
-  TK_API uint16 PackProbeWalls(uint x, uint y, uint z);
-
-  /** The wall field of one axis out of PackProbeWalls. */
-  TK_API uint ProbeWallField(uint16 walls, int axis);
-
-  /**
-   * Packs coverage and the three wall fields into the pool alpha channel.
-   *
-   * The 31^3 field combinations are numbered `x + 31 y + 961 z` and the number is written as a
-   * normal FP16 bit pattern: exponent `1 + n / 1024`, mantissa `n % 1024`, never above exponent 30,
-   * so it is never a denormal, an infinity or a NaN, and a texelFetch hands back the exact bits.
-   * The sign is the coverage: positive for a probe that carries a value, negative for one that
-   * does not. An uncovered probe keeps its walls, because the geometry is there whether or not the
-   * bake could measure light at the probe.
-   */
-  TK_API uint16 PackProbeAlpha(bool coverage, uint16 walls);
-
-  /**
-   * Unpacks the walls from a pool alpha value.
-   * @return Whether the texel carries a probe value. An empty texel (zero) is uncovered and open.
-   */
-  TK_API bool UnpackProbeAlpha(uint16 alpha, uint16& walls);
+  TK_API uint16 PackProbeAlpha(bool coverage);
 
   /**
    * Largest a channel's L1 vector can be against its DC term, for light that is never negative:
@@ -271,13 +237,9 @@ namespace ToolKit
   /**
    * Reads one probe's value out of the pool, following the indirection and the slab border.
    * @return Whether the probe's brick holds a slot. `coverage` says whether the probe carries a
-   * value; an uncovered probe in a slotted brick still reads its walls.
+   * value.
    */
-  TK_API bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool,
-                                      const UVec3& probe,
-                                      Vec3& dc,
-                                      bool& coverage,
-                                      uint16& walls);
+  TK_API bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool, const UVec3& probe, Vec3& dc, bool& coverage);
 
   /**
    * The table the shader reads, as R32F values laid out linearly (z slice major) in a 3D texture of
@@ -321,8 +283,7 @@ namespace ToolKit
                                      uint slot,
                                      const UVec3& local,
                                      Vec3& dc,
-                                     bool& coverage,
-                                     uint16& walls);
+                                     bool& coverage);
 
   /** A brick a refinement adds: the level, its brick coordinates on that level's lattice, its slab. */
   struct ProbeLevelBrick
@@ -395,15 +356,10 @@ namespace ToolKit
    * past the volume box.
    *
    * @param data Dense grid the bake produced, after its fill.
-   * @param walls One entry per probe, PackProbeWalls: where the first surface stands on the way to
-   *              each +axis neighbour. Empty leaves every probe open.
    * @param out The pool to fill.
    * @param error Named reason when the request is refused.
    */
-  TK_API bool BuildProbeBrickPool(const ProbeVolumeData& data,
-                                  const std::vector<uint16>& walls,
-                                  ProbeBrickPool& out,
-                                  String& error);
+  TK_API bool BuildProbeBrickPool(const ProbeVolumeData& data, ProbeBrickPool& out, String& error);
 
   /** Writes the pool to `path` in the `.pbs` binary format. */
   TK_API bool SaveProbeBrickPool(const String& path, const ProbeBrickPool& pool);
@@ -421,8 +377,8 @@ namespace ToolKit
    */
   struct ProbeSampleTaps
   {
-    /** The eight cell corners, or the 4x4x4 ring of the last fallback. */
-    static constexpr int MaxTaps = 64;
+    /** The eight cell corners. */
+    static constexpr int MaxTaps = 8;
 
     int count                    = 0;
     /** World positions of the lattice probes, not of the positions a relocated probe was traced at. */
@@ -431,8 +387,9 @@ namespace ToolKit
   };
 
   /**
-   * CPU copy of `ProbeIrradiance` in probeGI.shader: the same indirection fetch, the same eight
-   * texelFetch taps, the same manual trilinear weights, the same coverage and renormalisation.
+   * CPU copy of `ProbeIrradiance` in probeGI.shader: the same normal offset, the same indirection
+   * fetch, the same eight texelFetch taps, the same manual trilinear weights, the same coverage and
+   * renormalisation.
    *
    * It exists so the addressing can be tested without a GPU, and so a baked file can be sampled
    * headless. It is deliberately not an independent implementation of the pool: the test that

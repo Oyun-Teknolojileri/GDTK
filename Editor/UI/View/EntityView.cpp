@@ -554,7 +554,7 @@ namespace ToolKit
                 showEditorRow(&editorVolume->ParamVisualiseProbe());
                 showEditorRow(&editorVolume->ParamVisualiseProbeStatus());
                 showEditorRow(&editorVolume->ParamVisualiseProbeSize());
-                showEditorRow(&editorVolume->ParamVisualiseGIPath());
+                showEditorRow(&editorVolume->ParamVisualiseDensity());
               }
             }
           }

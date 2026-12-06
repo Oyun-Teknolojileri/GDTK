@@ -145,16 +145,16 @@ namespace ToolKit
       PreRender(renderer);
       SetLitMode(renderer, m_params.LitMode);
 
-      // The GI path view is a frame of this viewport only: anything else the renderer draws - a
+      // The probe density view is a frame of this viewport only: anything else the renderer draws - a
       // reflection probe bake, a thumbnail, the game view - must get the lit variant back.
-      struct ProbeGIDebugScope
+      struct ProbeGIDensityScope
       {
         Renderer* renderer;
 
-        ~ProbeGIDebugScope() { renderer->m_probeGIDebug = false; }
-      } probeGIDebugScope {renderer};
+        ~ProbeGIDensityScope() { renderer->m_probeGIDensity = false; }
+      } probeGIDensityScope {renderer};
 
-      renderer->m_probeGIDebug = m_showProbeGIPath;
+      renderer->m_probeGIDensity = m_showProbeDensity;
 
       m_passArray.clear();
 
@@ -713,8 +713,7 @@ namespace ToolKit
       {
         Vec3 dc(0.0f);
         bool coverage = false;
-        uint16 walls  = 0;
-        ReadProbeBrickPoolProbe(pool, probe, dc, coverage, walls);
+        ReadProbeBrickPoolProbe(pool, probe, dc, coverage);
 
         return glm::clamp(dc * (0.282095f * intensity), Vec3(0.0f), Vec3(1.0f));
       }
@@ -725,7 +724,7 @@ namespace ToolKit
     {
       std::vector<Vec4>& samples = m_probeVisual->m_params.Samples;
       samples.clear();
-      m_showProbeGIPath = false;
+      m_showProbeDensity = false;
 
       if (scene == nullptr || m_camera == nullptr)
       {
@@ -782,9 +781,9 @@ namespace ToolKit
         }
 
         const auto* editorVolume = volume->As<EditorLightProbeVolumeComponent>();
-        if (editorVolume != nullptr && editorVolume->GetVisualiseGIPathVal())
+        if (editorVolume != nullptr && editorVolume->GetVisualiseDensityVal())
         {
-          m_showProbeGIPath = true;
+          m_showProbeDensity = true;
         }
 
         if (editorVolume == nullptr || !editorVolume->GetVisualiseProbeVal())
@@ -959,8 +958,7 @@ namespace ToolKit
               {
                 Vec3 dc(0.0f);
                 bool coverage = false;
-                uint16 walls  = 0;
-                ReadProbeBrickPoolSlab(*view.bricks, brickView.slot, UVec3(x, y, z), dc, coverage, walls);
+                ReadProbeBrickPoolSlab(*view.bricks, brickView.slot, UVec3(x, y, z), dc, coverage);
                 if (!coverage)
                 {
                   if (view.showStatus)
@@ -998,8 +996,7 @@ namespace ToolKit
 
               Vec3 dc(0.0f);
               bool coverage = false;
-              uint16 walls  = 0;
-              ReadProbeBrickPoolProbe(*view.bricks, probe, dc, coverage, walls);
+              ReadProbeBrickPoolProbe(*view.bricks, probe, dc, coverage);
 
               // The colour is the light the probe holds - that is what the view is for. The status
               // palette is opt in, and it answers a different question: which probes of a slotted

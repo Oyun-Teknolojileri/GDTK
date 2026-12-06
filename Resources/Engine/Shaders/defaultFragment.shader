@@ -173,9 +173,9 @@
 		float probeWeight = 0.0;
 		vec3 probe = ProbeIrradiance(v_worldPos, n, v_worldNormal, probeWeight);
 
-	#if ProbeGIDebug
-		// A light probe volume's VisualiseGIPath: the pixel shows which path the lookup took.
-		fragColor = vec4(ProbeGIPathColor(n, e, probeWeight), 1.0);
+	#if ProbeGIDensity
+		// A light probe volume's VisualiseDensity: the pixel shows the lattice level it read.
+		fragColor = vec4(ProbeGIDensityColor(n, e), 1.0);
 		return;
 	#endif
 		if (probeWeight > 0.0)
