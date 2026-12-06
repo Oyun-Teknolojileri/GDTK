@@ -82,6 +82,9 @@ namespace ToolKit
         /** Face area each point stands for. */
         float areaPerPoint = 0.0f;
         uint flagged       = 0;
+        /** RefinePlacement::Geometry: a triangle reaches into the box, and about how much of it. */
+        bool geometry      = false;
+        float surfaceArea  = 0.0f;
       };
 
       /** A brick of the level being split, and the pool that holds that level's probes around it. */
@@ -97,7 +100,65 @@ namespace ToolKit
       {
         ProbeRefinedRegion region;
         Unit next;
+        /** With ProbeRefineParams::output: the octant's slab, border included. */
+        std::shared_ptr<ProbeLevelBrick> slab;
       };
+
+      /**
+       * Cuts an octant's slab, border included, out of the dense grid of the trace that verified it.
+       *
+       * The dense grid, not the pool that trace built: that pool leaves out the bricks with no probe
+       * near a surface, and its bricks do not line up with the octants (the trace has a margin), so a
+       * level brick standing on a floor read its upper half - probes filled from the ones below, with
+       * a value - as uncovered, and a character in front of it read the sky from the waist up.
+       */
+      std::shared_ptr<ProbeLevelBrick> CutLevelSlab(const ProbeVolumeData& dense,
+                                                    const Vec3& octantMin,
+                                                    const Vec3& poolBoxMin,
+                                                    float baseBrickSize,
+                                                    int level)
+      {
+        auto out              = std::make_shared<ProbeLevelBrick>();
+        const float scale     = (float) std::pow((float) ProbeBrickPool::LevelSplit, (float) level);
+        const float brickSize = baseBrickSize / scale;
+        const float fineCell  = brickSize / (float) ProbeBrickPool::BrickProbes;
+
+        out->level            = (uint) level;
+        const Vec3 brick      = glm::round((octantMin - poolBoxMin) / brickSize);
+        out->brick            = UVec3((uint) brick.x, (uint) brick.y, (uint) brick.z);
+
+        const Vec3 offset     = glm::round((octantMin - dense.boxMin) / fineCell);
+        const glm::ivec3 first((int) offset.x, (int) offset.y, (int) offset.z);
+
+        const int slab      = (int) ProbeBrickPool::SlabSize;
+        const size_t texels = (size_t) slab * slab * slab;
+        out->texels.assign(texels * 4, 0);
+        out->l1.assign(texels * 4 * ProbeBrickPool::L1Channels, 128);
+        for (int z = 0; z < slab; ++z)
+        {
+          for (int y = 0; y < slab; ++y)
+          {
+            for (int x = 0; x < slab; ++x)
+            {
+              uint16 texel[4];
+              ubyte l1[ProbeBrickPool::L1Channels][4];
+              ReadProbeVolumeTexels(dense, first + glm::ivec3(x, y, z) - (int) ProbeBrickPool::BrickBorder, texel, l1);
+
+              const size_t at = ((size_t) z * slab + y) * slab + x;
+              for (int c = 0; c < 4; ++c)
+              {
+                out->texels[at * 4 + c] = texel[c];
+                for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
+                {
+                  out->l1[(channel * texels + at) * 4 + c] = l1[channel][c];
+                }
+              }
+            }
+          }
+        }
+
+        return out;
+      }
 
       float MeanIrradiance(const Vec3& value) { return (value.x + value.y + value.z) / 3.0f; }
 
@@ -267,6 +328,106 @@ namespace ToolKit
         return areaPerPoint;
       }
 
+      /** Whether the interval [min, max] of the three projections misses [-radius, radius]. */
+      bool Separated(float a, float b, float c, float radius)
+      {
+        return glm::min(a, glm::min(b, c)) > radius || glm::max(a, glm::max(b, c)) < -radius;
+      }
+
+      /**
+       * Exact triangle against box test by separating axes (Akenine-Moller): the box's three axes,
+       * the triangle's plane and the nine cross products of the edges with the box axes.
+       */
+      bool TriangleOverlapsBox(const Vec3& center, const Vec3& half, Vec3 v0, Vec3 v1, Vec3 v2)
+      {
+        v0              = v0 - center;
+        v1              = v1 - center;
+        v2              = v2 - center;
+
+        const Vec3 tmin = glm::min(v0, glm::min(v1, v2));
+        const Vec3 tmax = glm::max(v0, glm::max(v1, v2));
+        if (glm::any(glm::greaterThan(tmin, half)) || glm::any(glm::lessThan(tmax, -half)))
+        {
+          return false;
+        }
+
+        const Vec3 edges[3] = {v1 - v0, v2 - v1, v0 - v2};
+        for (const Vec3& edge : edges)
+        {
+          for (int axis = 0; axis < 3; ++axis)
+          {
+            Vec3 unit(0.0f);
+            unit[axis]         = 1.0f;
+            const Vec3 normal  = glm::cross(unit, edge);
+            const float radius = glm::dot(half, glm::abs(normal));
+            if (Separated(glm::dot(v0, normal), glm::dot(v1, normal), glm::dot(v2, normal), radius))
+            {
+              return false;
+            }
+          }
+        }
+
+        const Vec3 normal = glm::cross(edges[0], edges[1]);
+        return std::fabs(glm::dot(normal, v0)) <= glm::dot(half, glm::abs(normal));
+      }
+
+      /**
+       * RefinePlacement::Geometry's test: whether a triangle reaches into the octant, every triangle
+       * of the scene counted the way APV voxelizes every contributing renderer. The area is the
+       * octant's share of each such triangle, estimated by how much of the triangle's bounds the box
+       * covers on each axis the triangle spans; it only orders the octants for a budget.
+       */
+      void FindOctantGeometry(const BakeScene& scene, const Mat4& transform, const Mat4& inverse, OctantScan& octant)
+      {
+        Vec3 worldMin(FLT_MAX);
+        Vec3 worldMax(-FLT_MAX);
+        for (int corner = 0; corner < BoxCorners; ++corner)
+        {
+          const Vec3 local(corner & 1 ? octant.boxMax.x : octant.boxMin.x,
+                           corner & 2 ? octant.boxMax.y : octant.boxMin.y,
+                           corner & 4 ? octant.boxMax.z : octant.boxMin.z);
+          const Vec3 world = Vec3(transform * Vec4(local, 1.0f));
+          worldMin         = glm::min(worldMin, world);
+          worldMax         = glm::max(worldMax, world);
+        }
+
+        std::vector<uint> triangleIndices;
+        scene.bvh.TrianglesInBox(worldMin, worldMax, triangleIndices);
+
+        const std::vector<Triangle>& triangles = scene.bvh.Triangles();
+        const Vec3 center                      = 0.5f * (octant.boxMin + octant.boxMax);
+        const Vec3 half                        = 0.5f * (octant.boxMax - octant.boxMin);
+        for (const uint index : triangleIndices)
+        {
+          const Triangle& triangle = triangles[index];
+          const Vec3 p0            = Vec3(inverse * Vec4(triangle.p0, 1.0f));
+          const Vec3 p1            = Vec3(inverse * Vec4(triangle.p1, 1.0f));
+          const Vec3 p2            = Vec3(inverse * Vec4(triangle.p2, 1.0f));
+          if (!TriangleOverlapsBox(center, half, p0, p1, p2))
+          {
+            continue;
+          }
+
+          octant.geometry        = true;
+
+          const Vec3 triangleMin = glm::min(p0, glm::min(p1, p2));
+          const Vec3 triangleMax = glm::max(p0, glm::max(p1, p2));
+          const Vec3 extent      = triangleMax - triangleMin;
+          const Vec3 inside      = glm::min(triangleMax, octant.boxMax) - glm::max(triangleMin, octant.boxMin);
+          float share            = 1.0f;
+          for (int axis = 0; axis < 3; ++axis)
+          {
+            if (extent[axis] > 1.0e-6f)
+            {
+              share *= glm::clamp(inside[axis] / extent[axis], 0.0f, 1.0f);
+            }
+          }
+
+          const float area    = 0.5f * glm::length(glm::cross(triangle.p1 - triangle.p0, triangle.p2 - triangle.p0));
+          octant.surfaceArea += area * share;
+        }
+      }
+
       /**
        * Looks the octant's points up in the level being split and counts those whose lookup leans on
        * probes they can not see, or that the level hands to the sky.
@@ -333,6 +494,11 @@ namespace ToolKit
       /** Whether the verification measures the octant. */
       bool IsCandidate(const OctantScan& scan, const ProbeRefineParams& params)
       {
+        if (params.placement == RefinePlacement::Geometry)
+        {
+          return scan.geometry;
+        }
+
         return params.onlyOccluded ? scan.flagged > 0 : !scan.points.empty();
       }
 
@@ -552,11 +718,13 @@ namespace ToolKit
         return false;
       }
 
+      const float baseBrickSize = baseCell * ProbeBrickPool::BrickProbes;
+
       // The kept bricks, for the output pool.
       struct KeptBrick
       {
         int level = 0;
-        Unit unit;
+        std::shared_ptr<ProbeLevelBrick> slab;
       };
 
       std::vector<KeptBrick> keptBricks;
@@ -646,6 +814,12 @@ namespace ToolKit
                                               (float) (child / (split * split)));
                             scan.boxMin = unit.boxMin + corner * childSize;
                             scan.boxMax = scan.boxMin + Vec3(childSize);
+
+                            if (params.placement == RefinePlacement::Geometry)
+                            {
+                              FindOctantGeometry(scene, transform, inverse, scan);
+                              continue;
+                            }
 
                             // Points as dense as the level they decide, so a fine level's small
                             // octant still holds enough of them to measure an area.
@@ -744,6 +918,30 @@ namespace ToolKit
               continue;
             }
 
+            if (params.placement == RefinePlacement::Geometry)
+            {
+              // Geometry decides alone; the trace above only fills the brick.
+              Passed entry;
+              entry.region.boxMin      = scan.boxMin;
+              entry.region.boxMax      = scan.boxMax;
+              entry.region.level       = level;
+              entry.region.surfaceArea = scan.surfaceArea;
+              if (params.keepVerified)
+              {
+                verdict.verified.push_back(entry.region);
+              }
+
+              entry.next.boxMin = scan.boxMin;
+              entry.next.boxMax = scan.boxMax;
+              entry.next.pool   = finePool;
+              if (params.output != nullptr)
+              {
+                entry.slab = CutLevelSlab(fineResult.data, scan.boxMin, basePool.boxMin, baseBrickSize, level);
+              }
+              verdict.passed.push_back(entry);
+              continue;
+            }
+
             uint wrong          = 0;
             uint counted        = 0;
             uint occludedWrong  = 0;
@@ -821,6 +1019,10 @@ namespace ToolKit
             entry.next.boxMin = scan.boxMin;
             entry.next.boxMax = scan.boxMax;
             entry.next.pool   = finePool;
+            if (params.output != nullptr)
+            {
+              entry.slab = CutLevelSlab(fineResult.data, scan.boxMin, basePool.boxMin, baseBrickSize, level);
+            }
             verdict.passed.push_back(entry);
           }
 
@@ -888,10 +1090,16 @@ namespace ToolKit
         stats.verifySeconds = SecondsSince(verifyStart);
         stats.passed        = (uint) passed.size();
 
-        // The budget takes the octants that read the most surface wrong first.
+        // The budget takes the octants that read the most surface wrong first, or with Geometry
+        // placement those that hold the most surface.
         std::stable_sort(passed.begin(),
                          passed.end(),
-                         [](const Passed& a, const Passed& b) { return a.region.wrongArea > b.region.wrongArea; });
+                         [](const Passed& a, const Passed& b)
+                         {
+                           return a.region.wrongArea != b.region.wrongArea
+                                      ? a.region.wrongArea > b.region.wrongArea
+                                      : a.region.surfaceArea > b.region.surfaceArea;
+                         });
 
         std::vector<Unit> nextUnits;
         for (const Passed& entry : passed)
@@ -906,12 +1114,13 @@ namespace ToolKit
 
           ++stats.kept;
           ++report.addedBricks;
-          stats.wrongArea += entry.region.wrongArea;
+          stats.wrongArea   += entry.region.wrongArea;
+          stats.surfaceArea += entry.region.surfaceArea;
           report.regions.push_back(entry.region);
           nextUnits.push_back(entry.next);
           if (params.output != nullptr)
           {
-            keptBricks.push_back({level, entry.next});
+            keptBricks.push_back({level, entry.slab});
           }
         }
 
@@ -940,53 +1149,12 @@ namespace ToolKit
           params.onProgress(progress);
         }
 
-        // Each kept brick's slab, border included, out of the trace that verified it: that trace
-        // covers the brick and a margin of VerifyMarginCells around it on the brick's own lattice.
-        std::vector<ProbeLevelBrick> levelBricks(keptBricks.size());
-        const float baseBrickSize = baseCell * ProbeBrickPool::BrickProbes;
-        for (size_t index = 0; index < keptBricks.size(); ++index)
+        std::vector<ProbeLevelBrick> levelBricks;
+        levelBricks.reserve(keptBricks.size());
+        for (KeptBrick& kept : keptBricks)
         {
-          const KeptBrick& kept     = keptBricks[index];
-          const ProbeBrickPool& src = *kept.unit.pool;
-          const float scale         = (float) std::pow((float) ProbeBrickPool::LevelSplit, (float) kept.level);
-          const float brickSize     = baseBrickSize / scale;
-          const float fineCell      = brickSize / (float) ProbeBrickPool::BrickProbes;
-
-          ProbeLevelBrick& out      = levelBricks[index];
-          out.level                 = (uint) kept.level;
-          const Vec3 brick          = glm::round((kept.unit.boxMin - basePool.boxMin) / brickSize);
-          out.brick                 = UVec3((uint) brick.x, (uint) brick.y, (uint) brick.z);
-
-          const Vec3 offset         = glm::round((kept.unit.boxMin - src.boxMin) / fineCell);
-          const glm::ivec3 first((int) offset.x, (int) offset.y, (int) offset.z);
-
-          const int slab      = (int) ProbeBrickPool::SlabSize;
-          const size_t texels = (size_t) slab * slab * slab;
-          out.texels.assign(texels * 4, 0);
-          out.l1.assign(texels * 4 * ProbeBrickPool::L1Channels, 128);
-          for (int z = 0; z < slab; ++z)
-          {
-            for (int y = 0; y < slab; ++y)
-            {
-              for (int x = 0; x < slab; ++x)
-              {
-                uint16 texel[4];
-                ubyte l1[ProbeBrickPool::L1Channels][4];
-                const glm::ivec3 probe = first + glm::ivec3(x, y, z) - (int) ProbeBrickPool::BrickBorder;
-                ReadProbeBrickPoolTexels(src, probe, texel, l1);
-
-                const size_t at = ((size_t) z * slab + y) * slab + x;
-                for (int c = 0; c < 4; ++c)
-                {
-                  out.texels[at * 4 + c] = texel[c];
-                  for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
-                  {
-                    out.l1[(channel * texels + at) * 4 + c] = l1[channel][c];
-                  }
-                }
-              }
-            }
-          }
+          levelBricks.push_back(std::move(*kept.slab));
+          kept.slab = nullptr;
         }
 
         *params.output = basePool;

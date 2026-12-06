@@ -20,7 +20,18 @@
  *
  * Each level divides the spacing by `split` (3 by default, as Unity's APV does) and splits a brick
  * into split^3 children, each still 8 probes a side; the code calls a child an octant whatever the
- * split. A child is refined in two steps:
+ * split. Which children are kept depends on ProbeRefineParams::placement.
+ *
+ * RefinePlacement::Geometry, the default, places the way Unity's APV does: a child is kept when a
+ * triangle of the scene reaches into its box, and nothing is measured. APV voxelizes the renderers
+ * conservatively at the finest brick size and generates a brick of a level wherever that voxel is
+ * occupied; a brick tree that keeps every child geometry touches reaches the same finest bricks.
+ * The probes end up dense along every surface and coarse in open air, so a thin wall or a corner
+ * always has probes of its own scale on each side, whatever the light did in the base bake. The
+ * kept children are traced at the finer spacing to fill them; that trace is the cost of the level.
+ *
+ * RefinePlacement::Error measures instead: it spends bricks only where the finer lattice changes
+ * the light, a tenth of what Geometry spends on the diorama. A child is refined in two steps:
  *
  * 1. Scan, cheap: surface points are sampled on the visible faces in the octant (a face pressed
  *    against another, at the bottom of a slit or inside a solid is never on screen and is skipped)
@@ -46,6 +57,15 @@ namespace ToolKit
 {
   namespace LightProbeBake
   {
+
+    /** How the refinement decides which children of a brick become bricks of the next level. */
+    enum class RefinePlacement
+    {
+      /** Every child a triangle reaches into, as Unity's APV places its bricks. */
+      Geometry,
+      /** Only the children the level above reads measurably wrong, against a trace at the finer spacing. */
+      Error
+    };
 
     /** The step of a refinement a progress report is about. */
     enum class ProbeRefineStage
@@ -75,6 +95,9 @@ namespace ToolKit
 
     struct ProbeRefineParams
     {
+      /** Which children are kept; the thresholds below apply to RefinePlacement::Error only. */
+      RefinePlacement placement                                  = RefinePlacement::Geometry;
+
       /**
        * Levels below the base lattice, each at 1 / split the spacing of the one above. The default
        * pair, three levels of thirds, takes a 2.7 m base down to 0.9, 0.3 and 0.1 m: graded against a
@@ -117,8 +140,9 @@ namespace ToolKit
 
       /**
        * Most bricks the levels may add together; zero is no limit. The octants that passed are
-       * taken by the surface they read wrong, largest first, a level at a time, so a budget cuts the
-       * least visible ones and the coarser levels, whose cells are the larger mistakes, go first.
+       * taken a level at a time, coarse first, and within a level by the surface they read wrong
+       * (Error) or the surface they hold (Geometry), largest first, so a budget cuts the least
+       * visible ones.
        */
       size_t maxAddedBricks                                      = 0;
 
@@ -207,6 +231,8 @@ namespace ToolKit
       size_t wrongPoints   = 0;
       /** Surface the kept octants read wrong at the level above, square world units. */
       float wrongArea      = 0.0f;
+      /** RefinePlacement::Geometry: surface the kept octants hold, square world units. */
+      float surfaceArea    = 0.0f;
       /** Probes the verification traced. */
       size_t tracedProbes  = 0;
       double scanSeconds   = 0.0;
@@ -227,6 +253,8 @@ namespace ToolKit
       float wrongArea          = 0.0f;
       /** Wrong points that also read a probe they can not see. */
       uint occludedWrongPoints = 0;
+      /** RefinePlacement::Geometry: square world units of triangles in the octant, about. */
+      float surfaceArea        = 0.0f;
       /** Whether the octant passed the keep rule. */
       bool kept                = true;
     };
@@ -280,8 +308,8 @@ namespace ToolKit
      * Works out where the volume `base` baked needs finer levels.
      *
      * @param scene The snapshot `base` was traced from.
-     * @param request The request that traced `base`. The verification traces with the same samples,
-     *                bounces, seed and leak tuning, at half the spacing.
+     * @param request The request that traced `base`. The level traces use the same samples, bounces,
+     *                seed and leak tuning, at 1 / split the spacing.
      * @return False with `error` filled when the base is not something the refinement can read.
      */
     bool AnalyzeProbeRefinement(const BakeScene& scene,

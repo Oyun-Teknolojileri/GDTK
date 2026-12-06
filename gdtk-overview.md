@@ -791,7 +791,9 @@ Two counters decide the rebuild:
 - `Scene::GetCacheVersion()` moves when an entity is added or removed. A change rebuilds everything.
 - `Entity::GetSpatialGeneration()` moves on `InvalidateSpatialCaches`, i.e. on a transform, mesh or
   component change. Only the dirty entities' ranges are rebuilt, in one `CreateRenderJobs` call; a
-  quarter of the scene moving, or a submesh count change, falls back to a full rebuild.
+  quarter of the scene moving, or a submesh count change, falls back to a full rebuild in the same
+  frame (deferring it to the next frame drew the dirty entities' stale jobs once, freed lightmap
+  meshes included).
   `Entity::AddComponent` / `RemoveComponent` call it too: a component added to a live entity was
   otherwise invisible until something structural happened, and a removed one could leave a cached job
   pointing into it (a lightmapped job holds the component's mesh copy). `LightmapComponent` calls it
@@ -1118,7 +1120,18 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   a patch on a wall is found without knowing its coordinates; `--refine <levels>` runs the varying
   density refinement (`ProbeRefine.h`; finer bricks at a third of the spacing per level, stored in
   the pool behind a two level indirection, `.pbs` version 4) after a bake, the component's
-  `RefineLevels` does the same in the editor, and `--place x,y,z,cell` prints the placement
+  `RefineLevels` does the same in the editor. Placement follows Unity's APV by default
+  (`RefinePlacement::Geometry`, an exact triangle / box test keeps every child brick geometry reaches
+  into, and the kept children are traced to fill them); `--refine-placement error` keeps only the
+  children the level above reads wrong against a finer trace (tuned by `--refine-area`,
+  `--refine-share`, `--refine-weight`). Geometry placement costs surface area over the
+  finest spacing squared: the diorama at 1.2 m with two levels added 10656 bricks (210 MB) where the
+  error placement added 1166 (25 MB), so `MemoryBudget` or fewer levels bound it. The lookup reads
+  one level per pixel with no blend between levels; `AddProbeBrickLevels` stitches them instead: where
+  a finer brick meets a region a coarser level answers, its outer probe layer and border are rewritten
+  with the coarser level's trilinear reading (L1 carried as DC times ratio), and a border with a brick
+  of its own level behind it copies that brick's probe. `--level-seams <pbs>` measures the step across
+  level brick faces, and `--place x,y,z,cell` prints the placement
   verdict for one lattice position; `--hide <name>` leaves an entity (a
   marker cube placed to point at the problem) out of the bake scene.
 
@@ -1179,7 +1192,8 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   pool the bake will write, and a bake over it is refused in about a second with the megabytes it
   needs, instead of after the trace. It bounds the whole pool, refinement levels included: the
   levels get what the base left (`ProbeBrickPoolBricksWithin` turns the rest into a brick count for
-  `ProbeRefineParams::maxAddedBricks`), keep the octants that read the most surface wrong first, and
+  `ProbeRefineParams::maxAddedBricks`), keep the octants that read the most surface wrong (error
+  placement) or hold the most surface (geometry placement) first, and
   stop at the level that fills it; a base that fills the budget alone bakes with no level. The editor's point view reads the same pool back, so
   the points that appear are the ones a slotted brick actually holds. `VisualiseProbeStatus` colours
   them by coverage instead: green for a probe that carries a value (traced or filled, the pool does

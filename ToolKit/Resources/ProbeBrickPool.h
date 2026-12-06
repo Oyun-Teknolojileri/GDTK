@@ -264,6 +264,17 @@ namespace ToolKit
                                        uint16 texel[4],
                                        ubyte l1[ProbeBrickPool::L1Channels][4]);
 
+  /**
+   * One probe's texels straight from a dense bake grid, converted the way BuildProbeBrickPool
+   * converts them: the RGBA16F texel (DC, coverage) and the three RGBA8 L1 texels. Probes outside the
+   * grid are clamped to it. Unlike reading the pool BuildProbeBrickPool makes, a probe filled from a
+   * neighbour in a brick that earned no slot still has its value here.
+   */
+  TK_API void ReadProbeVolumeTexels(const ProbeVolumeData& data,
+                                    const glm::ivec3& probe,
+                                    uint16 texel[4],
+                                    ubyte l1[ProbeBrickPool::L1Channels][4]);
+
   /** A level brick the pool holds: its table value (slot + 1), level and place on that level's lattice. */
   struct ProbeLevelBrickRef
   {
@@ -300,6 +311,11 @@ namespace ToolKit
    * Adds finer bricks to a base pool: repacks the pool and L1 textures with the new slabs after the
    * base ones (base slots keep their numbers) and builds the sub tables. A brick whose parent is not
    * in the pool, or that lies outside the volume, is refused.
+   *
+   * The levels are then stitched, coarse first: where a finer brick meets a region a coarser level
+   * answers, its outer probes and its border take the coarser level's trilinear reading at their
+   * positions, so the light does not step at the face; a border probe with a brick of its own level
+   * behind it copies that brick's probe, as the base pool's borders do.
    */
   TK_API bool AddProbeBrickLevels(ProbeBrickPool& pool, const std::vector<ProbeLevelBrick>& bricks, String& error);
 

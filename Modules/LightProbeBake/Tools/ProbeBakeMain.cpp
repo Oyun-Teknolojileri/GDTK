@@ -736,10 +736,12 @@ namespace ToolKit
                       SampleProbeBrickPoolCPU(levelPool, inside, normal).x,
                       inside.x * fineScale * y00,
                       0.5f);
-          expectClose("levels: x at the level 1 brick's border",
+          // Within half a fine cell of the face the level is stitched to the base: its outer probes
+          // and border hold the base lattice's reading, so the light meets the base without a step.
+          expectClose("levels: x at the level 1 brick's face, stitched to the base",
                       SampleProbeBrickPoolCPU(levelPool, nearEdge, normal).x,
-                      nearEdge.x * fineScale * y00,
-                      0.5f);
+                      nearEdge.x * y00,
+                      0.01f);
           expectClose("levels: x outside the level 1 brick",
                       SampleProbeBrickPoolCPU(levelPool, outside, normal).x,
                       outside.x * y00,
@@ -814,6 +816,9 @@ namespace ToolKit
       printf("  --place <x,y,z,cell>\n");
       printf("                     Run the bake's probe placement at a lattice position for a cell size and\n");
       printf("                     print the verdict. Needs --root and --scene. May repeat.\n");
+      printf("  --level-seams <file>\n");
+      printf("                     Read a baked .pbs and report how much the light steps across the faces of\n");
+      printf("                     its level bricks.\n");
       printf("  --inspect <file>   Read a baked .pbs instead of baking, and for every --sample print the\n");
       printf("                     value and the 4x4x4 probes around its cell: coverage, value.\n");
       printf("                     Needs only --sample; --sample may repeat.\n");
@@ -836,6 +841,10 @@ namespace ToolKit
       printf(
           "                     Paths per probe the --refine verification traces. Default 128, 0 is as --samples.\n");
       printf("  --refine-split <n> Children per axis a brick splits into, 2 or 3. Default 3.\n");
+      printf("  --refine-placement geometry|error\n");
+      printf("                     geometry (default): keep every child a triangle reaches into, as Unity's\n");
+      printf("                     APV places bricks. error: keep the children the level above reads wrong\n");
+      printf("                     against a finer trace; the area / share / weight flags tune it.\n");
       printf("  --refine-area <m2> Wrong face area that keeps a finer octant. Default 0.25.\n");
       printf("  --refine-share <s> Share of an octant's faces read wrong that keeps it too. Default 0.2.\n");
       printf("  --refine-occluded  Verify only the octants whose lookup reads a probe it can not see.\n");
@@ -864,6 +873,96 @@ namespace ToolKit
      */
     /** --directional: the L1 strength --inspect and --pick sample with; the runtime uses 1. */
     float g_inspectDirectional = 1.0f;
+
+    /**
+     * --level-seams: reads the pool on both sides of every face of every level brick, a hair apart,
+     * and reports how much the light steps there. The normal lies in the face, so the lookup's shift
+     * moves both reads alike and the step is the pool's own.
+     */
+    int MeasureLevelSeams(const ProbeBrickPool& pool)
+    {
+      constexpr int FacePoints        = 6;
+      constexpr float GapCells        = 0.02f;
+      constexpr float MinMean         = 0.02f;
+      constexpr float VisibleStep     = 0.1f;
+      constexpr float MinVolumeWeight = 0.5f;
+
+      const std::vector<ProbeLevelBrickRef> bricks = ListProbeLevelBricks(pool);
+      const Vec3 size                              = pool.boxMax - pool.boxMin;
+      size_t pairs                                 = 0;
+      size_t visible                               = 0;
+      double sumStep                               = 0.0;
+      float maxStep                                = 0.0f;
+      for (const ProbeLevelBrickRef& brick : bricks)
+      {
+        const float scale    = (float) std::pow((float) ProbeBrickPool::LevelSplit, (float) brick.level);
+        const Vec3 cell      = size / (Vec3(pool.probeGrid) * scale);
+        const Vec3 brickSize = cell * (float) ProbeBrickPool::BrickProbes;
+        const Vec3 boxMin    = pool.boxMin + Vec3(brick.brick) * brickSize;
+
+        for (int axis = 0; axis < 3; ++axis)
+        {
+          const int u = (axis + 1) % 3;
+          const int v = (axis + 2) % 3;
+          for (int side = 0; side < 2; ++side)
+          {
+            for (int a = 0; a < FacePoints; ++a)
+            {
+              for (int b = 0; b < FacePoints; ++b)
+              {
+                Vec3 point    = boxMin;
+                point[axis]  += side * brickSize[axis];
+                point[u]     += (a + 0.5f) / FacePoints * brickSize[u];
+                point[v]     += (b + 0.5f) / FacePoints * brickSize[v];
+
+                Vec3 gap(0.0f);
+                gap[axis] = GapCells * cell[axis];
+                Vec3 normal(0.0f);
+                normal[u] = 1.0f;
+
+                const Vec3 inside   = Vec3(pool.transform * Vec4(point - gap * (side ? 1.0f : -1.0f), 1.0f));
+                const Vec3 outside  = Vec3(pool.transform * Vec4(point + gap * (side ? 1.0f : -1.0f), 1.0f));
+                const Vec3 worldN   = glm::normalize(Vec3(pool.transform * Vec4(normal, 0.0f)));
+
+                float insideWeight  = 0.0f;
+                float outsideWeight = 0.0f;
+                const Vec3 in       = SampleProbeBrickPoolCPU(pool, inside, worldN, &insideWeight);
+                const Vec3 out      = SampleProbeBrickPoolCPU(pool, outside, worldN, &outsideWeight);
+                if (insideWeight < MinVolumeWeight || outsideWeight < MinVolumeWeight)
+                {
+                  continue;
+                }
+
+                const float a0   = (in.x + in.y + in.z) / 3.0f;
+                const float a1   = (out.x + out.y + out.z) / 3.0f;
+                const float mean = 0.5f * (a0 + a1);
+                if (mean < MinMean)
+                {
+                  continue;
+                }
+
+                const float step  = std::fabs(a0 - a1) / mean;
+                sumStep          += step;
+                maxStep           = std::max(maxStep, step);
+                visible          += step > VisibleStep ? 1 : 0;
+                ++pairs;
+              }
+            }
+          }
+        }
+      }
+
+      printf("Level seams: %zu level bricks, %zu pairs across their faces, mean step %.2f%%, max %.1f%%, "
+             "%zu pairs (%.2f%%) step more than %.0f%%.\n",
+             bricks.size(),
+             pairs,
+             pairs > 0 ? 100.0 * sumStep / (double) pairs : 0.0,
+             100.0f * maxStep,
+             visible,
+             pairs > 0 ? 100.0 * (double) visible / (double) pairs : 0.0,
+             100.0f * VisibleStep);
+      return 0;
+    }
 
     void InspectProbeBrickPool(const ProbeBrickPool& pool, const Vec3& position, const Vec3& normal)
     {
@@ -1141,9 +1240,10 @@ namespace ToolKit
     String refineReference;
     String refineWrongFile;
     String listLevelsFile;
-    bool refineOnlyOccluded = false;
-    float refineArea        = -1.0f;
-    float refineShare       = -1.0f;
+    bool refineOnlyOccluded                         = false;
+    LightProbeBake::RefinePlacement refinePlacement = LightProbeBake::RefinePlacement::Geometry;
+    float refineArea                                = -1.0f;
+    float refineShare                               = -1.0f;
     String refineReportFile;
     String refineVerifiedFile;
     Vec3 refineProbePoint   = Vec3(0.0f);
@@ -1157,6 +1257,7 @@ namespace ToolKit
 
     /** --inspect reads this file instead of baking, and dumps every --sample given. */
     String inspectFile;
+    String seamFile;
     std::vector<std::pair<Vec3, Vec3>> inspectSamples;
 
     /** --hide: entities left out of the bake. --pick: rays cast into the scene instead of a bake. */
@@ -1272,6 +1373,28 @@ namespace ToolKit
           return 1;
         }
         (flag == "--refine-area" ? refineArea : refineShare) = std::max(0.0f, (float) std::atof(value));
+      }
+      else if (flag == "--refine-placement")
+      {
+        const char* value = next("--refine-placement");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        const String placement = value;
+        if (placement == "geometry")
+        {
+          refinePlacement = LightProbeBake::RefinePlacement::Geometry;
+        }
+        else if (placement == "error")
+        {
+          refinePlacement = LightProbeBake::RefinePlacement::Error;
+        }
+        else
+        {
+          printf("--refine-placement takes geometry or error.\n");
+          return 1;
+        }
       }
       else if (flag == "--refine-occluded")
       {
@@ -1510,6 +1633,15 @@ namespace ToolKit
         }
         listLevelsFile = value;
       }
+      else if (flag == "--level-seams")
+      {
+        const char* value = next("--level-seams");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        seamFile = value;
+      }
       else if (flag == "--inspect")
       {
         const char* value = next("--inspect");
@@ -1581,6 +1713,18 @@ namespace ToolKit
         PrintUsage();
         return 1;
       }
+    }
+
+    if (!seamFile.empty())
+    {
+      ProbeBrickPool pool;
+      if (!LoadProbeBrickPool(seamFile, pool))
+      {
+        printf("'%s' does not load as a probe brick pool.\n", seamFile.c_str());
+        return 1;
+      }
+
+      return MeasureLevelSeams(pool);
     }
 
     if (!inspectFile.empty() && picks.empty() && placements.empty())
@@ -2002,6 +2146,7 @@ namespace ToolKit
       refineParams.verifySamples = refineSamples;
       refineParams.split         = refineSplit;
       refineParams.onlyOccluded  = refineOnlyOccluded;
+      refineParams.placement     = refinePlacement;
       if (refineArea >= 0.0f)
       {
         refineParams.minWrongArea = refineArea;
@@ -2079,7 +2224,8 @@ namespace ToolKit
       {
         const LightProbeBake::ProbeRefineLevel& stats = report.levels[level];
         printf("  level %zu at %.3f: %u bricks split into %u octants, %zu surface points (%zu read a probe "
-               "they can not see), %u candidates, %u read enough wrong, %u kept (%.1f m2 wrong), %zu probes traced, "
+               "they can not see), %u candidates, %u read enough wrong, %u kept (%.1f m2 wrong, %.1f m2 surface), "
+               "%zu probes traced, "
                "scan %.1f s, verify %.1f s.\n",
                level + 1,
                stats.spacing,
@@ -2091,6 +2237,7 @@ namespace ToolKit
                stats.passed,
                stats.kept,
                stats.wrongArea,
+               stats.surfaceArea,
                stats.tracedProbes,
                stats.scanSeconds,
                stats.verifySeconds);

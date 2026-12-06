@@ -18,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <unordered_map>
 
 namespace ToolKit
 {
@@ -575,6 +576,61 @@ namespace ToolKit
     return true;
   }
 
+  void ReadProbeVolumeTexels(const ProbeVolumeData& data,
+                             const glm::ivec3& probe,
+                             uint16 texel[4],
+                             ubyte l1[ProbeBrickPool::L1Channels][4])
+  {
+    for (int c = 0; c < 4; ++c)
+    {
+      texel[c] = 0;
+      for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
+      {
+        l1[channel][c] = 128;
+      }
+    }
+
+    const UVec3 resolution  = data.resolution;
+    const size_t probeCount = data.ProbeCount();
+    const size_t stride     = (size_t) data.CoefficientCount() * 3;
+    if (probeCount == 0 || data.coefficients.size() != probeCount * stride)
+    {
+      return;
+    }
+
+    const glm::ivec3 clamped = glm::clamp(probe, glm::ivec3(0), glm::ivec3(resolution) - 1);
+    const size_t index = ((size_t) clamped.z * resolution.y + (uint) clamped.y) * resolution.x + (uint) clamped.x;
+
+    const float* row   = &data.coefficients[index * stride];
+    const bool covered = data.blocked.size() != probeCount || data.blocked[index] == 0;
+    texel[0]           = ProbeHalfFromFloat(row[0]);
+    texel[1]           = ProbeHalfFromFloat(row[1]);
+    texel[2]           = ProbeHalfFromFloat(row[2]);
+    texel[3]           = PackProbeAlpha(covered);
+
+    // L1 over DC per channel, in the basis order y, z, x stored as x, y, z, as BuildProbeBrickPool
+    // writes it.
+    if (data.CoefficientCount() < 4)
+    {
+      return;
+    }
+
+    for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
+    {
+      const float* coefficients = row + channel;
+      const float c0            = coefficients[0];
+      if (!(c0 > 1.0e-8f))
+      {
+        continue;
+      }
+
+      const float scale = 1.0f / (c0 * ProbeL1RatioMax);
+      l1[channel][0]    = EncodeProbeL1(coefficients[3 * 3] * scale);
+      l1[channel][1]    = EncodeProbeL1(coefficients[1 * 3] * scale);
+      l1[channel][2]    = EncodeProbeL1(coefficients[2 * 3] * scale);
+    }
+  }
+
   std::vector<ProbeLevelBrickRef> ListProbeLevelBricks(const ProbeBrickPool& pool)
   {
     std::vector<ProbeLevelBrickRef> bricks;
@@ -659,6 +715,370 @@ namespace ToolKit
     coverage = ProbeAlphaCovered(alpha);
     return true;
   }
+
+  namespace
+  {
+    /** One probe as the pool stores it: DC, coverage, and per channel the L1 over DC ratio. */
+    struct StitchProbe
+    {
+      Vec3 dc      = Vec3(0.0f);
+      bool covered = false;
+      Vec3 ratio[ProbeBrickPool::L1Channels];
+    };
+
+    /**
+     * Makes the levels of a pool meet without a step.
+     *
+     * The lookup reads one level per pixel. Across the face of a finer brick whose neighbour is
+     * answered by a coarser level, the two sides used to read lattices traced apart, and the light
+     * stepped at the face. The fix rewrites, on such a face, the finer brick's outermost probes and
+     * its border with the coarser level's own trilinear reading at their positions. The coarser field
+     * is linear inside a coarse cell, so the finer lattice reproduces it exactly there and both sides
+     * agree at the face; only the outer layer of the finer brick gives up its own measurement.
+     *
+     * A border probe whose position has a brick of the same level copies that brick's probe, which
+     * is the base pool's rule and keeps two traces of one level from meeting at a seam of their own.
+     *
+     * Levels are processed coarse first, so a level reads coarser levels that are already final.
+     */
+    class LevelStitcher
+    {
+     public:
+      /**
+       * @param bricks Every level brick, in slot order after `baseSlots`. The sub tables name only
+       *               the finest brick of a cell, so a brick its children cover whole is not in them,
+       *               yet its slab is the coarser lattice next to theirs.
+       */
+      LevelStitcher(ProbeBrickPool& pool, const std::vector<ProbeLevelBrick>& bricks, size_t baseSlots) : m_pool(pool)
+      {
+        for (size_t index = 0; index < bricks.size(); ++index)
+        {
+          ProbeLevelBrickRef brick;
+          brick.slot                                         = (uint) (baseSlots + index + 1);
+          brick.level                                        = bricks[index].level;
+          brick.brick                                        = bricks[index].brick;
+          m_slots[Key(brick.level, glm::ivec3(brick.brick))] = brick.slot;
+          m_bricks.push_back(brick);
+        }
+      }
+
+      void Run()
+      {
+        for (uint level = 1; level <= m_pool.levelCount; ++level)
+        {
+          StitchToCoarser(level);
+          CopySameLevelBorders(level);
+        }
+      }
+
+     private:
+      static constexpr int Probes = (int) ProbeBrickPool::BrickProbes;
+      static constexpr int Slab   = (int) ProbeBrickPool::SlabSize;
+
+      static uint64 Key(uint level, const glm::ivec3& brick)
+      {
+        return ((uint64) level << 60) | ((uint64) (uint) brick.z << 40) | ((uint64) (uint) brick.y << 20) |
+               (uint64) (uint) brick.x;
+      }
+
+      glm::ivec3 Grid(uint level) const { return glm::ivec3(m_pool.probeGrid * LevelScale(level)); }
+
+      /** Table value (slot + 1) of the brick at `brick` on `level`'s lattice; SlotNone when there is none. */
+      uint SlotAt(uint level, const glm::ivec3& brick) const
+      {
+        const glm::ivec3 bricks = Grid(level) / Probes;
+        if (glm::any(glm::lessThan(brick, glm::ivec3(0))) || glm::any(glm::greaterThanEqual(brick, bricks)))
+        {
+          return ProbeBrickPool::SlotNone;
+        }
+
+        if (level == 0)
+        {
+          return m_pool.indirection[BrickIndex(m_pool.brickGrid, (uint) brick.x, (uint) brick.y, (uint) brick.z)];
+        }
+
+        const auto found = m_slots.find(Key(level, brick));
+        return found == m_slots.end() ? ProbeBrickPool::SlotNone : found->second;
+      }
+
+      /** The finest level below `below` holding a brick around `probe` of level `probeLevel`; -1 for none. */
+      int CoarserAnswer(uint below, uint probeLevel, const glm::ivec3& probe) const
+      {
+        for (int level = (int) below - 1; level >= 0; --level)
+        {
+          const int scale = (int) LevelScale(probeLevel - (uint) level);
+          if (SlotAt((uint) level, (probe / scale) / Probes) != ProbeBrickPool::SlotNone)
+          {
+            return level;
+          }
+        }
+
+        return -1;
+      }
+
+      StitchProbe Read(uint slot, const glm::ivec3& slabTexel) const
+      {
+        StitchProbe probe;
+        uint16 alpha           = 0;
+        const size_t slotIndex = (size_t) slot - 1;
+        ReadPoolTexel(m_pool.pool,
+                      m_pool.PoolTextureSize(),
+                      SlabOrigin(m_pool.poolGrid, slotIndex) + slabTexel,
+                      probe.dc,
+                      alpha);
+        probe.covered = ProbeAlphaCovered(alpha);
+        for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
+        {
+          const size_t index =
+              TexelIndex(m_pool.L1TextureSize(), L1SlabOrigin(m_pool.l1Grid, slotIndex, channel) + slabTexel) * 4;
+          probe.ratio[channel] = Vec3(DecodeProbeL1(m_pool.l1[index + 0]),
+                                      DecodeProbeL1(m_pool.l1[index + 1]),
+                                      DecodeProbeL1(m_pool.l1[index + 2]));
+        }
+
+        return probe;
+      }
+
+      void Write(uint slot, const glm::ivec3& slabTexel, const StitchProbe& probe)
+      {
+        const size_t slotIndex = (size_t) slot - 1;
+        WritePoolTexel(m_pool.pool,
+                       m_pool.PoolTextureSize(),
+                       SlabOrigin(m_pool.poolGrid, slotIndex) + slabTexel,
+                       probe.covered ? probe.dc : Vec3(0.0f),
+                       probe.covered);
+        for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
+        {
+          const size_t index =
+              TexelIndex(m_pool.L1TextureSize(), L1SlabOrigin(m_pool.l1Grid, slotIndex, channel) + slabTexel) * 4;
+          const Vec3 ratio     = probe.covered ? probe.ratio[channel] : Vec3(0.0f);
+          m_pool.l1[index + 0] = EncodeProbeL1(ratio.x);
+          m_pool.l1[index + 1] = EncodeProbeL1(ratio.y);
+          m_pool.l1[index + 2] = EncodeProbeL1(ratio.z);
+        }
+      }
+
+      /**
+       * What the lookup reads at a point of `level`'s lattice from the brick `brick` of that level:
+       * the same eight taps, dropped and renormalised the same way, folded into one probe. The L1
+       * term is carried as DC times ratio, which is what the taps sum, so the probe evaluates to the
+       * same light for every normal.
+       * @param q The point in probe units of the level, 0 at the centre of its first probe.
+       */
+      StitchProbe Field(uint level, const glm::ivec3& brick, const Vec3& q) const
+      {
+        StitchProbe out;
+        const uint slot = SlotAt(level, brick);
+        if (slot == ProbeBrickPool::SlotNone)
+        {
+          return out;
+        }
+
+        const glm::ivec3 last   = Grid(level) - 1;
+        const glm::ivec3 origin = brick * Probes;
+        const Vec3 clampedQ     = glm::clamp(q, Vec3(0.0f), Vec3(last));
+        glm::ivec3 cellIndex(std::floor(clampedQ.x), std::floor(clampedQ.y), std::floor(clampedQ.z));
+        cellIndex       = glm::clamp(cellIndex, origin - 1, origin + Probes - 1);
+        const Vec3 frac = glm::clamp(clampedQ - Vec3(cellIndex), Vec3(0.0f), Vec3(1.0f));
+
+        Vec3 sum(0.0f);
+        Vec3 sumL1[ProbeBrickPool::L1Channels] = {Vec3(0.0f), Vec3(0.0f), Vec3(0.0f)};
+        float weightSum                        = 0.0f;
+        for (int i = 0; i < BoxCornerCount; ++i)
+        {
+          const glm::ivec3 bit(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+          const glm::ivec3 probe = glm::clamp(cellIndex + bit, glm::ivec3(0), last);
+          const float trilinear =
+              (bit.x ? frac.x : 1.0f - frac.x) * (bit.y ? frac.y : 1.0f - frac.y) * (bit.z ? frac.z : 1.0f - frac.z);
+          if (trilinear <= 0.0f)
+          {
+            continue;
+          }
+
+          const StitchProbe tap = Read(slot, probe - origin + (int) ProbeBrickPool::BrickBorder);
+          if (!tap.covered)
+          {
+            continue;
+          }
+
+          sum       += tap.dc * trilinear;
+          weightSum += trilinear;
+          for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
+          {
+            sumL1[channel] += tap.ratio[channel] * (tap.dc[channel] * trilinear);
+          }
+        }
+
+        if (weightSum <= 0.0f)
+        {
+          return out;
+        }
+
+        out.covered = true;
+        out.dc      = sum / weightSum;
+        for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
+        {
+          out.ratio[channel] = sum[channel] > 1.0e-8f ? sumL1[channel] / sum[channel] : Vec3(0.0f);
+        }
+
+        return out;
+      }
+
+      /** A probe of level `fine` at `probe`, in probe units of the coarser `level`. */
+      static Vec3 InLevel(uint fine, uint level, const glm::ivec3& probe)
+      {
+        return (Vec3(probe) + Vec3(0.5f)) / (float) LevelScale(fine - level) - Vec3(0.5f);
+      }
+
+      void StitchToCoarser(uint level)
+      {
+        struct Pending
+        {
+          uint slot = 0;
+          glm::ivec3 texel;
+          StitchProbe probe;
+        };
+
+        std::vector<Pending> writes;
+        const glm::ivec3 grid = Grid(level);
+        for (const ProbeLevelBrickRef& brick : m_bricks)
+        {
+          if (brick.level != level)
+          {
+            continue;
+          }
+
+          const glm::ivec3 origin = glm::ivec3(brick.brick) * Probes;
+          for (int z = 0; z < Slab; ++z)
+          {
+            for (int y = 0; y < Slab; ++y)
+            {
+              for (int x = 0; x < Slab; ++x)
+              {
+                const glm::ivec3 texel(x, y, z);
+                const glm::ivec3 probe = origin + texel - (int) ProbeBrickPool::BrickBorder;
+                const bool border =
+                    glm::any(glm::equal(texel, glm::ivec3(0))) || glm::any(glm::equal(texel, glm::ivec3(Slab - 1)));
+
+                if (border)
+                {
+                  // Outside the brick: a coarser answer there is read from that level's brick there.
+                  if (glm::any(glm::lessThan(probe, glm::ivec3(0))) || glm::any(glm::greaterThanEqual(probe, grid)) ||
+                      SlotAt(level, probe / Probes) != ProbeBrickPool::SlotNone)
+                  {
+                    continue;
+                  }
+
+                  const int coarse = CoarserAnswer(level, level, probe);
+                  if (coarse < 0)
+                  {
+                    continue;
+                  }
+
+                  const int scale = (int) LevelScale(level - (uint) coarse);
+                  writes.push_back({brick.slot,
+                                    texel,
+                                    Field((uint) coarse, (probe / scale) / Probes, InLevel(level, coarse, probe))});
+                  continue;
+                }
+
+                // Inside: the outer layer gives up its value when a neighbour across the brick's
+                // surface is answered by a coarser level. The coarsest such neighbour decides.
+                int coarse = -1;
+                glm::ivec3 coarseBrick(0);
+                for (int i = 0; i < 27; ++i)
+                {
+                  const glm::ivec3 offset(i % 3 - 1, (i / 3) % 3 - 1, i / 9 - 1);
+                  const glm::ivec3 neighbour = probe + offset;
+                  const glm::ivec3 inBrick   = neighbour - origin;
+                  if (glm::all(glm::greaterThanEqual(inBrick, glm::ivec3(0))) &&
+                      glm::all(glm::lessThan(inBrick, glm::ivec3(Probes))))
+                  {
+                    continue;
+                  }
+
+                  if (glm::any(glm::lessThan(neighbour, glm::ivec3(0))) ||
+                      glm::any(glm::greaterThanEqual(neighbour, grid)) ||
+                      SlotAt(level, neighbour / Probes) != ProbeBrickPool::SlotNone)
+                  {
+                    continue;
+                  }
+
+                  const int answer = CoarserAnswer(level, level, neighbour);
+                  if (answer >= 0 && (coarse < 0 || answer < coarse))
+                  {
+                    coarse      = answer;
+                    coarseBrick = (neighbour / (int) LevelScale(level - (uint) answer)) / Probes;
+                  }
+                }
+
+                if (coarse < 0)
+                {
+                  continue;
+                }
+
+                // Read from the brick that answers across the face, the lattice the other side
+                // shows; the point is within its border, a fraction of a coarse cell away.
+                writes.push_back({brick.slot, texel, Field((uint) coarse, coarseBrick, InLevel(level, coarse, probe))});
+              }
+            }
+          }
+        }
+
+        for (const Pending& write : writes)
+        {
+          Write(write.slot, write.texel, write.probe);
+        }
+      }
+
+      void CopySameLevelBorders(uint level)
+      {
+        const glm::ivec3 grid = Grid(level);
+        for (const ProbeLevelBrickRef& brick : m_bricks)
+        {
+          if (brick.level != level)
+          {
+            continue;
+          }
+
+          const glm::ivec3 origin = glm::ivec3(brick.brick) * Probes;
+          for (int z = 0; z < Slab; ++z)
+          {
+            for (int y = 0; y < Slab; ++y)
+            {
+              for (int x = 0; x < Slab; ++x)
+              {
+                const glm::ivec3 texel(x, y, z);
+                const bool border =
+                    glm::any(glm::equal(texel, glm::ivec3(0))) || glm::any(glm::equal(texel, glm::ivec3(Slab - 1)));
+                const glm::ivec3 probe = origin + texel - (int) ProbeBrickPool::BrickBorder;
+                if (!border || glm::any(glm::lessThan(probe, glm::ivec3(0))) ||
+                    glm::any(glm::greaterThanEqual(probe, grid)))
+                {
+                  continue;
+                }
+
+                const glm::ivec3 neighbour = probe / Probes;
+                const uint slot            = SlotAt(level, neighbour);
+                if (slot == ProbeBrickPool::SlotNone)
+                {
+                  continue;
+                }
+
+                Write(brick.slot, texel, Read(slot, probe - neighbour * Probes + (int) ProbeBrickPool::BrickBorder));
+              }
+            }
+          }
+        }
+      }
+
+      static constexpr int BoxCornerCount = 8;
+
+      ProbeBrickPool& m_pool;
+      std::unordered_map<uint64, uint> m_slots;
+      std::vector<ProbeLevelBrickRef> m_bricks;
+    };
+  } // namespace
 
   bool AddProbeBrickLevels(ProbeBrickPool& pool, const std::vector<ProbeLevelBrick>& bricks, String& error)
   {
@@ -842,6 +1262,8 @@ namespace ToolKit
     pool.pool       = std::move(newPool);
     pool.l1         = std::move(newL1);
     pool.levelCount = levelCount;
+
+    LevelStitcher(pool, bricks, baseSlots).Run();
     return true;
   }
 

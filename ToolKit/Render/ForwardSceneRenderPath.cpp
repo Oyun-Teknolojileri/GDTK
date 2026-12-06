@@ -1453,7 +1453,7 @@ namespace ToolKit
           TKMixHash(m_params.Scene->GetCacheVersion(), Material::GetAssignmentRevision());
       const bool rebuild = version != m_jobCacheVersion;
 
-      if (rebuild)
+      const auto rebuildAll = [&]()
       {
         TK_PROFILE_SCOPE("SetPassParams: rebuild jobs");
 
@@ -1511,6 +1511,11 @@ namespace ToolKit
             }
           }
         }
+      };
+
+      if (rebuild)
+      {
+        rebuildAll();
       }
       else
       {
@@ -1617,9 +1622,11 @@ namespace ToolKit
 
           if (layoutChanged)
           {
-            // Fall back to a full rebuild by invalidating the version and recursing through the
-            // next frame: simpler than duplicating the build here, and rare.
-            m_jobCacheVersion = ~0ull;
+            // Rebuild everything now, not on the next frame: the dirty entities' cached jobs may point
+            // at meshes that are gone - a lightmap bake applied to two dozen entities releases their
+            // lightmapped mesh copies at once - and this frame draws from the cache right after this.
+            // Deferring it drew freed meshes for one frame and crashed the editor.
+            rebuildAll();
           }
         }
       }
