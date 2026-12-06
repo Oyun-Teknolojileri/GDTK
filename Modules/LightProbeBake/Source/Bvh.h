@@ -67,17 +67,23 @@ namespace ToolKit
 
       const Vec3& BoundsMax() const { return m_boundsMax; }
 
-     private:
       struct Node
       {
         Vec3 bmin  = Vec3(0.0f);
         Vec3 bmax  = Vec3(0.0f);
-        /** Interior: index of the right child (left is nodeIndex + 1). Leaf: first triangle. */
+        /** Interior: index of the right child (left is nodeIndex + 1). Leaf: first entry in Indices(). */
         uint first = 0;
         /** Zero for an interior node. */
         uint count = 0;
       };
 
+      /** The flattened tree, depth first, root at 0. Read by the GPU tracer to mirror the traversal. */
+      const std::vector<Node>& Nodes() const { return m_nodes; }
+
+      /** Triangle index per leaf slot: a leaf covers Indices()[first, first + count). */
+      const std::vector<uint>& Indices() const { return m_indices; }
+
+     private:
       uint BuildNode(uint begin, uint end, int depth);
 
       bool IntersectTriangle(uint triangle, const Vec3& origin, const Vec3& direction, float& t, float& u, float& v)

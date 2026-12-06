@@ -61,6 +61,7 @@ namespace ToolKit
 
     /** BakeLightProbe [<entity name>]: bakes a probe volume of the current scene. */
     const String g_bakeLightProbeCmd("BakeLightProbe");
+    const String g_bakeLightmapsCmd("BakeLightmaps");
     TK_EDITOR_API void BakeLightProbeExec(TagArgArray tagArgs);
 
     const String g_lookAt("LookAt");

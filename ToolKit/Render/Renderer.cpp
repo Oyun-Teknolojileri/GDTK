@@ -16,6 +16,7 @@
 #include "ForwardSceneRenderPath.h"
 #include "Framebuffer.h"
 #include "GradientSky.h"
+#include "LightmapComponent.h"
 #include "Logger.h"
 #include "Material.h"
 #include "MathUtil.h"
@@ -1283,6 +1284,16 @@ namespace ToolKit
       }
     }
 
+    // Lightmap atlas. Unbound slots get the default black texture, and the per draw block tells the
+    // shader not to read it.
+    if (job.Lightmap != nullptr && job.Lightmap->GetAtlasTexture() != nullptr)
+    {
+      if (int slot = m_currentProgram->GetTextureSlot("s_lightmap"); slot != -1)
+      {
+        SetTexture((ubyte) slot, job.Lightmap->GetAtlasTexture());
+      }
+    }
+
     // AO texture.
     if (m_ambientOcculusionInUse)
     {
@@ -1375,6 +1386,18 @@ namespace ToolKit
     // shader takes the model matrix from this block.
     ubo.animBlendFactorAndPad = Vec4(job.animData.animationBlendFactor, 0.0f, 0.0f, 0.0f);
     ubo.instanceParams        = IVec4((int) m_batchFirstInstance, m_batchInstanceCount > 0 ? 1 : 0, 0, 0);
+
+    // A lightmapped job carries its rectangle in the atlas; SetDataTextures bound the atlas itself.
+    if (job.Lightmap != nullptr && job.Lightmap->GetAtlasTexture() != nullptr)
+    {
+      ubo.lightmapScaleOffset = job.Lightmap->GetScaleOffsetVal();
+      ubo.lightmapParams      = Vec4(1.0f, job.Lightmap->GetIntensityVal(), 0.0f, 0.0f);
+    }
+    else
+    {
+      ubo.lightmapScaleOffset = Vec4(1.0f, 1.0f, 0.0f, 0.0f);
+      ubo.lightmapParams      = Vec4(0.0f);
+    }
 
     m_globalGpuBuffers->perDrawBuffer.Invalidate();
     m_globalGpuBuffers->perDrawBuffer.Map();

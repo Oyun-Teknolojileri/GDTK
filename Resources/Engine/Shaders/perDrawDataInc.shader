@@ -96,6 +96,11 @@ TK_UBO_BINDING(2) uniform PerDrawData
 	// Instanced vertex shaders read the model matrix of their own instance from there, so a
 	// batch of N objects becomes one draw call.
 	ivec4 _instanceParams;
+
+	// Baked lightmap. Scale and offset take the mesh's lightmap uv into the atlas;
+	// params .x = 1 when the draw is lightmapped, .y = intensity.
+	vec4 _lightmapScaleOffset;
+	vec4 _lightmapParams;
 } perDraw;
 
 #endif // PER_DRAW_DATA

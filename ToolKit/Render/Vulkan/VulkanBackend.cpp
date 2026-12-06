@@ -1465,23 +1465,42 @@ namespace ToolKit
 
   // Fills the vertex-input portion of @p out for ToolKit's VertexLayout.
   // Locations: 0=pos(vec3) 1=norm(vec3) 2=tex(vec2) 3=tan(vec4) [SkinMesh: +4=bones, 5=weights]
+  // 6=lightmap uv (vec2): real for a LightmapMesh, a dummy for the other layouts.
   static void FillVertexInput(VertexLayout layout, VulkanPipelineDesc& out)
   {
+    if (layout == VertexLayout::LightmapMesh)
+    {
+      out.vertexStride   = sizeof(LightmapVertex);
+      out.attributeCount = 7;
+      out.attributes[0]  = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint) 0};
+      out.attributes[1]  = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint) 12};
+      out.attributes[2]  = {2, 0, VK_FORMAT_R32G32_SFLOAT, (uint) 24};
+      out.attributes[3]  = {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint) 32};
+      // Skinning locations, never read for this layout; see the hack note below.
+      out.attributes[4]  = {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
+      out.attributes[5]  = {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
+      out.attributes[6]  = {6, 0, VK_FORMAT_R32G32_SFLOAT, (uint) 48};
+      return;
+    }
+
     if (layout == VertexLayout::SkinMesh)
     {
       out.vertexStride   = sizeof(SkinVertex);
-      out.attributeCount = 6;
+      out.attributeCount = 7;
       out.attributes[0]  = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
       out.attributes[1]  = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12};
       out.attributes[2]  = {2, 0, VK_FORMAT_R32G32_SFLOAT, 24};
       out.attributes[3]  = {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32};
       out.attributes[4]  = {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 48};
       out.attributes[5]  = {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 64};
+      // The default vertex shader declares the lightmap uv for every draw; a mesh without one
+      // feeds it from the texture coordinates and the per draw block leaves the lightmap off.
+      out.attributes[6]  = {6, 0, VK_FORMAT_R32G32_SFLOAT, 24};
     }
     else // VertexLayout::Mesh (default) and VertexLayout::None fall back to plain Vertex.
     {
       out.vertexStride   = sizeof(Vertex);
-      out.attributeCount = 6;
+      out.attributeCount = 7;
       out.attributes[0]  = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
       out.attributes[1]  = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12};
       out.attributes[2]  = {2, 0, VK_FORMAT_R32G32_SFLOAT, 24};
@@ -1494,6 +1513,7 @@ namespace ToolKit
       // pointing safely at offset 0 (pos) to bypass the validation error.
       out.attributes[4]  = {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
       out.attributes[5]  = {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
+      out.attributes[6]  = {6, 0, VK_FORMAT_R32G32_SFLOAT, 24};
     }
   }
 

@@ -40,9 +40,10 @@ GDTK/
 │   ├── RenderDoc/               # Editor glue for the capture core (static library)
 │   │   ├── Source/              # Editor capture directory, commands, menu entries
 │   │   └── Scripts/             # Report tooling: .rdc -> json / markdown / PNGs
-│   ├── LightProbeBake/          # CPU path traced diffuse GI bake (static library + ProbeBake CLI)
-│   │   ├── Source/              # Snapshot, triangle BVH, path tracer, SH projection
-│   │   └── Tools/               # ProbeBake.exe, headless bake of one scene to one .pbs
+│   ├── LightProbeBake/          # Path traced diffuse GI bake: probes (CPU) and lightmaps (GPU or CPU)
+│   │   ├── Source/              # Snapshot, triangle BVH, path tracer, SH projection, lightmap bake, GL 4.3 tracer
+│   │   ├── ThirdParty/xatlas/   # Lightmap uv unwrap (MIT, vendored unmodified, built with XA_MULTITHREADED=0)
+│   │   └── Tools/               # ProbeBake.exe, headless bake of one scene to one .pbs or .lmp
 │   ├── CollideAndSlide/         # Convex collision and kinematic movement (compiled INTO the engine)
 │   │   └── Source/              # Hull, shapes, GJK / EPA, solver, body component, character controller
 ├── Templates/
@@ -791,6 +792,10 @@ Two counters decide the rebuild:
 - `Entity::GetSpatialGeneration()` moves on `InvalidateSpatialCaches`, i.e. on a transform, mesh or
   component change. Only the dirty entities' ranges are rebuilt, in one `CreateRenderJobs` call; a
   quarter of the scene moving, or a submesh count change, falls back to a full rebuild.
+  `Entity::AddComponent` / `RemoveComponent` call it too: a component added to a live entity was
+  otherwise invisible until something structural happened, and a removed one could leave a cached job
+  pointing into it (a lightmapped job holds the component's mesh copy). `LightmapComponent` calls it
+  whenever it drops its resolved bake.
 
 Per object light and environment assignment follows the lights, and the two kinds of change are
 kept apart because they cost very differently:
@@ -904,7 +909,7 @@ All bind at fixed slots (0-6 are the global engine buffers, 7 and up are pass sp
 | `GraphicConstantsGpuBuffer` | 1 | every pass (shadow distance, atlas size, IBL lod, cascades, specular AA amount and limit) |
 | `DirectionalLightBuffer` | 3 | forward pass |
 | `PointLightCache` / `SpotLightCache` | 4 / 5 | forward pass |
-| `PerDrawUboBuffer` | 2 | per-draw (model matrix etc., mirror in `perDrawDataInc.shader`) |
+| `PerDrawUboBuffer` | 2 | per-draw (model matrix etc., mirror in `perDrawDataInc.shader`); ends with `lightmapScaleOffset` and `lightmapParams` (x enabled, y intensity) |
 | `DilatePassDataLayout` | 7 | outline/dilate pass |
 | `GammaTonemapFxaaPassDataLayout` | 7 | gamma/tonemap/fxaa pass |
 | `BloomPassDataLayout` | 7 | bloom glow pass and composite (glow pyramid) |
@@ -1567,6 +1572,60 @@ Two entities that share a name (prefab instances) resolve to the same track by n
 `Animation::SetKey(trackName, frame, key)` is the one entry point that inserts, replaces or removes
 a key, so a track stays ascending by frame, which both `GetNearestKeys` and the anim data texture
 path assume.
+
+### 6.3.2 Lightmaps
+
+Baked indirect light per texel for static meshes, next to the probe volume rather than instead of
+it: a lightmapped surface replaces the probe lookup (`probeWeight` 1), everything else keeps reading
+the probes. Only indirect light, sky and emissive are baked, in the probe unit (E / pi, the mean of
+cosine weighted radiance); direct lights and their shadows stay realtime, so moving a light does not
+need a rebake to look right, only to bounce right.
+
+- **Data.** `LightmapData` (`ToolKit/Resources/LightmapData.h`, file `.lmp`, magic `TKLM`, read
+  through `FileManager` so it travels in the pak) holds the RGBA16F atlases (alpha = coverage) and one
+  unwrap per unique (mesh, scale shape): a remap of the source mesh (`xref`, uv in the mesh's unit
+  square, new indices). Meshes are unwrapped in scaled space (`UnwrapScale`: per axis scale over its
+  largest, quantized to 1/32), because a primitive cube stretched into a wall otherwise spends most of
+  its texels on the thin faces buried in the next wall.
+- **Components.** `LightmapComponent` (per entity: `LightmapScale`, 0 excludes it, `Intensity`, and the
+  bake written fields `BakeFile`, `UnwrapIndex`, `AtlasIndex`, `ScaleOffset`) and
+  `LightmapSettingsComponent` (per scene: `TexelsPerUnit`, `AtlasSize`, `MaxAtlases`, `BakeSamples`,
+  `BakeBounces`, `BakeDenoise`, `BakeFile`, `BakeOnGpu`). `EnsureReady` runs on the thread that builds
+  the render jobs: it loads the file through a weak cache keyed by absolute path, uploads the atlases
+  and builds a `LightmapMesh` per submesh from the first entity's mesh.
+- **Vertex layout.** `VertexLayout::LightmapMesh` / `LightmapVertex` is `Vertex` plus a `Vec2` at
+  offset 48 (stride 56), attribute location 6; Vulkan feeds a dummy location 6 to the other layouts.
+  The varying is `v_lightmapUV` at location 7 (TBN takes 4-6). The atlas is `s_lightmap`, sampler slot
+  17 - a unit number above 15 is fine for the same reason slot 16 is for the probe L1 pool.
+- **Jobs.** `RenderJob::Lightmap` is set by `CreateRenderJobs` for a non skinned entity whose component
+  is ready, and the job draws the component's `LightmapMesh` instead of the submesh. Same positions,
+  so shadow and depth passes are unaffected. Lightmapped jobs never share an instanced draw.
+- **Bake.** `LightProbeBake::PrepareLightmapBake` (scene thread: snapshot, skips invisible, skinned,
+  prefab instanced and all translucent entities), `BakeLightmaps` (any thread: xatlas charts per mesh
+  in parallel, per mesh density from the most demanding entity, shelf packing with a 2 texel gap,
+  rasterization with a conservative pass, a 16 ray inside-geometry test, the trace, an edge aware a
+  trous denoise and 8 dilation passes) and `ApplyLightmapBake` (scene thread: adds or updates the
+  components, clears entities the bake no longer covers).
+- **GPU tracer.** `GpuPathTracer` (`Modules/LightProbeBake/Source/GpuPathTracer.h`) runs the same
+  transport as `TraceRadiance` - BVH, Lambert bounces with light sampling, Russian roulette, the same
+  clamps - in an OpenGL 4.3 compute shader. The engine's loader is GL 3.3 / GLES and has no compute,
+  so the tracer loads its own dozen functions, and `GpuBakeContext` creates its own hidden window and
+  4.3 core context through SDL, restoring whatever context and attributes the host had. The editor
+  creates the context on the frame thread and the bake worker makes it current; dispatches are sized
+  by GL timer queries to about 100 ms of GPU time (wall time would count the editor's frames too).
+  Node layout is the CPU tree with both child boxes in the parent, nearer child first, stack in shared
+  memory, work groups of 32 (wave32 on RDNA). On a Radeon 660M against a Ryzen 5 7535HS it traces a
+  2.4 M texel, 128 sample scene in 44 s against 151 s; the BVH leaf size moved from 8 to 2 in the same
+  pass (faster on both). Without a 4.3 context, or with `BakeOnGpu` off / `ProbeBake --cpu`, the CPU
+  tracer runs.
+- **Entry points.** Inspector: a `LightmapSettingsComponent` (Light menu -> `Lightmap Baker`) with
+  `Bake` / `CancelBake` and a status line; console: `BakeLightmaps`; command line:
+  `ProbeBake --lightmap <file.lmp> [--tpu --lm-atlas --lm-samples --lm-bounces --lm-denoise --lm-png
+  --lm-apply --cpu]`. The bake writes the file at once; the links on the entities are scene data, so
+  the scene has to be saved to keep them (`--lm-apply` saves it).
+- **Limits.** No static flag yet (every visible non skinned mesh with `LightmapScale` > 0 is baked),
+  prefab instanced entities are skipped (their components are not serialized with the scene), uv seams
+  are not stitched.
 
 ### 6.4 ObjectFactory (ObjectFactory.h)
 Reflection: given a `ClassMeta*`, creates instances. Used for serialization round-trips.
@@ -2411,8 +2470,8 @@ written. `GenerateOffsetTableForPakFiles` no longer caches a missing pak, and `C
 
 **Not everything a scene references is a `Resource`.** The path set comes from the resource managers
 (`GetAllUsedResourcePaths`) plus `ExtraFiles.txt`, and a light probe volume is neither: a
-`LightProbeVolumeComponent` names its `.pbs` in a string parameter. The pack step walks the loaded
-scenes for those components and adds the file, and `LoadProbeBrickPool` reads through
+`LightProbeVolumeComponent` names its `.pbs` in a string parameter, a `LightmapComponent` its `.lmp`.
+The pack step walks the loaded scenes for those components and adds the files, and `LoadProbeBrickPool` reads through
 `FileManager::ReadFileBuffer` instead of an `ifstream`, so the bake travels inside the pak like every
 other resource. The editor is not the host that proves this - it sets `m_ignorePakFile` and reads
 loose files (`Editor/Source/main.cpp`, and the Launcher does the same), while the game template
@@ -2785,6 +2844,11 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Capture and its report tool (capture -> .rdc -> json / markdown / PNGs) | `Modules/RenderDoc/README.md` |
 | Baked probe data (dense bake grid + `.pbs` brick pool format) | `ToolKit/Resources/ProbeVolume.h`, `ToolKit/Resources/ProbeBrickPool.h` |
 | Probe bake entry point (snapshot, BVH, path tracer) | `Modules/LightProbeBake/Source/LightProbeBake.h` |
+| Lightmap bake (unwrap, pack, trace, filter, apply) | `Modules/LightProbeBake/Source/LightmapBake.h` |
+| GPU (GL 4.3 compute) bake tracer and its context | `Modules/LightProbeBake/Source/GpuPathTracer.h` |
+| Lightmap file format (`.lmp`) | `ToolKit/Resources/LightmapData.h` |
+| Lightmap runtime / bake settings components | `ToolKit/Components/LightmapComponent.h`, `ToolKit/Components/LightmapSettingsComponent.h` |
+| Editor lightmap bake runner | `Editor/Components/EditorLightmapSettingsComponent.h` |
 | Probe refinement (varying density levels, written into the pool) | `Modules/LightProbeBake/Source/ProbeRefine.h` |
 | Open work collected from the retired plan docs | `gdtk-overview.md` 16 |
 | Host / platform glue (exec paths, shortcuts, app icon) | `ToolKit/Common/PlatformHelper.h` |

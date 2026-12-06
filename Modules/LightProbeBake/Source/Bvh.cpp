@@ -16,8 +16,12 @@ namespace ToolKit
   {
     namespace
     {
-      /** Triangles a leaf may hold before splitting stops being worth it. */
-      constexpr uint MaxLeafSize       = 8;
+      /**
+       * Triangles a leaf may hold before splitting stops being worth it. Measured on a 600 entity
+       * scene: 2 traces about 10% faster than 8 on the CPU and more than 30% faster on the GPU,
+       * whose lanes run a leaf's triangles in lock step; 1 gains nothing more.
+       */
+      constexpr uint MaxLeafSize       = 2;
 
       /** Bins the binned SAH sweep uses along the chosen axis. */
       constexpr int BinCount           = 12;

@@ -227,6 +227,12 @@ namespace ToolKit
         The vertex shader then reads the model matrix of instance i from the instance
         texture at (firstInstance + gl_InstanceID) instead of from this block. */
     IVec4 instanceParams;
+
+    /** xy scale, zw offset from the mesh's lightmap square into the atlas. See LightmapComponent. */
+    Vec4 lightmapScaleOffset;
+
+    /** x: 1 when the draw is lightmapped, y: intensity, zw: unused. */
+    Vec4 lightmapParams;
   };
 
   typedef GpuBufferBase<PerDrawUboLayout> PerDrawUboBuffer;

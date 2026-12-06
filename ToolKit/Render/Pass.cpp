@@ -11,6 +11,7 @@
 #include "Camera.h"
 #include "DirectionComponent.h"
 #include "GpuProgram.h"
+#include "LightmapComponent.h"
 #include "Material.h"
 #include "MathUtil.h"
 #include "Mesh.h"
@@ -160,6 +161,7 @@ namespace ToolKit
       MeshComponent* meshComp          = nullptr;
       MaterialComponent* matComp       = nullptr;
       SkeletonComponent* skelComp      = nullptr;
+      LightmapComponent* lightmap      = nullptr;
       const MeshRawPtrArray* allMeshes = nullptr;
       MaterialPtrArray* materialList   = nullptr;
       Mat4 worldTransform;
@@ -219,6 +221,16 @@ namespace ToolKit
         rd.skelComp    = skComp;
         rd.animData    = skComp->GetAnimData();
         rd.hasAnimData = true;
+      }
+
+      // Readied here, on the calling thread, because the first use uploads the atlas and builds the
+      // lightmapped meshes; the workers below only read the result.
+      if (LightmapComponent* lightmap = ntt->GetComponentFast<LightmapComponent>())
+      {
+        if (rd.skelComp == nullptr && lightmap->EnsureReady())
+        {
+          rd.lightmap = lightmap;
+        }
       }
 
       cache.push_back(std::move(rd));
@@ -295,9 +307,22 @@ namespace ToolKit
                                ntt->GetNameVal().c_str());
                       }
 
+                      // A lightmapped entity draws the copy of the submesh that carries the lightmap uv
+                      // set. Same positions, so every other pass (shadows, depth) is unaffected.
+                      LightmapComponent* lightmap = nullptr;
+                      if (rd.lightmap != nullptr)
+                      {
+                        if (Mesh* lightmapped = rd.lightmap->GetLightmapMesh((size_t) subMeshIndx))
+                        {
+                          mesh     = lightmapped;
+                          lightmap = rd.lightmap;
+                        }
+                      }
+
                       RenderJob& job      = jobArray[jobBase + subMeshIndx];
                       job.Entity          = ntt;
                       job.Mesh            = mesh;
+                      job.Lightmap        = lightmap;
                       job.Material        = material.get();
                       job.requireCullFlip = rd.cullFlip;
                       job.ShadowCaster    = rd.shadowCaster;

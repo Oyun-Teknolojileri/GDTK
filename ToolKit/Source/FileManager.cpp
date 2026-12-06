@@ -9,6 +9,7 @@
 
 #include "Audio.h"
 #include "Image.h"
+#include "LightmapComponent.h"
 #include "Logger.h"
 #include "Material.h"
 #include "Mesh.h"
@@ -501,6 +502,22 @@ namespace ToolKit
 
       for (const EntityPtr& ntt : scene->GetEntities())
       {
+        // Lightmaps: same story, a .lmp named by the entities' LightmapComponent.
+        if (LightmapComponentPtr lightmap = ntt->GetComponent<LightmapComponent>())
+        {
+          if (!lightmap->GetBakeFileVal().empty())
+          {
+            String lightmapPath = lightmap->GetBakeFileVal();
+            if (!std::filesystem::path(lightmapPath).is_absolute())
+            {
+              lightmapPath = ConcatPaths({ResourcePath(), lightmapPath});
+            }
+
+            NormalizePathInplace(lightmapPath);
+            m_allPaths.insert(lightmapPath);
+          }
+        }
+
         LightProbeVolumeComponentPtr probe = ntt->GetComponent<LightProbeVolumeComponent>();
         if (probe == nullptr || probe->GetBakeFileVal().empty())
         {

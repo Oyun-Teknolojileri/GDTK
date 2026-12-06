@@ -10,6 +10,7 @@
 #include "Action.h"
 #include "App.h"
 #include "EditorLightProbeVolumeComponent.h"
+#include "EditorLightmapSettingsComponent.h"
 #include "EditorScene.h"
 #include "EditorViewport.h"
 #include "OutlinerWindow.h"
@@ -423,6 +424,47 @@ namespace ToolKit
 
       target->RequestBake();
       WriteConsoleLine("BakeLightProbe: started, watch the component in the inspector.", LogType::Memo);
+    }
+
+    void BakeLightmapsExec(TagArgArray tagArgs)
+    {
+      EditorScenePtr scene = GetApp()->GetCurrentScene();
+      if (scene == nullptr)
+      {
+        WriteConsoleLine("BakeLightmaps: there is no current scene.", LogType::Error);
+        return;
+      }
+
+      // The scene's settings component, or a Lightmap Baker entity with the defaults when the scene
+      // has none yet: the command alone is enough to lightmap a scene.
+      EditorLightmapSettingsComponentPtr settings = nullptr;
+      for (const EntityPtr& ntt : scene->GetEntities())
+      {
+        if (EditorLightmapSettingsComponentPtr comp = ntt->GetComponent<EditorLightmapSettingsComponent>())
+        {
+          settings = comp;
+          break;
+        }
+      }
+
+      if (settings == nullptr)
+      {
+        EntityPtr baker = MakeNewPtr<Entity>();
+        baker->SetNameVal("Lightmap Baker");
+        settings = MakeNewPtr<EditorLightmapSettingsComponent>();
+        baker->AddComponent(settings);
+        scene->AddEntity(baker);
+        WriteConsoleLine("BakeLightmaps: added a 'Lightmap Baker' entity with the default settings.", LogType::Memo);
+      }
+
+      if (settings->IsBaking())
+      {
+        WriteConsoleLine("BakeLightmaps: a bake is already running.", LogType::Warning);
+        return;
+      }
+
+      settings->RequestBake();
+      WriteConsoleLine("BakeLightmaps: " + settings->GetBakeStatus(), LogType::Memo);
     }
 
     void SelectByTag(TagArgArray tagArgs)
@@ -965,6 +1007,7 @@ namespace ToolKit
       RegisterConsoleCommand(g_importSlientCmd, ImportSlient);
       RegisterConsoleCommand(g_selectByTag, SelectByTag);
       RegisterConsoleCommand(g_bakeLightProbeCmd, BakeLightProbeExec);
+      RegisterConsoleCommand(g_bakeLightmapsCmd, BakeLightmapsExec);
       RegisterConsoleCommand(g_lookAt, LookAt);
       RegisterConsoleCommand(g_applyTransformToMesh, ApplyTransformToMesh);
       RegisterConsoleCommand(g_saveMesh, SaveMesh);

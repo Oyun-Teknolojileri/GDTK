@@ -14,6 +14,7 @@
 #include "EditorCanvas.h"
 #include "EditorEnvironmentComponent.h"
 #include "EditorLightProbeVolumeComponent.h"
+#include "EditorLightmapSettingsComponent.h"
 #include "EditorViewport2d.h"
 #include "Gizmo.h"
 #include "Grid.h"
@@ -342,6 +343,7 @@ namespace ToolKit
             objFactory->Override<EditorCanvas, Canvas>();
             objFactory->Override<EditorEnvironmentComponent, EnvironmentComponent>();
             objFactory->Override<EditorLightProbeVolumeComponent, LightProbeVolumeComponent>();
+            objFactory->Override<EditorLightmapSettingsComponent, LightmapSettingsComponent>();
 
             // Let editor use actual resource path instead of the one in the pak file.
             // pak maybe not upto date.

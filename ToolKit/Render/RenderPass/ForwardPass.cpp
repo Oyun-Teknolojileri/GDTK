@@ -303,6 +303,12 @@ namespace ToolKit
       {
         return false;
       }
+      // A lightmapped job reads its own rectangle of the atlas from the per draw block, which an
+      // instanced draw shares between all of its instances.
+      if (a.Lightmap != nullptr || b.Lightmap != nullptr)
+      {
+        return false;
+      }
       if (a.lights.size() != b.lights.size())
       {
         return false;

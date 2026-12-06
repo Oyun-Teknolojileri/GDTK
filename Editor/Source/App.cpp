@@ -13,6 +13,7 @@
 #include "DopeSheetView.h"
 #include "EditorBackendBindings.h"
 #include "EditorCamera.h"
+#include "EditorLightmapSettingsComponent.h"
 #include "EditorMetaKeys.h"
 #include "EditorViewport.h"
 #include "EditorViewport2d.h"
@@ -223,8 +224,22 @@ namespace ToolKit
       }
     }
 
+    void App::RegisterLightmapBake(const EditorLightmapSettingsComponentPtr& component)
+    {
+      for (const std::weak_ptr<EditorLightmapSettingsComponent>& bake : m_lightmapBakes)
+      {
+        if (bake.lock() == component)
+        {
+          return;
+        }
+      }
+      m_lightmapBakes.push_back(component);
+    }
+
     void App::Destroy()
     {
+      m_lightmapBakes.clear();
+
       // UI.
       DeleteWindows();
 
@@ -259,6 +274,24 @@ namespace ToolKit
     void App::Frame(float deltaTime)
     {
       m_deltaTime = deltaTime;
+
+      // Lightmap bakes: a finished one is applied to the scene here, on the frame thread.
+      for (size_t i = 0; i < m_lightmapBakes.size();)
+      {
+        EditorLightmapSettingsComponentPtr bake = m_lightmapBakes[i].lock();
+        if (bake != nullptr)
+        {
+          bake->Update();
+        }
+
+        if (bake == nullptr || !bake->IsBaking())
+        {
+          // One more tick after the bake finished has applied it; Update already ran above.
+          m_lightmapBakes.erase(m_lightmapBakes.begin() + i);
+          continue;
+        }
+        ++i;
+      }
 
       // Update Mods.
       ModManager::GetInstance()->Update(deltaTime);

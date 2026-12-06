@@ -316,7 +316,13 @@ namespace ToolKit
       float m_rotateDelta = 15.0f;
       float m_scaleDelta  = 0.5f;
 
+      /** Ticks a running lightmap bake every frame until it is applied. See EditorLightmapSettingsComponent. */
+      void RegisterLightmapBake(const std::shared_ptr<class EditorLightmapSettingsComponent>& component);
+
      private:
+      /** Lightmap bakes in flight; weak, so a bake dies with the scene that owns its component. */
+      std::vector<std::weak_ptr<class EditorLightmapSettingsComponent>> m_lightmapBakes;
+
       // Internal states.
       bool m_onQuit      = false;
       float m_deltaTime  = 0.0f;

@@ -759,6 +759,23 @@ namespace ToolKit
         glEnableVertexAttribArray(5);
         glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, sizeof(SkinVertex), (void*) (uintptr_t) offset);
       }
+      else if (mesh->m_vertexLayout == VertexLayout::LightmapMesh)
+      {
+        // Vertex attributes 0..3, then the lightmap uv at 6. Locations 4 and 5 stay the skinning
+        // pair, unused here; a disabled attribute reads its constant default, which the vertex
+        // shader never looks at for a mesh that is not skinned.
+        const GLsizei stride = sizeof(LightmapVertex);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (void*) (uintptr_t) 0);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (void*) (uintptr_t) 12);
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (void*) (uintptr_t) 24);
+        glEnableVertexAttribArray(3);
+        glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, stride, (void*) (uintptr_t) 32);
+        glEnableVertexAttribArray(6);
+        glVertexAttribPointer(6, 2, GL_FLOAT, GL_FALSE, stride, (void*) (uintptr_t) 48);
+      }
       else // VertexLayout::Mesh (default)
       {
         GLuint offset = 0;

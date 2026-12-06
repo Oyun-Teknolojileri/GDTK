@@ -18,6 +18,8 @@
 #include <EnvironmentComponent.h>
 #include <FileManager.h>
 #include <LightProbeVolumeComponent.h>
+#include <LightmapComponent.h>
+#include <LightmapSettingsComponent.h>
 #include <Material.h>
 #include <Mesh.h>
 #include <PhysicsBodyComponent.h>
@@ -987,6 +989,43 @@ namespace ToolKit
             {
               editor->SetStatusMsg(g_statusFailed);
               TK_WRN("Light Probe Volume Component already exists.");
+            }
+          }
+
+          if (ImGui::MenuItem("Lightmap Component"))
+          {
+            // Optional: the lightmap bake adds one to every static mesh by itself. Adding it by hand
+            // is how an entity gets its LightmapScale before the first bake (0 keeps it out).
+            if (ntt->GetComponentFast<LightmapComponent>() == nullptr)
+            {
+              ntt->AddComponent<LightmapComponent>();
+              componentAdded = true;
+              editor->SetStatusMsg(g_successStr);
+            }
+            else
+            {
+              editor->SetStatusMsg(g_statusFailed);
+              TK_WRN("Lightmap Component already exists.");
+            }
+          }
+
+          if (ImGui::MenuItem("Lightmap Settings Component"))
+          {
+            if (ntt->GetComponentFast<LightmapSettingsComponent>() == nullptr)
+            {
+              ComponentPtr settings = MakeNewPtrCasted<Component>(LightmapSettingsComponent::StaticClass()->Name);
+              if (settings == nullptr)
+              {
+                settings = MakeNewPtr<LightmapSettingsComponent>();
+              }
+              ntt->AddComponent(settings);
+              componentAdded = true;
+              editor->SetStatusMsg(g_successStr);
+            }
+            else
+            {
+              editor->SetStatusMsg(g_statusFailed);
+              TK_WRN("Lightmap Settings Component already exists.");
             }
           }
 

@@ -601,6 +601,34 @@ namespace ToolKit
     }
   }
 
+  // LightmapMesh
+  //////////////////////////////////////////
+
+  TKDefineClass(LightmapMesh, Mesh);
+
+  // The GL and Vulkan vertex layouts hard code these offsets: pos 0, norm 12, tex 24, tan 32, uv2 48.
+  static_assert(sizeof(Vertex) == 48, "Vertex layout changed, update the LightmapMesh attribute offsets.");
+  static_assert(sizeof(LightmapVertex) == 56, "LightmapVertex layout changed, update its attribute offsets.");
+
+  LightmapMesh::LightmapMesh() : Mesh() { m_vertexLayout = VertexLayout::LightmapMesh; }
+
+  LightmapMesh::~LightmapMesh() { UnInit(); }
+
+  int LightmapMesh::GetVertexSize() const { return sizeof(LightmapVertex); }
+
+  const void* LightmapMesh::GetClientVertexData() const
+  {
+    return m_lightmapVertices.empty() ? nullptr : m_lightmapVertices.data();
+  }
+
+  size_t LightmapMesh::GetClientVertexCount() const { return m_lightmapVertices.size(); }
+
+  void LightmapMesh::ClearClientVertexData()
+  {
+    m_lightmapVertices.clear();
+    m_clientSideVertices.clear();
+  }
+
   // SkinMesh
   //////////////////////////////////////////
 

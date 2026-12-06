@@ -17,8 +17,9 @@
 #include <Drawable.h>
 #include <GradientSky.h>
 #include <LightProbe.h>
-#include <ReflectionProbe.h>
+#include <LightmapSettingsComponent.h>
 #include <Mesh.h>
+#include <ReflectionProbe.h>
 #include <Surface.h>
 
 namespace ToolKit
@@ -147,6 +148,20 @@ namespace ToolKit
         if (ImGui::MenuItem(ICON_FA_CUBE " Light Probe"))
         {
           createdEntity = MakeNewPtr<LightProbe>();
+        }
+
+        if (ImGui::MenuItem(ICON_FA_CUBE " Lightmap Baker"))
+        {
+          // A plain entity with the scene's lightmap settings; through the factory, so the editor
+          // gets the subclass with the Bake button.
+          EntityPtr baker       = MakeNewPtr<Entity>();
+          ComponentPtr settings = MakeNewPtrCasted<Component>(LightmapSettingsComponent::StaticClass()->Name);
+          if (settings == nullptr)
+          {
+            settings = MakeNewPtr<LightmapSettingsComponent>();
+          }
+          baker->AddComponent(settings);
+          createdEntity = baker;
         }
 
         if (ImGui::MenuItem(ICON_FA_CIRCLE " Reflection Probe"))

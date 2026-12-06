@@ -18,7 +18,10 @@
 #include "Bvh.h"
 #include "Common/PlatformHelper.h"
 #include "FileManager.h"
+#include "GpuPathTracer.h"
+#include "Image.h"
 #include "LightProbeBake.h"
+#include "LightmapBake.h"
 #include "Logger.h"
 #include "PathTracer.h"
 #include "ProbeRefine.h"
@@ -783,6 +786,16 @@ namespace ToolKit
       printf("  --root <dir>       Resource root of the project (its Resources folder).\n");
       printf("  --scene <path>     Scene file, relative to the resource root.\n");
       printf("  --out <path>       Output .pbs brick pool path, relative to the resource root.\n");
+      printf("  --lightmap <path>  Bake the scene's lightmaps into this .lmp instead of a probe volume.\n");
+      printf("  --tpu <n>          Lightmap texels per world unit. Default 5.\n");
+      printf("  --lm-atlas <n>     Lightmap atlas side. Default 1024.\n");
+      printf("  --lm-samples <n>   Paths per lightmap texel. Default 128.\n");
+      printf("  --lm-bounces <n>   Bounces per lightmap path. Default 3.\n");
+      printf("  --lm-denoise <n>   Lightmap denoise iterations. Default 2.\n");
+      printf("  --lm-png <prefix>  Also write each atlas as <prefix><index>.png, tone mapped.\n");
+      printf("  --lm-apply         Link the entities to the bake and save the scene.\n");
+      printf("  --cpu              Trace the lightmaps on the CPU. By default an OpenGL 4.3 compute tracer\n");
+      printf("                     runs them on the GPU, falling back to the CPU when there is none.\n");
       printf("  --res <x,y,z>      Probes per axis, rounded up to whole 8 probe bricks. Default 8,4,8.\n");
       printf("  --spacing <m>      Probe spacing in world units, kept exactly: the box grows around its\n");
       printf("                     centre to whole 8 probe bricks at it. Overrides --res.\n");
@@ -969,6 +982,147 @@ namespace ToolKit
     }
   } // namespace
 
+  /** Writes atlas `index` of `data` as a tone mapped PNG, for a look at the bake without the editor. */
+  void WriteLightmapPreview(const LightmapData& data, size_t index, const String& file)
+  {
+    const size_t texels = data.AtlasTexels();
+    std::vector<ubyte> rgb(texels * 3);
+    for (size_t i = 0; i < texels; ++i)
+    {
+      for (int c = 0; c < 3; ++c)
+      {
+        // Reinhard and the sRGB curve: the stored value is E / pi, which for a white surface is
+        // the reflected radiance the frame would show before exposure.
+        const float linear = ProbeFloatFromHalf(data.atlases[index][i * 4 + c]);
+        const float mapped = linear / (1.0f + linear);
+        const float srgb   = mapped <= 0.0031308f ? mapped * 12.92f : 1.055f * std::pow(mapped, 1.0f / 2.4f) - 0.055f;
+        rgb[i * 3 + c]     = (ubyte) glm::clamp(srgb * 255.0f + 0.5f, 0.0f, 255.0f);
+      }
+    }
+
+    WritePNG(file, (int) data.atlasWidth, (int) data.atlasHeight, 3, rgb.data(), (int) data.atlasWidth * 3);
+  }
+
+  int RunLightmapBake(const LightProbeBake::LightmapBakeRequest& baseRequest,
+                      const String& resourceRoot,
+                      const String& file,
+                      const String& pngPrefix,
+                      bool apply,
+                      bool useGpu,
+                      const ScenePtr& scene)
+  {
+    LightProbeBake::LightmapBakeRequest request = baseRequest;
+
+    // The GPU tracer needs a real GL 4.3 context. The engine itself runs on the null backend with
+    // SDL's dummy video driver, which has no GL, so the hint is lifted for this context only; an
+    // SDL_VIDEODRIVER set in the environment still wins (offscreen, for a box without a display).
+    LightProbeBake::GpuBakeContext gpuContext;
+    if (useGpu)
+    {
+      SDL_SetHint(SDL_HINT_VIDEODRIVER, nullptr);
+
+      String gpuError;
+      if (gpuContext.Create(gpuError))
+      {
+        request.gpu = &gpuContext;
+      }
+      else
+      {
+        printf("[ProbeBake] no GPU tracer (%s), tracing on the CPU.\n", gpuError.c_str());
+      }
+    }
+    request.onProgress = [](float progress, const char* step) -> void
+    {
+      static int lastPercent = -1;
+      const int percent      = (int) (progress * 100.0f);
+      if (percent != lastPercent && percent % 10 == 0)
+      {
+        lastPercent = percent;
+        printf("[ProbeBake] %s %d%%\n", step, percent);
+      }
+    };
+
+    LightProbeBake::LightmapBakeJob job;
+    String error;
+    if (!LightProbeBake::PrepareLightmapBake(request, job, error))
+    {
+      printf("[ProbeBake] lightmap bake refused: %s\n", error.c_str());
+      return 1;
+    }
+
+    printf("[ProbeBake] lightmapping %zu entities over %zu meshes (%u prefab entities skipped)\n",
+           job.instances.size(),
+           job.meshes.size(),
+           job.skippedPrefabEntities);
+
+    LightmapData data;
+    LightProbeBake::LightmapBakeStats stats;
+    if (!LightProbeBake::BakeLightmaps(job, request, data, stats, error))
+    {
+      printf("[ProbeBake] lightmap bake failed: %s\n", error.c_str());
+      return 1;
+    }
+
+    const String absolute = std::filesystem::path(file).is_absolute() ? file : ConcatPaths({resourceRoot, file});
+    if (!SaveLightmapData(absolute, data))
+    {
+      printf("[ProbeBake] '%s' could not be written.\n", absolute.c_str());
+      return 1;
+    }
+
+    printf("[ProbeBake] wrote '%s': %u atlases of %ux%u, %zu texels, %.2f texels per unit, %.1f s on %s\n",
+           absolute.c_str(),
+           stats.atlases,
+           stats.atlasSize.x,
+           stats.atlasSize.y,
+           stats.coveredTexels,
+           stats.texelsPerUnit,
+           stats.seconds,
+           stats.device.c_str());
+
+    if (!pngPrefix.empty())
+    {
+      for (size_t a = 0; a < data.atlases.size(); ++a)
+      {
+        const String png = pngPrefix + std::to_string(a) + ".png";
+        WriteLightmapPreview(data, a, png);
+        printf("[ProbeBake] preview '%s'\n", png.c_str());
+      }
+    }
+
+    // Round trip: what the runtime will read.
+    LightmapData reread;
+    if (!LoadLightmapData(absolute, reread) || reread.atlases.size() != data.atlases.size() ||
+        reread.unwraps.size() != data.unwraps.size())
+    {
+      printf("[ProbeBake] the written lightmap does not read back.\n");
+      return 1;
+    }
+
+    if (apply)
+    {
+      // The component stores the path relative to the Resources folder when it is inside it.
+      String stored = absolute;
+      String root   = resourceRoot;
+      NormalizePathInplace(stored);
+      NormalizePathInplace(root);
+      if (stored.rfind(root, 0) == 0)
+      {
+        stored = stored.substr(root.size());
+        while (!stored.empty() && (stored[0] == '/' || stored[0] == '\\'))
+        {
+          stored.erase(0, 1);
+        }
+      }
+
+      LightProbeBake::ApplyLightmapBake(job, stored);
+      scene->Save(false);
+      printf("[ProbeBake] linked %zu entities to '%s' and saved the scene.\n", job.instances.size(), stored.c_str());
+    }
+
+    return 0;
+  }
+
   int ProbeBakeMain(int argc, char* argv[])
   {
     String resourceRoot;
@@ -1017,6 +1171,13 @@ namespace ToolKit
 
     /** Probe spacing to bake at; zero keeps --res. */
     float spacing = 0.0f;
+
+    /** --lightmap: bakes the scene's lightmaps into this file instead of a probe volume. */
+    String lightmapFile;
+    String lightmapPng;
+    bool lightmapApply = false;
+    bool lightmapGpu   = true;
+    LightProbeBake::LightmapBakeRequest lightmapRequest;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -1358,6 +1519,62 @@ namespace ToolKit
         }
         inspectFile = value;
       }
+      else if (flag == "--lightmap")
+      {
+        const char* value = next("--lightmap");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        lightmapFile = value;
+      }
+      else if (flag == "--tpu" || flag == "--lm-atlas" || flag == "--lm-samples" || flag == "--lm-bounces" ||
+               flag == "--lm-denoise")
+      {
+        const char* value = next(flag.c_str());
+        if (value == nullptr)
+        {
+          return 1;
+        }
+
+        if (flag == "--tpu")
+        {
+          lightmapRequest.texelsPerUnit = (float) std::atof(value);
+        }
+        else if (flag == "--lm-atlas")
+        {
+          lightmapRequest.atlasSize = (uint) std::atoi(value);
+        }
+        else if (flag == "--lm-samples")
+        {
+          lightmapRequest.samples = std::atoi(value);
+        }
+        else if (flag == "--lm-bounces")
+        {
+          lightmapRequest.bounces = std::atoi(value);
+        }
+        else
+        {
+          lightmapRequest.denoise = std::atoi(value);
+        }
+      }
+      else if (flag == "--lm-png")
+      {
+        const char* value = next("--lm-png");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        lightmapPng = value;
+      }
+      else if (flag == "--lm-apply")
+      {
+        lightmapApply = true;
+      }
+      else if (flag == "--cpu")
+      {
+        lightmapGpu = false;
+      }
       else
       {
         printf("Unknown argument '%s'.\n", flag.c_str());
@@ -1472,7 +1689,7 @@ namespace ToolKit
     }
 
     if (resourceRoot.empty() || sceneFile.empty() ||
-        (outFile.empty() && picks.empty() && placements.empty() && whereNames.empty()))
+        (outFile.empty() && lightmapFile.empty() && picks.empty() && placements.empty() && whereNames.empty()))
     {
       PrintUsage();
       return 1;
@@ -1562,6 +1779,18 @@ namespace ToolKit
 
       hidden->SetVisibility(false, true);
       printf("[ProbeBake] left '%s' out of the bake.\n", name.c_str());
+    }
+
+    if (!lightmapFile.empty())
+    {
+      lightmapRequest.scene = scene.get();
+      return RunLightmapBake(lightmapRequest,
+                             resourceRoot,
+                             lightmapFile,
+                             lightmapPng,
+                             lightmapApply,
+                             lightmapGpu,
+                             scene);
     }
 
     if (!whereNames.empty())

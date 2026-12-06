@@ -17,12 +17,14 @@
   layout(location = 1) in vec3 vNormal;
   layout(location = 2) in vec2 vTexture;
   layout(location = 3) in vec4 vTangent;
+  layout(location = 6) in vec2 vLightmapUV; // LightmapMesh only; see perDraw._lightmapParams.
 
   TK_LOC(0) out vec3 v_worldPos;
   TK_LOC(1) out vec3 v_worldNormal;
   TK_LOC(3) out float v_viewDepth;
   TK_LOC(2) out highp vec2 v_texture;
-  TK_LOC(4) out highp mat3 TBN;
+  TK_LOC(4) out highp mat3 TBN; // Takes locations 4, 5 and 6.
+  TK_LOC(7) out highp vec2 v_lightmapUV;
 
     void main()
     {
@@ -66,6 +68,7 @@
       v_worldPos = worldPos.xyz;
       v_viewDepth = (camera.view * worldPos).z;
       v_texture = vTexture;
+      v_lightmapUV = vLightmapUV * perDraw._lightmapScaleOffset.xy + perDraw._lightmapScaleOffset.zw;
       gl_Position = camera.projectionView * worldPos;
     }
 	-->

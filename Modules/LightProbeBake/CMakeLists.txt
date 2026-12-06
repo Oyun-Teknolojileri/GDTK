@@ -1,4 +1,8 @@
-# LightProbeBake -- CPU path traced light probe baker.
+# LightProbeBake -- path traced light probe and lightmap baker.
+#
+# The probe bake traces on the CPU. The lightmap bake traces on the GPU through an OpenGL 4.3
+# compute context of its own (Source/GpuPathTracer.*, loaded through SDL, independent of the
+# engine's GL 3.3 / GLES loader) and falls back to the CPU tracer when no such context exists.
 #
 # A STATIC library linked into Editor and Packer, never into a game and never into the web
 # build: a shipped game only samples the baked coefficients, and the wasm should not carry a
@@ -12,8 +16,20 @@ file(GLOB_RECURSE LIGHT_PROBE_BAKE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/Source/*.cpp
 )
 
+# xatlas (MIT, vendored unmodified) generates the lightmap uv set. Built without the engine's
+# precompiled header: it is plain C++ and must not see the engine's macros.
+set(LIGHT_PROBE_BAKE_XATLAS ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/xatlas/xatlas.cpp)
+# XA_MULTITHREADED=0: by default every xatlas::Atlas starts a worker pool of its own, and the bake
+# holds one atlas per mesh while it packs, which reached two thousand idle threads on a 190 mesh
+# scene. The bake runs the meshes in parallel on the engine's pool instead.
+set_source_files_properties(${LIGHT_PROBE_BAKE_XATLAS} PROPERTIES
+  SKIP_PRECOMPILE_HEADERS ON
+  COMPILE_DEFINITIONS XA_MULTITHREADED=0
+)
+
 add_library(LightProbeBake STATIC
   ${LIGHT_PROBE_BAKE_SOURCES}
+  ${LIGHT_PROBE_BAKE_XATLAS}
 )
 
 target_include_directories(LightProbeBake PUBLIC
@@ -49,7 +65,8 @@ if(NOT MSVC)
   )
 endif()
 
-target_link_libraries(LightProbeBake PUBLIC ToolKit)
+# SDL2: GpuBakeContext creates the hidden window and the GL 4.3 context the GPU tracer runs on.
+target_link_libraries(LightProbeBake PUBLIC ToolKit SDL2)
 
 # Output naming follows the other modules:
 #   Windows Debug:   LightProbeBaked.lib      Unix Debug:   libLightProbeBaked.a
@@ -64,8 +81,10 @@ set_target_properties(LightProbeBake PROPERTIES
 # ---------------------------------------------------------------------------
 # ProbeBake -- headless command line front end.
 #
-# Boots the engine with the null backend (no window, no GPU) so a CI box can refresh a stale
-# bake. The editor calls Bake() in process instead of shelling out to this.
+# Boots the engine with the null backend (no window) so a CI box can refresh a stale bake. The
+# editor calls Bake() in process instead of shelling out to this. --lightmap opens a hidden GL 4.3
+# context for the GPU tracer unless --cpu is given; SDL_VIDEODRIVER=offscreen serves a box with no
+# display.
 # ---------------------------------------------------------------------------
 add_executable(ProbeBake
   ${CMAKE_CURRENT_SOURCE_DIR}/Tools/ProbeBakeMain.cpp
