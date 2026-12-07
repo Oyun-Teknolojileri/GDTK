@@ -586,7 +586,9 @@ namespace ToolKit
                                  &val,
                                  var->m_hint.increment,
                                  var->m_hint.rangeMin,
-                                 var->m_hint.rangeMax))
+                                 var->m_hint.rangeMax,
+                                 "%.3f",
+                                 ImGuiSliderFlags_AlwaysClamp))
             {
               if (!var->m_hint.waitForTheEndOfInput)
               {
@@ -612,13 +614,17 @@ namespace ToolKit
           static int lastVal = 0;
           int val            = var->m_hint.waitForTheEndOfInput && lastValActive ? lastVal : var->GetVar<int>();
 
+          // AlwaysClamp on every ranged widget: ImGui clamps a drag to the range, but a value typed in
+          // after a Ctrl+click or a double click is not clamped without it, which let a 0..3 field hold 4.
           if (var->m_hint.isRangeLimited)
           {
             if (ImGui::DragInt(var->m_name.c_str(),
                                &val,
                                var->m_hint.increment,
                                static_cast<int>(var->m_hint.rangeMin),
-                               static_cast<int>(var->m_hint.rangeMax)))
+                               static_cast<int>(var->m_hint.rangeMax),
+                               "%d",
+                               ImGuiSliderFlags_AlwaysClamp))
             {
               if (!var->m_hint.waitForTheEndOfInput)
               {
@@ -657,7 +663,9 @@ namespace ToolKit
                                   &val[0],
                                   var->m_hint.increment,
                                   var->m_hint.rangeMin,
-                                  var->m_hint.rangeMax))
+                                  var->m_hint.rangeMax,
+                                  "%.3f",
+                                  ImGuiSliderFlags_AlwaysClamp))
             {
               if (!var->m_hint.waitForTheEndOfInput)
               {
@@ -704,7 +712,9 @@ namespace ToolKit
                                   &val[0],
                                   var->m_hint.increment,
                                   var->m_hint.rangeMin,
-                                  var->m_hint.rangeMax))
+                                  var->m_hint.rangeMax,
+                                  "%.3f",
+                                  ImGuiSliderFlags_AlwaysClamp))
             {
               if (!var->m_hint.waitForTheEndOfInput)
               {
@@ -751,7 +761,9 @@ namespace ToolKit
                                   &val[0],
                                   var->m_hint.increment,
                                   var->m_hint.rangeMin,
-                                  var->m_hint.rangeMax))
+                                  var->m_hint.rangeMax,
+                                  "%.3f",
+                                  ImGuiSliderFlags_AlwaysClamp))
             {
               if (!var->m_hint.waitForTheEndOfInput)
               {
