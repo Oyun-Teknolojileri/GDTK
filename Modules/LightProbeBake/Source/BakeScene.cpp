@@ -7,6 +7,7 @@
 
 #include "BakeScene.h"
 
+#include "Camera.h"
 #include "DirectionComponent.h"
 #include "EnvironmentComponent.h"
 #include "FileManager.h"
@@ -276,6 +277,11 @@ namespace ToolKit
       }
     } // namespace
 
+    bool IsBakeGeometry(Entity* entity)
+    {
+      return entity != nullptr && !entity->IsA<Camera>() && !entity->IsA<Light>();
+    }
+
     bool BuildBakeScene(Scene* scene, BakeScene& out, String& error)
     {
       out = BakeScene {};
@@ -297,7 +303,7 @@ namespace ToolKit
       for (const EntityPtr& entityPtr : scene->GetEntities())
       {
         Entity* entity = entityPtr.get();
-        if (entity == nullptr || !entity->IsVisible())
+        if (entity == nullptr || !entity->IsVisible() || !IsBakeGeometry(entity))
         {
           continue;
         }

@@ -136,6 +136,17 @@ namespace ToolKit
       std::function<void(size_t)> onProgress = nullptr;
     };
 
+    /** What the device did, summed over every call of a tracer, for the bake log. */
+    struct GpuTraceStats
+    {
+      /** GPU time of the dispatches, from the device's timer. */
+      double gpuSeconds = 0.0;
+
+      /** The longest dispatch. */
+      double longest    = 0.0;
+      size_t dispatches = 0;
+    };
+
     /**
      * Compute shader path tracer. On a GL context every method expects the GpuBakeContext it was
      * initialized with to be current on the calling thread, the destructor included.
@@ -182,12 +193,24 @@ namespace ToolKit
       /** The device's name and API, for the log. */
       const String& DeviceName() const { return m_deviceName; }
 
+      /** Totals over every call since Init. */
+      const GpuTraceStats& Stats() const { return m_stats; }
+
       /** Frees every device object. Called by the destructor too. */
       void Release();
 
      private:
       std::unique_ptr<GpuTraceDevice> m_device;
       String m_deviceName;
+
+      /**
+       * Seconds one sample of one item took on the device, kept between calls; zero before the first.
+       * A lightmap bake traces atlas by atlas and a probe refinement region by region; starting every
+       * call from small dispatches again spent most of each one on the wait behind every dispatch.
+       */
+      double m_texelRate = 0.0;
+      double m_probeRate = 0.0;
+      GpuTraceStats m_stats;
     };
 
     /**

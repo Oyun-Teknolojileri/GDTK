@@ -1646,7 +1646,13 @@ need a rebake to look right, only to bounce right.
   The shader text is embedded for GL by `CMake/EmbedShaderText.cmake`. The editor creates the context
   on the frame thread and the bake worker makes it current (a no-op for Vulkan); dispatches are sized
   by GPU timer queries (wall time would count the editor's frames too) to 30 ms on a GPU that drives
-  a display and 250 ms on one that does not (`GpuDisplayDispatchSeconds` / `GpuHeadlessDispatchSeconds`).
+  a display and 100 ms on one that does not (`GpuDisplayDispatchSeconds` / `GpuHeadlessDispatchSeconds`),
+  from the measured cost of one sample of one item, growing at most twofold per dispatch so a heavier
+  atlas or region can not run into the 2 s TDR reset. The rate carries over between calls, so atlases
+  and refinement regions start at full size, and a lightmap atlas filters on the CPU while the next one
+  traces. The lightmap bake logs per atlas wall time against GPU time. `IsBakeGeometry` (`BakeScene.h`)
+  keeps cameras and lights out of every bake: the editor gives them gizmo meshes, and an `EditorCamera`
+  frustum walled the scene in and made editor bakes forty times slower than the same scene from disk.
   Node layout is the CPU tree with both child boxes in the parent, nearer child first, stack in shared
   memory, work groups of 32 (wave32 on RDNA). On a Radeon 660M against a Ryzen 5 7535HS it traces a
   2.4 M texel, 128 sample scene in 44 s against 151 s; the BVH leaf size moved from 8 to 2 in the same

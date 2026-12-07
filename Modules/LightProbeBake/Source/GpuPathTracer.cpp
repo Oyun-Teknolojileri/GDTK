@@ -52,15 +52,16 @@ namespace ToolKit
       constexpr size_t MinChunk                  = 1024;
       constexpr size_t MaxChunk                  = 262144;
 
-      /** Samples one invocation takes per dispatch. */
+      /** Samples one invocation takes per dispatch, before the timing has seen one. */
       constexpr int SamplesPerPass               = 4;
 
       /**
-       * Most samples a probe dispatch may take. A refinement region is a few thousand probes, too few
-       * to fill the GPU, so its dispatches would each be a fraction of a millisecond with a wait
-       * behind every one; TraceProbes grows the samples per dispatch instead, up to this.
+       * Most samples a dispatch may take. A refinement region is a few thousand probes and a lightmap
+       * atlas a few hundred thousand texels, too few to fill a dispatch of the target length at
+       * SamplesPerPass, so the dispatches would be short with a wait behind every one and the GPU
+       * idle half the time; the samples per dispatch grow instead, up to this.
        */
-      constexpr int MaxProbeSamplesPerPass       = 256;
+      constexpr int MaxSamplesPerPass            = 256;
 
       /** Scene buffer slots, the shader's binding points. */
       enum Binding : uint
@@ -889,6 +890,76 @@ namespace ToolKit
       return m_device->Upload(data, error);
     }
 
+    namespace
+    {
+      /**
+       * Sizes the dispatches from the measured cost of one sample of one item. Both the items and
+       * the samples of the next dispatch follow from that rate, and neither may more than double
+       * from one dispatch to the next: a chunk that doubled while its samples doubled too made one
+       * dispatch four times longer than the last, and an atlas or region heavier than the one before
+       * pushed that past the two seconds after which Windows resets the GPU (TDR, "device lost").
+       */
+      struct DispatchSizer
+      {
+        double target   = 0.0;
+        double rate     = 0.0;
+        size_t chunk    = 0;
+        int perPass     = 0;
+        size_t capacity = 0;
+
+        void Start(double targetSeconds, double knownRate, size_t itemCapacity)
+        {
+          target   = targetSeconds;
+          rate     = knownRate;
+          capacity = itemCapacity;
+          chunk    = glm::min(InitialChunk, capacity);
+          perPass  = SamplesPerPass;
+          if (rate > 0.0)
+          {
+            chunk   = Items(capacity);
+            perPass = Samples(chunk, MaxSamplesPerPass);
+          }
+        }
+
+        /** Items a SamplesPerPass dispatch takes at the rate, at most `limit`. */
+        size_t Items(size_t limit) const
+        {
+          const double items = target / (rate * (double) SamplesPerPass);
+          const size_t most  = glm::max(glm::min(limit, capacity), (size_t) 1);
+          const size_t least = glm::min(MinChunk, most);
+          return glm::clamp((size_t) glm::min(items, (double) most), least, most);
+        }
+
+        /** Samples a dispatch over `count` items takes at the rate, at most `limit`. */
+        int Samples(size_t count, int limit) const
+        {
+          const double samples = target / (rate * (double) count);
+          return glm::clamp((int) glm::min(samples, (double) MaxSamplesPerPass), 1, limit);
+        }
+
+        /** Learns from a dispatch of `count` items and `samples` samples that took `seconds`. */
+        void Measured(size_t count, int samples, double seconds)
+        {
+          if (seconds <= 0.0 || count == 0 || samples <= 0)
+          {
+            return;
+          }
+          rate    = seconds / ((double) count * (double) samples);
+          perPass = Samples(count, glm::min(perPass * 2, MaxSamplesPerPass));
+        }
+
+        /** Items of the next chunk after a chunk of `count` items, and the samples that fit them. */
+        void NextChunk(size_t count)
+        {
+          if (rate > 0.0)
+          {
+            chunk   = Items(count * 2);
+            perPass = Samples(chunk, glm::min(perPass * 2, MaxSamplesPerPass));
+          }
+        }
+      };
+    } // namespace
+
     bool GpuPathTracer::Trace(const std::vector<GpuTexel>& texels,
                               const GpuTraceParams& params,
                               std::vector<Vec4>& out,
@@ -919,14 +990,14 @@ namespace ToolKit
         return false;
       }
 
-      const double target = device.TargetDispatchSeconds();
-      const int samples   = glm::max(params.samples, 1);
-      size_t chunk        = glm::min(InitialChunk, capacity);
+      const int samples = glm::max(params.samples, 1);
+      DispatchSizer sizer;
+      sizer.Start(device.TargetDispatchSeconds(), m_texelRate, capacity);
       std::vector<Vec4> readback;
 
       for (size_t offset = 0; offset < texels.size();)
       {
-        const size_t count = glm::min(chunk, texels.size() - offset);
+        const size_t count = glm::min(sizer.chunk, texels.size() - offset);
         if (!device.WriteItems(texels.data() + offset, count, error))
         {
           return false;
@@ -934,13 +1005,17 @@ namespace ToolKit
 
         // Validity first: it also clears the accumulator for this chunk.
         double seconds = 0.0;
-        double slowest = 0.0;
         if (!device.Dispatch(GpuKernel::Validity, (uint) count, 0, 0, seconds, error))
         {
           return false;
         }
+        m_stats.gpuSeconds += seconds;
+        m_stats.longest     = glm::max(m_stats.longest, seconds);
+        ++m_stats.dispatches;
 
-        for (int base = 0; base < samples; base += SamplesPerPass)
+        // The seeds follow the sample index, so how the samples are split over dispatches does not
+        // change the result.
+        for (int base = 0; base < samples;)
         {
           if (params.cancel != nullptr && params.cancel->load())
           {
@@ -948,12 +1023,16 @@ namespace ToolKit
             return false;
           }
 
-          const uint taken = (uint) glm::min(SamplesPerPass, samples - base);
-          if (!device.Dispatch(GpuKernel::Trace, (uint) count, (uint) base, taken, seconds, error))
+          const int taken = glm::min(sizer.perPass, samples - base);
+          if (!device.Dispatch(GpuKernel::Trace, (uint) count, (uint) base, (uint) taken, seconds, error))
           {
             return false;
           }
-          slowest = glm::max(slowest, seconds);
+          m_stats.gpuSeconds += seconds;
+          m_stats.longest     = glm::max(m_stats.longest, seconds);
+          ++m_stats.dispatches;
+          sizer.Measured(count, taken, seconds);
+          base += taken;
         }
 
         readback.resize(count);
@@ -974,15 +1053,10 @@ namespace ToolKit
         {
           params.onProgress(offset);
         }
-
-        // Grow or shrink the next chunk so its slowest dispatch lands near the target.
-        if (slowest > 0.0)
-        {
-          const double scale = glm::clamp(target / slowest, 0.5, 2.0);
-          chunk              = glm::clamp((size_t) ((double) chunk * scale), MinChunk, capacity);
-        }
+        sizer.NextChunk(count);
       }
 
+      m_texelRate = sizer.rate;
       return true;
     }
 
@@ -1017,23 +1091,20 @@ namespace ToolKit
         return false;
       }
 
-      const double target = device.TargetDispatchSeconds();
-      const int samples   = glm::max(params.samples, 1);
-      size_t chunk        = glm::min(InitialChunk, capacity);
+      const int samples = glm::max(params.samples, 1);
+      DispatchSizer sizer;
+      sizer.Start(device.TargetDispatchSeconds(), m_probeRate, capacity);
 
       for (size_t offset = 0; offset < probes.size();)
       {
-        const size_t count = glm::min(chunk, probes.size() - offset);
+        const size_t count = glm::min(sizer.chunk, probes.size() - offset);
         if (!device.WriteItems(probes.data() + offset, count, error))
         {
           return false;
         }
 
-        double slowest = 0.0;
-
         // The seeds follow the sample index, not the dispatch, so how the samples are split over
         // dispatches does not change the result.
-        int perPass    = SamplesPerPass;
         for (int base = 0; base < samples;)
         {
           if (params.cancel != nullptr && params.cancel->load())
@@ -1042,7 +1113,7 @@ namespace ToolKit
             return false;
           }
 
-          const int taken = glm::min(perPass, samples - base);
+          const int taken = glm::min(sizer.perPass, samples - base);
 
           // Sample base zero clears the accumulator, so the buffer needs no separate reset.
           double seconds  = 0.0;
@@ -1050,14 +1121,11 @@ namespace ToolKit
           {
             return false;
           }
-          slowest  = glm::max(slowest, seconds * (double) SamplesPerPass / (double) taken);
-          base    += taken;
-
-          // A short dispatch is mostly the wait behind it: take more samples in the next one.
-          if (seconds < target * 0.25)
-          {
-            perPass = glm::min(perPass * 2, MaxProbeSamplesPerPass);
-          }
+          m_stats.gpuSeconds += seconds;
+          m_stats.longest     = glm::max(m_stats.longest, seconds);
+          ++m_stats.dispatches;
+          sizer.Measured(count, taken, seconds);
+          base += taken;
         }
 
         if (!device.ReadSh(out.data() + offset * GpuProbeShFloats, count, error))
@@ -1070,18 +1138,20 @@ namespace ToolKit
         {
           params.onProgress(offset);
         }
-
-        if (slowest > 0.0)
-        {
-          const double scale = glm::clamp(target / slowest, 0.5, 2.0);
-          chunk              = glm::clamp((size_t) ((double) chunk * scale), MinChunk, capacity);
-        }
+        sizer.NextChunk(count);
       }
 
+      m_probeRate = sizer.rate;
       return true;
     }
 
-    void GpuPathTracer::Release() { m_device = nullptr; }
+    void GpuPathTracer::Release()
+    {
+      m_device    = nullptr;
+      m_texelRate = 0.0;
+      m_probeRate = 0.0;
+      m_stats     = GpuTraceStats();
+    }
 
     ////////////////////////////////////////
     // SharedGpuTracer

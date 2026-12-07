@@ -123,11 +123,12 @@ namespace ToolKit
     constexpr double GpuDisplayDispatchSeconds  = 0.03;
 
     /**
-     * Wall time a dispatch takes on a GPU that drives no display. Nobody waits for it, so it may run
-     * longer and lose less to the wait between dispatches; Windows still resets a GPU whose command
-     * runs for two seconds (TDR), so it stays far below that.
+     * Wall time a dispatch takes on a GPU that drives no display. Nobody waits for it, but Windows
+     * still resets a GPU whose command runs for two seconds (TDR, "device lost"), and the next
+     * dispatch can be several times heavier than the one it was sized from, so it stays twenty times
+     * below that. The wait between dispatches costs well under a millisecond on Vulkan.
      */
-    constexpr double GpuHeadlessDispatchSeconds = 0.25;
+    constexpr double GpuHeadlessDispatchSeconds = 0.1;
 
     /**
      * Loads Vulkan, lists the GPUs and picks the one to trace on: the most capable (discrete over

@@ -51,6 +51,15 @@ namespace ToolKit
     };
 
     /**
+     * True when the meshes of `entity` are scene geometry a bake traces and lightmaps. A camera or a
+     * light is never geometry: the editor gives them gizmo meshes (an EditorCamera carries its
+     * frustum, out to the far plane), and baking those walled the scene in with a few huge triangles
+     * that every ray had to pass, which made an editor bake forty times slower than the same scene
+     * baked from disk and darkened it.
+     */
+    bool IsBakeGeometry(Entity* entity);
+
+    /**
      * Flattens the visible static meshes of `scene` into `out`.
      * @return False and fills `error` when the scene has nothing to trace.
      */

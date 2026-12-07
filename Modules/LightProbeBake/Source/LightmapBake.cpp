@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <map>
 
 namespace ToolKit
@@ -1145,7 +1146,8 @@ namespace ToolKit
         };
 
         MeshComponent* meshComp = entity->GetComponentFast<MeshComponent>();
-        if (!entity->IsVisible() || meshComp == nullptr || meshComp->GetMeshVal() == nullptr)
+        if (!entity->IsVisible() || !IsBakeGeometry(entity) || meshComp == nullptr ||
+            meshComp->GetMeshVal() == nullptr)
         {
           skip();
           continue;
@@ -1467,10 +1469,24 @@ namespace ToolKit
       GpuSession gpu;
       gpu.Start(request, job.scene);
       stats.device = gpu.tracer != nullptr ? gpu.tracer->DeviceName() : String("CPU");
+      TK_LOG("Lightmap bake: tracing %zu texels over %zu triangles (%zu BVH nodes), %zu lights, %d samples and %d "
+             "bounces on %s.",
+             totalTexels,
+             job.scene.bvh.Triangles().size(),
+             job.scene.bvh.Nodes().size(),
+             job.scene.lights.size(),
+             request.samples,
+             request.bounces,
+             stats.device.c_str());
 
       std::atomic<size_t> done {0};
       std::atomic<size_t> invalid {0};
       out.atlases.resize(atlasCount);
+
+      // The filtering of one atlas runs on the CPU while the next one traces, so the GPU does not sit
+      // idle through every denoise and dilation. At most one atlas waits for its filtering, which
+      // bounds the texel buffers alive at a time to two atlases. Waited for on every way out.
+      std::future<void> filtering;
       for (uint a = 0; a < atlasCount; ++a)
       {
         std::vector<Vec3> color;
@@ -1480,8 +1496,27 @@ namespace ToolKit
         bool traced        = false;
         if (gpu.tracer != nullptr)
         {
+          // Per atlas timing in the log: wall time against the GPU's own time tells a device that is
+          // slow from one that waits.
+          const auto atlasStart          = std::chrono::steady_clock::now();
+          const GpuTraceStats statsStart = gpu.tracer->Stats();
+          const size_t doneStart         = done.load();
+
           String gpuError;
           traced = TraceAtlasGpu(*gpu.tracer, request, a, rasters[a], color, valid, done, total, invalid, gpuError);
+          if (traced)
+          {
+            const GpuTraceStats& statsEnd = gpu.tracer->Stats();
+            TK_LOG("Lightmap bake: atlas %u of %u, %zu texels in %.2f s, %.2f s of it on the GPU in %zu dispatches, "
+                   "the longest %.3f s.",
+                   a + 1,
+                   atlasCount,
+                   done.load() - doneStart,
+                   std::chrono::duration<double>(std::chrono::steady_clock::now() - atlasStart).count(),
+                   statsEnd.gpuSeconds - statsStart.gpuSeconds,
+                   statsEnd.dispatches - statsStart.dispatches,
+                   statsEnd.longest);
+          }
           if (!traced && !Cancelled(request))
           {
             TK_WRN("Lightmap bake: GPU trace failed (%s), the rest goes to the CPU.", gpuError.c_str());
@@ -1495,36 +1530,51 @@ namespace ToolKit
           TraceAtlas(job.scene, request, a, rasters[a], color, valid, done, total, invalid);
         }
 
+        if (filtering.valid())
+        {
+          filtering.get();
+        }
+
         if (Cancelled(request))
         {
           error = "The bake was cancelled.";
           return false;
         }
 
-        Report(request, (float) done.load() / (float) glm::max<size_t>(totalTexels, 1), "Filtering");
-        if (request.denoise > 0)
-        {
-          DenoiseAtlas(request, size, rasters[a], valid, color);
-        }
+        filtering = std::async(
+            std::launch::async,
+            [&request, &rasters, &out, size, a, color = std::move(color), valid = std::move(valid)]() mutable -> void
+            {
+              if (request.denoise > 0)
+              {
+                DenoiseAtlas(request, size, rasters[a], valid, color);
+              }
 
-        const std::vector<ubyte> covered = rasters[a].cover;
-        DilateAtlas(size, valid, color);
+              const std::vector<ubyte> covered = rasters[a].cover;
+              DilateAtlas(size, valid, color);
 
-        std::vector<uint16>& pixels = out.atlases[a];
-        pixels.resize((size_t) size.x * size.y * 4);
-        const uint16 one  = ProbeHalfFromFloat(1.0f);
-        const uint16 zero = ProbeHalfFromFloat(0.0f);
-        for (size_t i = 0; i < color.size(); ++i)
-        {
-          const Vec3 c      = valid[i] ? glm::max(color[i], Vec3(0.0f)) : Vec3(0.0f);
-          pixels[i * 4 + 0] = ProbeHalfFromFloat(c.x);
-          pixels[i * 4 + 1] = ProbeHalfFromFloat(c.y);
-          pixels[i * 4 + 2] = ProbeHalfFromFloat(c.z);
-          pixels[i * 4 + 3] = covered[i] != CoverNone ? one : zero;
-        }
+              std::vector<uint16>& pixels = out.atlases[a];
+              pixels.resize((size_t) size.x * size.y * 4);
+              const uint16 one  = ProbeHalfFromFloat(1.0f);
+              const uint16 zero = ProbeHalfFromFloat(0.0f);
+              for (size_t i = 0; i < color.size(); ++i)
+              {
+                const Vec3 c      = valid[i] ? glm::max(color[i], Vec3(0.0f)) : Vec3(0.0f);
+                pixels[i * 4 + 0] = ProbeHalfFromFloat(c.x);
+                pixels[i * 4 + 1] = ProbeHalfFromFloat(c.y);
+                pixels[i * 4 + 2] = ProbeHalfFromFloat(c.z);
+                pixels[i * 4 + 3] = covered[i] != CoverNone ? one : zero;
+              }
 
-        // The texel buffers of a finished atlas are the bulk of the memory.
-        rasters[a] = TexelBuffers {};
+              // The texel buffers of a finished atlas are the bulk of the memory.
+              rasters[a] = TexelBuffers {};
+            });
+      }
+
+      if (filtering.valid())
+      {
+        Report(request, 1.0f, "Filtering");
+        filtering.get();
       }
 
       stats.seconds       = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
