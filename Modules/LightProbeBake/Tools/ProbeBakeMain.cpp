@@ -796,9 +796,10 @@ namespace ToolKit
       printf("  --lm-denoise <n>   Lightmap denoise iterations. Default 2.\n");
       printf("  --lm-png <prefix>  Also write each atlas as <prefix><index>.png, tone mapped.\n");
       printf("  --lm-apply         Link the entities to the bake and save the scene.\n");
-      printf("  --cpu              Trace the probes and the lightmaps on the CPU. By default an OpenGL 4.3\n");
-      printf("                     compute tracer runs the paths on the GPU, falling back to the CPU when\n");
-      printf("                     there is none.\n");
+      printf("  --cpu              Trace the probes and the lightmaps on the CPU. By default a compute\n");
+      printf("                     tracer runs the paths on the GPU: Vulkan on the most capable, least busy\n");
+      printf("                     GPU, else OpenGL 4.3, else the CPU. TK_GPUBAKE_API=gl|vulkan forces an\n");
+      printf("                     API, TK_GPUBAKE_DEVICE=<name part or index> a Vulkan GPU.\n");
       printf("  --res <x,y,z>      Probes per axis, rounded up to whole 8 probe bricks. Default 8,4,8.\n");
       printf("  --spacing <m>      Probe spacing in world units, kept exactly: the box grows around its\n");
       printf("                     centre to whole 8 probe bricks at it. Overrides --res.\n");
@@ -1113,8 +1114,8 @@ namespace ToolKit
   {
     LightProbeBake::LightmapBakeRequest request = baseRequest;
 
-    // The GPU tracer needs a real GL 4.3 context. The engine itself runs on the null backend with
-    // SDL's dummy video driver, which has no GL, so the hint is lifted for this context only; an
+    // Without Vulkan the GPU tracer needs a real GL 4.3 context. The engine itself runs on the null
+    // backend with SDL's dummy video driver, which has no GL, so the hint is lifted for this context; an
     // SDL_VIDEODRIVER set in the environment still wins (offscreen, for a box without a display).
     LightProbeBake::GpuBakeContext gpuContext;
     if (useGpu)

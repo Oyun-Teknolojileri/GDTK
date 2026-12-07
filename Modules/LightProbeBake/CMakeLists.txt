@@ -27,10 +27,68 @@ set_source_files_properties(${LIGHT_PROBE_BAKE_XATLAS} PROPERTIES
   COMPILE_DEFINITIONS XA_MULTITHREADED=0
 )
 
+# The GPU tracer's shader lives in Shaders/GpuTrace.comp. OpenGL compiles its text at run time, so
+# the build embeds it as a string; Vulkan takes SPIR-V, which glslc from the Vulkan SDK compiles here
+# when it can be found. Without glslc the Vulkan tracer is left out and the bake uses OpenGL.
+set(LIGHT_PROBE_BAKE_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/Shaders/GpuTrace.comp)
+set(LIGHT_PROBE_BAKE_GENERATED ${CMAKE_CURRENT_BINARY_DIR}/Generated)
+file(MAKE_DIRECTORY ${LIGHT_PROBE_BAKE_GENERATED})
+
+add_custom_command(
+  OUTPUT ${LIGHT_PROBE_BAKE_GENERATED}/GpuTraceSource.inl
+  COMMAND ${CMAKE_COMMAND}
+          -DIN=${LIGHT_PROBE_BAKE_SHADER}
+          -DOUT=${LIGHT_PROBE_BAKE_GENERATED}/GpuTraceSource.inl
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/CMake/EmbedShaderText.cmake
+  DEPENDS ${LIGHT_PROBE_BAKE_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/CMake/EmbedShaderText.cmake
+  COMMENT "Embedding GpuTrace.comp"
+  VERBATIM)
+set(LIGHT_PROBE_BAKE_SHADER_OUTPUTS ${LIGHT_PROBE_BAKE_GENERATED}/GpuTraceSource.inl)
+
+find_program(TK_GLSLC glslc HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+if(TK_GLSLC)
+  # name, VALIDITY_PASS, PROBE_PASS
+  foreach(variant "Validity;1;0" "Trace;0;0" "Probe;0;1")
+    list(GET variant 0 name)
+    list(GET variant 1 validity)
+    list(GET variant 2 probe)
+    set(output ${LIGHT_PROBE_BAKE_GENERATED}/GpuTrace${name}.spv.inc)
+    add_custom_command(
+      OUTPUT ${output}
+      COMMAND ${TK_GLSLC} -fshader-stage=compute -std=450core --target-env=vulkan1.1 -O
+              -DVALIDITY_PASS=${validity} -DPROBE_PASS=${probe} -mfmt=c -o ${output} ${LIGHT_PROBE_BAKE_SHADER}
+      DEPENDS ${LIGHT_PROBE_BAKE_SHADER}
+      COMMENT "Compiling GpuTrace.comp (${name}) to SPIR-V"
+      VERBATIM)
+    list(APPEND LIGHT_PROBE_BAKE_SHADER_OUTPUTS ${output})
+  endforeach()
+  set(LIGHT_PROBE_BAKE_VULKAN ON)
+else()
+  message(STATUS "LightProbeBake: glslc not found (install the Vulkan SDK), the GPU bake runs on OpenGL only.")
+  set(LIGHT_PROBE_BAKE_VULKAN OFF)
+endif()
+
 add_library(LightProbeBake STATIC
   ${LIGHT_PROBE_BAKE_SOURCES}
   ${LIGHT_PROBE_BAKE_XATLAS}
+  ${LIGHT_PROBE_BAKE_SHADER}
+  ${LIGHT_PROBE_BAKE_SHADER_OUTPUTS}
 )
+
+target_include_directories(LightProbeBake PRIVATE
+  ${LIGHT_PROBE_BAKE_GENERATED}
+  # Vulkan headers only, vendored with SDL2; the loader is opened at run time.
+  ${CMAKE_SOURCE_DIR}/Dependency/SDL2/src/video/khronos
+)
+
+if(LIGHT_PROBE_BAKE_VULKAN)
+  target_compile_definitions(LightProbeBake PRIVATE TK_GPUBAKE_VULKAN)
+endif()
+
+if(WIN32)
+  # GPU selection: DXGI tells which adapter drives a display, PDH how busy each one is.
+  target_link_libraries(LightProbeBake PRIVATE dxgi pdh)
+endif()
 
 target_include_directories(LightProbeBake PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/Source

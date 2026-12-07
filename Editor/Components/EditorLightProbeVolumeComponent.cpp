@@ -208,9 +208,9 @@ namespace ToolKit
 
       const int refineLevels = glm::clamp(GetRefineLevelsVal(), 0, (int) ProbeBrickPool::MaxLevels);
 
-      // The paths trace on the GPU when a GL 4.3 context can be had. It is made here on the frame
-      // thread, which owns SDL's windows, and Create leaves the editor's own context current, so the
-      // worker's traces can make it current for themselves.
+      // The paths trace on the GPU when a Vulkan device or a GL 4.3 context can be had. The context
+      // is made here on the frame thread, which owns SDL's windows, and Create leaves the editor's own
+      // context current, so the worker's traces can make a GL one current for themselves.
       m_gpuContext = nullptr;
       {
         auto context = std::make_unique<LightProbeBake::GpuBakeContext>();

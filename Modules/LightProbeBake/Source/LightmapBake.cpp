@@ -809,7 +809,7 @@ namespace ToolKit
           context = request.gpu;
           tracer  = std::make_unique<GpuPathTracer>();
           String gpuError;
-          if (!tracer->Init(gpuError) || !tracer->Upload(scene, gpuError))
+          if (!tracer->Init(*request.gpu, gpuError) || !tracer->Upload(scene, gpuError))
           {
             TK_WRN("Lightmap bake: GPU tracer unavailable (%s), tracing on the CPU.", gpuError.c_str());
             tracer = nullptr;

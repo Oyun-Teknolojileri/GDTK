@@ -1,0 +1,729 @@
+// Copyright (c) 2019-2026 OtSoftware
+// This code is licensed under the GNU Lesser General Public License v3.0 (LGPL-3.0).
+//
+// The bake's compute path tracer, shared by the OpenGL 4.3 and the Vulkan tracer (GpuPathTracer.cpp,
+// GpuVulkan.cpp). There is no #version line: GL compiles it with "#version 430" and the pass
+// defines in front, and the build compiles the Vulkan variants to SPIR-V with glslc -std=450, which
+// defines VULKAN itself.
+//
+// Compiled three times: VALIDITY_PASS 1 runs the inside-geometry test once per texel and seeds the
+// accumulator, VALIDITY_PASS 0 adds samples. Keeping the test out of the trace kernel keeps the
+// latter's register count, and with it the occupancy, down. PROBE_PASS 1 is the probe bake's kernel:
+// the item is a probe, the directions cover the whole sphere and the radiance is projected onto
+// spherical harmonics as it is traced, so only the coefficients come back.
+
+#ifndef VULKAN
+#define VULKAN 0
+#endif
+
+layout(local_size_x = 32) in;
+
+struct NodeData { vec4 leftMin; vec4 leftMax; vec4 rightMin; vec4 rightMax; };
+struct MaterialData { vec4 albedo; vec4 emissive; };
+struct LightData { vec4 position; vec4 direction; vec4 radiance; vec4 cone; };
+struct TexelData { vec4 origin; vec4 normal; vec4 geoNormal; };
+
+layout(std430, binding = 0) readonly buffer NodeBuffer { NodeData nodes[]; };
+layout(std430, binding = 1) readonly buffer TriangleBuffer { vec4 triangles[]; };
+layout(std430, binding = 2) readonly buffer NormalBuffer { vec4 normals[]; };
+layout(std430, binding = 3) readonly buffer MaterialBuffer { MaterialData materials[]; };
+layout(std430, binding = 4) readonly buffer LightBuffer { LightData lights[]; };
+layout(std430, binding = 5) readonly buffer SkyBuffer { float hdri[]; };
+layout(std430, binding = 6) readonly buffer TexelBuffer { TexelData texels[]; };
+layout(std430, binding = 7) buffer AccumBuffer { vec4 accum[]; };
+#if PROBE_PASS
+layout(std430, binding = 8) buffer ShBuffer { float shAccum[]; };
+#endif
+
+#if VULKAN
+// Vulkan has no loose uniforms. What changes per dispatch travels as push constants; what stays
+// fixed for a whole trace sits in one uniform block, laid out as SceneParams in GpuVulkan.cpp.
+layout(push_constant) uniform DispatchParams
+{
+  uint u_texelCount;
+  uint u_sampleBase;
+  uint u_sampleCount;
+};
+
+layout(std140, binding = 9) uniform SceneParams
+{
+  mat3 u_skyRotation;
+  vec3 u_skyTop;
+  float u_skyExponent;
+  vec3 u_skyMiddle;
+  int u_bounces;
+  vec3 u_skyBottom;
+  int u_skyMode;
+  ivec2 u_hdriSize;
+  uint u_lightCount;
+  uint u_materialCount;
+  uint u_nodeCount;
+  int u_validityRays;
+  float u_backfaceThreshold;
+  uint u_coefficientCount;
+};
+#else
+uniform uint u_texelCount;
+uniform uint u_sampleBase;
+uniform uint u_sampleCount;
+uniform int u_bounces;
+uniform uint u_lightCount;
+uniform uint u_materialCount;
+uniform uint u_nodeCount;
+uniform int u_validityRays;
+uniform float u_backfaceThreshold;
+uniform int u_skyMode;
+uniform vec3 u_skyTop;
+uniform vec3 u_skyMiddle;
+uniform vec3 u_skyBottom;
+uniform float u_skyExponent;
+uniform ivec2 u_hdriSize;
+uniform mat3 u_skyRotation;
+uniform uint u_coefficientCount;
+#endif
+
+const float Pi = 3.14159265359;
+const float ShadowEpsilon = 1e-3;
+const float MaxRadiance = 1.0e5;
+const float RayFar = 1.0e7;
+const float ShadowRayShrink = 2.0 * ShadowEpsilon;
+const int MaxPassThroughs = 16;
+const int StackSize = 32;
+
+// Traversal stack in shared memory, lane interleaved. A local array of this size spills to
+// scratch memory on most GPUs, which was the bulk of the trace time.
+shared uint s_stack[StackSize * 32];
+#define STACK(i) s_stack[uint(i) * 32u + gl_LocalInvocationIndex]
+
+uint g_rng;
+
+uint Hash(uint v)
+{
+  uint state = v * 747796405u + 2891336453u;
+  uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+
+float NextFloat()
+{
+  g_rng = g_rng * 747796405u + 2891336453u;
+  uint word = ((g_rng >> ((g_rng >> 28u) + 4u)) ^ g_rng) * 277803737u;
+  word = (word >> 22u) ^ word;
+  return float(word >> 8u) * (1.0 / 16777216.0);
+}
+
+vec3 SampleUniformSphere()
+{
+  float z = 1.0 - 2.0 * NextFloat();
+  float r = sqrt(max(0.0, 1.0 - z * z));
+  float phi = 6.28318530718 * NextFloat();
+  return vec3(r * cos(phi), r * sin(phi), z);
+}
+
+vec3 SampleCosineHemisphere(vec3 normal)
+{
+  float u1 = NextFloat();
+  float u2 = NextFloat();
+  float r = sqrt(u1);
+  float phi = 6.28318530718 * u2;
+  vec3 tangent;
+  if (abs(normal.z) < 0.999)
+  {
+    tangent = normalize(cross(vec3(0.0, 0.0, 1.0), normal));
+  }
+  else
+  {
+    tangent = normalize(cross(vec3(0.0, 1.0, 0.0), normal));
+  }
+  vec3 bitangent = cross(normal, tangent);
+  vec3 direction = tangent * (r * cos(phi)) + bitangent * (r * sin(phi)) + normal * sqrt(max(0.0, 1.0 - u1));
+  return normalize(direction);
+}
+
+float SafeInverse(float v)
+{
+  if (abs(v) > 1e-8)
+  {
+    return 1.0 / v;
+  }
+  return v < 0.0 ? -1e8 : 1e8;
+}
+
+bool Slab(vec3 bmin, vec3 bmax, vec3 origin, vec3 invDir, float tMax, out float tNear)
+{
+  vec3 t0 = (bmin - origin) * invDir;
+  vec3 t1 = (bmax - origin) * invDir;
+  vec3 tNear3 = min(t0, t1);
+  vec3 tFar3 = max(t0, t1);
+  tNear = max(max(tNear3.x, tNear3.y), max(tNear3.z, 0.0));
+  float tFar = min(min(tFar3.x, tFar3.y), min(tFar3.z, tMax));
+  return tFar >= tNear;
+}
+
+bool IntersectTriangle(uint slot, vec3 origin, vec3 direction, out float t, out float u, out float v)
+{
+  t = 0.0;
+  u = 0.0;
+  v = 0.0;
+  vec3 p0 = triangles[slot * 3u].xyz;
+  vec3 edge1 = triangles[slot * 3u + 1u].xyz;
+  vec3 edge2 = triangles[slot * 3u + 2u].xyz;
+  vec3 pvec = cross(direction, edge2);
+  float det = dot(edge1, pvec);
+  if (abs(det) < 1e-9)
+  {
+    return false;
+  }
+  float invDet = 1.0 / det;
+  vec3 tvec = origin - p0;
+  u = dot(tvec, pvec) * invDet;
+  if (u < 0.0 || u > 1.0)
+  {
+    return false;
+  }
+  vec3 qvec = cross(tvec, edge1);
+  v = dot(direction, qvec) * invDet;
+  if (v < 0.0 || u + v > 1.0)
+  {
+    return false;
+  }
+  t = dot(edge2, qvec) * invDet;
+  return t > 1e-5;
+}
+
+uint MaterialOf(uint slot)
+{
+  return min(floatBitsToUint(triangles[slot * 3u].w), u_materialCount - 1u);
+}
+
+bool PassesLight(uint material)
+{
+  return materials[material].albedo.w > 0.5;
+}
+
+// Every node carries the boxes of its two children; a child with a non zero count is a leaf whose
+// triangles are the slots [first, first + count), otherwise `first` is the child's node index.
+// Both children are tested at once and the nearer one is entered first, so the closest hit
+// shrinks the ray early and the farther subtree is usually culled when it comes off the stack.
+
+bool Intersect(vec3 origin, vec3 direction, float tMax, out float tHit, out uint slotHit, out float uHit, out float vHit)
+{
+  tHit = tMax;
+  slotHit = 0u;
+  uHit = 0.0;
+  vHit = 0.0;
+  if (u_nodeCount == 0u)
+  {
+    return false;
+  }
+
+  vec3 invDir = vec3(SafeInverse(direction.x), SafeInverse(direction.y), SafeInverse(direction.z));
+  bool found = false;
+  float best = tMax;
+  int stackSize = 0;
+  uint node = 0u;
+
+  while (true)
+  {
+    NodeData data = nodes[node];
+    float tLeft;
+    float tRight;
+    bool hitLeft = Slab(data.leftMin.xyz, data.leftMax.xyz, origin, invDir, best, tLeft);
+    bool hitRight = Slab(data.rightMin.xyz, data.rightMax.xyz, origin, invDir, best, tRight);
+    uint leftFirst = floatBitsToUint(data.leftMin.w);
+    uint leftCount = floatBitsToUint(data.leftMax.w);
+    uint rightFirst = floatBitsToUint(data.rightMin.w);
+    uint rightCount = floatBitsToUint(data.rightMax.w);
+
+    if (hitLeft && leftCount > 0u)
+    {
+      for (uint i = leftFirst; i < leftFirst + leftCount; ++i)
+      {
+        float t;
+        float u;
+        float v;
+        if (IntersectTriangle(i, origin, direction, t, u, v) && t < best)
+        {
+          best = t;
+          tHit = t;
+          slotHit = i;
+          uHit = u;
+          vHit = v;
+          found = true;
+        }
+      }
+      hitLeft = false;
+    }
+
+    if (hitRight && rightCount > 0u)
+    {
+      for (uint i = rightFirst; i < rightFirst + rightCount; ++i)
+      {
+        float t;
+        float u;
+        float v;
+        if (IntersectTriangle(i, origin, direction, t, u, v) && t < best)
+        {
+          best = t;
+          tHit = t;
+          slotHit = i;
+          uHit = u;
+          vHit = v;
+          found = true;
+        }
+      }
+      hitRight = false;
+    }
+
+    if (hitLeft && hitRight)
+    {
+      uint nearNode = leftFirst;
+      uint farNode = rightFirst;
+      if (tRight < tLeft)
+      {
+        nearNode = rightFirst;
+        farNode = leftFirst;
+      }
+      if (stackSize < StackSize)
+      {
+        STACK(stackSize) = farNode;
+        ++stackSize;
+      }
+      node = nearNode;
+    }
+    else if (hitLeft)
+    {
+      node = leftFirst;
+    }
+    else if (hitRight)
+    {
+      node = rightFirst;
+    }
+    else
+    {
+      if (stackSize == 0)
+      {
+        break;
+      }
+      --stackSize;
+      node = STACK(stackSize);
+    }
+  }
+
+  return found;
+}
+
+bool OccludedLeaf(uint first, uint count, vec3 origin, vec3 direction, float tMax)
+{
+  for (uint i = first; i < first + count; ++i)
+  {
+    float t;
+    float u;
+    float v;
+    if (IntersectTriangle(i, origin, direction, t, u, v) && t < tMax)
+    {
+      uint material = floatBitsToUint(triangles[i * 3u].w);
+      if (material < u_materialCount && PassesLight(material))
+      {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Occluded(vec3 origin, vec3 direction, float tMax)
+{
+  if (u_nodeCount == 0u)
+  {
+    return false;
+  }
+
+  vec3 invDir = vec3(SafeInverse(direction.x), SafeInverse(direction.y), SafeInverse(direction.z));
+  int stackSize = 0;
+  uint node = 0u;
+
+  while (true)
+  {
+    NodeData data = nodes[node];
+    float tLeft;
+    float tRight;
+    bool hitLeft = Slab(data.leftMin.xyz, data.leftMax.xyz, origin, invDir, tMax, tLeft);
+    bool hitRight = Slab(data.rightMin.xyz, data.rightMax.xyz, origin, invDir, tMax, tRight);
+    uint leftFirst = floatBitsToUint(data.leftMin.w);
+    uint leftCount = floatBitsToUint(data.leftMax.w);
+    uint rightFirst = floatBitsToUint(data.rightMin.w);
+    uint rightCount = floatBitsToUint(data.rightMax.w);
+
+    if (hitLeft && leftCount > 0u)
+    {
+      if (OccludedLeaf(leftFirst, leftCount, origin, direction, tMax))
+      {
+        return true;
+      }
+      hitLeft = false;
+    }
+
+    if (hitRight && rightCount > 0u)
+    {
+      if (OccludedLeaf(rightFirst, rightCount, origin, direction, tMax))
+      {
+        return true;
+      }
+      hitRight = false;
+    }
+
+    if (hitLeft && hitRight)
+    {
+      if (stackSize < StackSize)
+      {
+        STACK(stackSize) = rightFirst;
+        ++stackSize;
+      }
+      node = leftFirst;
+    }
+    else if (hitLeft)
+    {
+      node = leftFirst;
+    }
+    else if (hitRight)
+    {
+      node = rightFirst;
+    }
+    else
+    {
+      if (stackSize == 0)
+      {
+        break;
+      }
+      --stackSize;
+      node = STACK(stackSize);
+    }
+  }
+
+  return false;
+}
+
+vec3 HdriTexel(int x, int y)
+{
+  x = ((x % u_hdriSize.x) + u_hdriSize.x) % u_hdriSize.x;
+  y = clamp(y, 0, u_hdriSize.y - 1);
+  int base = (y * u_hdriSize.x + x) * 3;
+  return vec3(hdri[base], hdri[base + 1], hdri[base + 2]);
+}
+
+vec3 SampleSky(vec3 direction)
+{
+  if (u_skyMode == 0)
+  {
+    return vec3(0.0);
+  }
+
+  vec3 dir = normalize(u_skyRotation * direction);
+  if (u_skyMode == 2)
+  {
+    float u = atan(dir.z, dir.x) * 0.15915494 + 0.5;
+    float v = asin(clamp(dir.y, -1.0, 1.0)) * 0.31830989 + 0.5;
+    float x = u * float(u_hdriSize.x) - 0.5;
+    float y = (1.0 - v) * float(u_hdriSize.y) - 0.5;
+    int x0 = int(floor(x));
+    int y0 = int(floor(y));
+    float fx = x - float(x0);
+    float fy = y - float(y0);
+    vec3 bottomRow = mix(HdriTexel(x0, y0), HdriTexel(x0 + 1, y0), fx);
+    vec3 topRow = mix(HdriTexel(x0, y0 + 1), HdriTexel(x0 + 1, y0 + 1), fx);
+    return mix(bottomRow, topRow, fy);
+  }
+
+  float y = clamp(dir.y, -1.0, 1.0);
+  if (y >= 0.0)
+  {
+    return mix(u_skyMiddle, u_skyTop, pow(y, u_skyExponent));
+  }
+  return mix(u_skyMiddle, u_skyBottom, pow(-y, u_skyExponent));
+}
+
+float DistanceAttenuation(float distanceSquared, float radius)
+{
+  float factor = clamp(distanceSquared / (radius * radius), 0.0, 1.0);
+  float falloff = 1.0 - factor;
+  return falloff * falloff;
+}
+
+float SpotAttenuation(float cosAngle, float cosInner, float cosOuter)
+{
+  float scale = 1.0 / max(cosInner - cosOuter, 1e-4);
+  float offset = -cosOuter * scale;
+  float atten = clamp(cosAngle * scale + offset, 0.0, 1.0);
+  return atten * atten;
+}
+
+bool SampleLight(uint index, vec3 position, vec3 normal, out vec3 directionToLight, out float distance, out vec3 radiance)
+{
+  LightData light = lights[index];
+  int kind = int(light.position.w);
+  directionToLight = vec3(0.0);
+  distance = 0.0;
+  radiance = vec3(0.0);
+
+  if (kind == 0)
+  {
+    directionToLight = -light.direction.xyz;
+    distance = RayFar;
+    radiance = light.radiance.rgb;
+    return dot(normal, directionToLight) > 0.0;
+  }
+
+  float radius = light.direction.w;
+  vec3 toLight = light.position.xyz - position;
+  float distanceSquared = dot(toLight, toLight);
+  if (radius <= 0.0 || distanceSquared >= radius * radius)
+  {
+    return false;
+  }
+
+  distance = sqrt(distanceSquared);
+  directionToLight = toLight / max(distance, 1e-6);
+  if (dot(normal, directionToLight) <= 0.0)
+  {
+    return false;
+  }
+
+  float attenuation = DistanceAttenuation(distanceSquared, radius);
+  if (kind == 2)
+  {
+    float cosAngle = dot(-directionToLight, light.direction.xyz);
+    attenuation *= SpotAttenuation(cosAngle, light.cone.x, light.cone.y);
+  }
+
+  if (attenuation <= 1e-6)
+  {
+    return false;
+  }
+
+  radiance = light.radiance.rgb * attenuation;
+  return true;
+}
+
+vec3 TraceRadiance(vec3 origin, vec3 direction)
+{
+  vec3 radiance = vec3(0.0);
+  vec3 throughput = vec3(1.0);
+  vec3 rayOrigin = origin;
+  vec3 rayDirection = normalize(direction);
+  int passThroughs = 0;
+
+  for (int bounce = 0; bounce <= u_bounces; ++bounce)
+  {
+    float t;
+    uint slot;
+    float u;
+    float v;
+    if (!Intersect(rayOrigin, rayDirection, RayFar, t, slot, u, v))
+    {
+      radiance += throughput * SampleSky(rayDirection);
+      break;
+    }
+
+    uint material = MaterialOf(slot);
+    vec3 albedo = materials[material].albedo.rgb;
+    vec3 emissive = materials[material].emissive.rgb;
+    vec3 position = rayOrigin + rayDirection * t;
+
+    if (PassesLight(material))
+    {
+      radiance += throughput * emissive;
+      if (++passThroughs > MaxPassThroughs)
+      {
+        break;
+      }
+      rayOrigin = position + rayDirection * ShadowEpsilon;
+      --bounce;
+      continue;
+    }
+
+    vec3 n0 = normals[slot * 3u].xyz;
+    vec3 n1 = normals[slot * 3u + 1u].xyz;
+    vec3 n2 = normals[slot * 3u + 2u].xyz;
+    vec3 normal = n0 * (1.0 - u - v) + n1 * u + n2 * v;
+    if (length(normal) < 1e-6)
+    {
+      normal = n0;
+    }
+    normal = normalize(normal);
+    if (dot(normal, rayDirection) > 0.0)
+    {
+      normal = -normal;
+    }
+
+    radiance += throughput * emissive;
+
+    for (uint l = 0u; l < u_lightCount; ++l)
+    {
+      vec3 directionToLight;
+      float distance;
+      vec3 lightRadiance;
+      if (!SampleLight(l, position, normal, directionToLight, distance, lightRadiance))
+      {
+        continue;
+      }
+
+      float shadowTMax = min(distance - ShadowRayShrink, RayFar);
+      if (shadowTMax > ShadowEpsilon && Occluded(position + normal * ShadowEpsilon, directionToLight, shadowTMax))
+      {
+        continue;
+      }
+
+      float cosTheta = max(dot(normal, directionToLight), 0.0);
+      radiance += throughput * albedo * (cosTheta / Pi) * lightRadiance;
+    }
+
+    throughput *= albedo;
+    rayOrigin = position + normal * ShadowEpsilon;
+    rayDirection = SampleCosineHemisphere(normal);
+
+    if (bounce >= 2)
+    {
+      float survival = clamp(max(max(throughput.x, throughput.y), throughput.z), 0.05, 0.95);
+      if (NextFloat() > survival)
+      {
+        break;
+      }
+      throughput /= survival;
+    }
+  }
+
+  if (any(isnan(radiance)) || any(isinf(radiance)))
+  {
+    return vec3(0.0);
+  }
+
+  float magnitude = max(max(radiance.x, radiance.y), radiance.z);
+  if (magnitude > MaxRadiance)
+  {
+    radiance *= MaxRadiance / magnitude;
+  }
+
+  return max(radiance, vec3(0.0));
+}
+
+vec3 FaceNormal(uint slot)
+{
+  vec3 c = cross(triangles[slot * 3u + 1u].xyz, triangles[slot * 3u + 2u].xyz);
+  vec3 n0 = normals[slot * 3u].xyz;
+  float len = length(c);
+  if (len <= 0.0)
+  {
+    return n0;
+  }
+  c /= len;
+  vec3 sum = n0 + normals[slot * 3u + 1u].xyz + normals[slot * 3u + 2u].xyz;
+  return dot(c, sum) < 0.0 ? -c : c;
+}
+
+void main()
+{
+  uint item = gl_GlobalInvocationID.x;
+  if (item >= u_texelCount)
+  {
+    return;
+  }
+
+  TexelData texel = texels[item];
+  vec3 origin = texel.origin.xyz;
+  vec3 normal = texel.normal.xyz;
+  vec3 geoNormal = texel.geoNormal.xyz;
+  uint seed = floatBitsToUint(texel.normal.w);
+
+#if VALIDITY_PASS
+  float valid = 0.0;
+  if (u_validityRays > 0 && texel.origin.w > 0.0)
+  {
+    g_rng = Hash(seed ^ 0x9E3779B9u);
+    int backfaces = 0;
+    for (int r = 0; r < u_validityRays; ++r)
+    {
+      vec3 direction = SampleCosineHemisphere(geoNormal);
+      float t;
+      uint slot;
+      float u;
+      float v;
+      if (Intersect(origin, direction, texel.origin.w, t, slot, u, v))
+      {
+        if (!PassesLight(MaterialOf(slot)) && dot(FaceNormal(slot), direction) > 0.0)
+        {
+          ++backfaces;
+        }
+      }
+    }
+
+    if (float(backfaces) > u_backfaceThreshold * float(u_validityRays))
+    {
+      valid = -1.0;
+    }
+  }
+
+  accum[item] = vec4(0.0, 0.0, 0.0, valid);
+#elif PROBE_PASS
+  // Same basis and order as ShBasis on the CPU; the band factors and the 4 pi / N are applied
+  // after the readback.
+  float sh[27];
+  uint base = item * 27u;
+  for (int c = 0; c < 27; ++c)
+  {
+    sh[c] = u_sampleBase == 0u ? 0.0 : shAccum[base + uint(c)];
+  }
+
+  for (uint s = 0u; s < u_sampleCount; ++s)
+  {
+    g_rng = Hash(seed ^ Hash(u_sampleBase + s + 1u));
+    vec3 d = SampleUniformSphere();
+    vec3 radiance = TraceRadiance(origin, d);
+
+    float basis[9];
+    basis[0] = 0.282095;
+    basis[1] = 0.488603 * d.y;
+    basis[2] = 0.488603 * d.z;
+    basis[3] = 0.488603 * d.x;
+    basis[4] = 1.092548 * d.x * d.y;
+    basis[5] = 1.092548 * d.y * d.z;
+    basis[6] = 0.315392 * (3.0 * d.z * d.z - 1.0);
+    basis[7] = 1.092548 * d.x * d.z;
+    basis[8] = 0.546274 * (d.x * d.x - d.y * d.y);
+
+    for (uint c = 0u; c < u_coefficientCount; ++c)
+    {
+      sh[c * 3u + 0u] += radiance.x * basis[c];
+      sh[c * 3u + 1u] += radiance.y * basis[c];
+      sh[c * 3u + 2u] += radiance.z * basis[c];
+    }
+  }
+
+  for (int c = 0; c < 27; ++c)
+  {
+    shAccum[base + uint(c)] = sh[c];
+  }
+#else
+  vec4 previous = accum[item];
+  if (previous.w < 0.0)
+  {
+    return;
+  }
+
+  vec3 sum = vec3(0.0);
+  for (uint s = 0u; s < u_sampleCount; ++s)
+  {
+    g_rng = Hash(seed ^ Hash(u_sampleBase + s + 1u));
+    vec3 direction = SampleCosineHemisphere(normal);
+    float below = dot(direction, geoNormal);
+    if (below < 0.0)
+    {
+      direction = normalize(direction - 2.0 * below * geoNormal);
+    }
+    sum += TraceRadiance(origin, direction);
+  }
+
+  accum[item] = vec4(previous.xyz + sum, 0.0);
+#endif
+}

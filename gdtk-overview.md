@@ -41,7 +41,7 @@ GDTK/
 │   │   ├── Source/              # Editor capture directory, commands, menu entries
 │   │   └── Scripts/             # Report tooling: .rdc -> json / markdown / PNGs
 │   ├── LightProbeBake/          # Path traced diffuse GI bake: probes (CPU) and lightmaps (GPU or CPU)
-│   │   ├── Source/              # Snapshot, triangle BVH, path tracer, SH projection, lightmap bake, GL 4.3 tracer
+│   │   ├── Source/              # Snapshot, triangle BVH, path tracer, SH projection, lightmap bake, GPU tracer (Vulkan / GL 4.3)
 │   │   ├── ThirdParty/xatlas/   # Lightmap uv unwrap (MIT, vendored unmodified, built with XA_MULTITHREADED=0)
 │   │   └── Tools/               # ProbeBake.exe, headless bake of one scene to one .pbs or .lmp
 │   ├── CollideAndSlide/         # Convex collision and kinematic movement (compiled INTO the engine)
@@ -1625,16 +1625,33 @@ need a rebake to look right, only to bounce right.
   components, clears entities the bake no longer covers).
 - **GPU tracer.** `GpuPathTracer` (`Modules/LightProbeBake/Source/GpuPathTracer.h`) runs the same
   transport as `TraceRadiance` - BVH, Lambert bounces with light sampling, Russian roulette, the same
-  clamps - in an OpenGL 4.3 compute shader. The engine's loader is GL 3.3 / GLES and has no compute,
-  so the tracer loads its own dozen functions, and `GpuBakeContext` creates its own hidden window and
-  4.3 core context through SDL, restoring whatever context and attributes the host had. The editor
-  creates the context on the frame thread and the bake worker makes it current; dispatches are sized
-  by GL timer queries to about 100 ms of GPU time (wall time would count the editor's frames too).
+  clamps - in a compute shader, `Modules/LightProbeBake/Shaders/GpuTrace.comp`. The work is split into
+  chunks by `GpuPathTracer`; a `GpuTraceDevice` (`GpuTraceDevice.h`) uploads, dispatches one kernel
+  and reads back, one per API:
+  - **Vulkan** (`GpuVulkan.cpp`, preferred). `GpuBakeContext::Create` opens the loader at run time
+    (`vulkan-1` through `SDL_LoadObject`, no link dependency), lists every GPU and takes the most
+    capable (discrete over integrated, a compute queue, Vulkan 1.1) and among those the least busy:
+    no display attached (DXGI outputs, matched by LUID), then the lower load (the Windows "GPU Engine"
+    utilization counters, sampled for 250 ms), then the larger and emptier memory
+    (`VK_EXT_memory_budget`). Every candidate and the choice are logged. A compute only queue family
+    is used when the GPU has one. The build compiles the three kernels to SPIR-V with `glslc` from
+    the Vulkan SDK (found through `VULKAN_SDK`); without `glslc` the module builds GL only
+    (`TK_GPUBAKE_VULKAN` undefined). On a machine with a second GPU the bake no longer stalls the
+    desktop and the game, which tracing on the display GPU did.
+  - **OpenGL 4.3** (fallback, in `GpuPathTracer.cpp`). The engine's loader is GL 3.3 / GLES and has
+    no compute, so the device loads its own functions, and `GpuBakeContext` creates its own hidden
+    window and 4.3 core context through SDL, restoring whatever context and attributes the host had.
+    GL can not choose the GPU (the driver hands out the display's), which is why Vulkan comes first.
+  `TK_GPUBAKE_API=gl|vulkan` forces an API, `TK_GPUBAKE_DEVICE=<name part or index>` a Vulkan device.
+  The shader text is embedded for GL by `CMake/EmbedShaderText.cmake`. The editor creates the context
+  on the frame thread and the bake worker makes it current (a no-op for Vulkan); dispatches are sized
+  by GPU timer queries (wall time would count the editor's frames too) to 30 ms on a GPU that drives
+  a display and 250 ms on one that does not (`GpuDisplayDispatchSeconds` / `GpuHeadlessDispatchSeconds`).
   Node layout is the CPU tree with both child boxes in the parent, nearer child first, stack in shared
   memory, work groups of 32 (wave32 on RDNA). On a Radeon 660M against a Ryzen 5 7535HS it traces a
   2.4 M texel, 128 sample scene in 44 s against 151 s; the BVH leaf size moved from 8 to 2 in the same
-  pass (faster on both). Without a 4.3 context, or with `BakeOnGpu` off / `ProbeBake --cpu`, the CPU
-  tracer runs.
+  pass (faster on both). Without Vulkan or a 4.3 context, or with `BakeOnGpu` off / `ProbeBake --cpu`,
+  the CPU tracer runs. Vulkan and GL produce the same result up to float rounding.
 - **Probe bake on the GPU.** `BakeRequest::gpu` puts the probe paths on the same tracer: a
   `PROBE_PASS` kernel traces each accepted probe over the whole sphere and projects onto SH9 as it
   goes (`GpuPathTracer::TraceProbes`, raw sums back, 4 pi / N and band factors on the CPU). Probe
@@ -2875,7 +2892,9 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Baked probe data (dense bake grid + `.pbs` brick pool format) | `ToolKit/Resources/ProbeVolume.h`, `ToolKit/Resources/ProbeBrickPool.h` |
 | Probe bake entry point (snapshot, BVH, path tracer) | `Modules/LightProbeBake/Source/LightProbeBake.h` |
 | Lightmap bake (unwrap, pack, trace, filter, apply) | `Modules/LightProbeBake/Source/LightmapBake.h` |
-| GPU (GL 4.3 compute) bake tracer and its context | `Modules/LightProbeBake/Source/GpuPathTracer.h` |
+| GPU (Vulkan / GL 4.3 compute) bake tracer and its context | `Modules/LightProbeBake/Source/GpuPathTracer.h` |
+| GPU tracer devices, Vulkan device choice | `Modules/LightProbeBake/Source/GpuTraceDevice.h`, `GpuVulkan.cpp` |
+| GPU tracer kernels (GLSL, shared by both APIs) | `Modules/LightProbeBake/Shaders/GpuTrace.comp` |
 | Lightmap file format (`.lmp`) | `ToolKit/Resources/LightmapData.h` |
 | Lightmap runtime component / scene bake settings | `ToolKit/Components/LightmapComponent.h`, `ToolKit/Source/LightmapSettings.h` |
 | Editor lightmap bake runner | `Editor/Source/LightmapBaker.h` |

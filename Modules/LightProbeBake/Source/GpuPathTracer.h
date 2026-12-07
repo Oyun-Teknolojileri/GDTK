@@ -10,18 +10,23 @@
 /**
  * @file GpuPathTracer.h
  *
- * OpenGL 4.3 compute version of the bake's path tracer, private to this module.
+ * Compute shader version of the bake's path tracer, private to this module. It runs on Vulkan when
+ * a Vulkan device can be had, and on OpenGL 4.3 otherwise; both run Shaders/GpuTrace.comp.
  *
- * The engine renders through GL 3.3 / GLES 3.0 and its loader carries no compute entry points,
- * so the module owns both halves itself:
+ * The engine's own renderer carries no compute entry points, so the module owns both halves:
  *
- *  - GpuBakeContext: a hidden window with a GL 4.3 core context of its own, created through SDL
- *    next to whatever context the host already has, and restored afterwards. A host thread other
- *    than the creating one may make it current, which is how the editor traces on its worker.
- *  - GpuPathTracer: loads the handful of GL functions it needs, uploads the BakeScene (BVH,
- *    triangles, materials, lights, sky) into storage buffers and runs the same transport
- *    TraceRadiance runs on the CPU - same BVH traversal, same light sampling, same Russian
- *    roulette and clamps - one invocation per texel.
+ *  - GpuBakeContext: picks the device. Vulkan lists every GPU of the machine, so the context takes
+ *    the most capable one and, among equals, the least busy: one that drives no display, with the
+ *    lowest load and the most free memory (GpuVulkan.cpp). Tracing on a GPU that also draws the
+ *    desktop stalls the desktop and the game for every dispatch. Without Vulkan the context is a
+ *    hidden window with a GL 4.3 core context of its own, created through SDL next to whatever
+ *    context the host already has; OpenGL can not choose the GPU, the driver does.
+ *  - GpuPathTracer: uploads the BakeScene (BVH, triangles, materials, lights, sky) into storage
+ *    buffers and runs the same transport TraceRadiance runs on the CPU - same BVH traversal, same
+ *    light sampling, same Russian roulette and clamps - one invocation per texel.
+ *
+ * The environment variable TK_GPUBAKE_API=gl skips Vulkan, TK_GPUBAKE_API=vulkan refuses the GL
+ * fallback, and TK_GPUBAKE_DEVICE=<text> takes the first Vulkan device whose name contains it.
  *
  * Random numbers differ from the CPU tracer (no 64 bit integers in GLSL 4.30), so the two do not
  * produce the same bytes, but they estimate the same quantity.
@@ -39,7 +44,10 @@ namespace ToolKit
   namespace LightProbeBake
   {
 
-    /** A hidden window that owns an OpenGL 4.3 core context for the GPU tracer. */
+    struct VulkanRuntime;
+    class GpuTraceDevice;
+
+    /** The GPU the tracer runs on: a chosen Vulkan device, or a hidden window with a GL 4.3 context. */
     class GpuBakeContext
     {
      public:
@@ -50,27 +58,38 @@ namespace ToolKit
       GpuBakeContext& operator=(const GpuBakeContext&) = delete;
 
       /**
-       * Creates the window and the context. Call on the thread that runs SDL's video subsystem.
-       * Leaves the context current on the calling thread only if no context was current before;
-       * otherwise the previous one is restored.
-       * @return False with `error` filled when no 4.3 context can be had.
+       * Picks a Vulkan device, or creates the GL window and context when there is none. Call on the
+       * thread that runs SDL's video subsystem. The GL context is left current on the calling thread
+       * only if no context was current before; otherwise the previous one is restored.
+       * @return False with `error` filled when neither API can be had.
        */
       bool Create(String& error);
 
-      /** Makes the context current on the calling thread. */
+      /** Makes a GL context current on the calling thread. Nothing to do for Vulkan. */
       bool MakeCurrent();
 
-      /** Detaches the context from the calling thread. */
+      /** Detaches a GL context from the calling thread. */
       void ReleaseCurrent();
 
-      /** Destroys the context and the window. Call on the creating thread, with no tracer alive. */
+      /** Destroys the context. Call on the creating thread, with no GL tracer alive. */
       void Destroy();
 
-      bool IsValid() const { return m_context != nullptr; }
+      bool IsValid() const { return m_context != nullptr || m_vulkan != nullptr; }
+
+      /** The chosen Vulkan device, null when the context is OpenGL. */
+      const std::shared_ptr<VulkanRuntime>& Vulkan() const { return m_vulkan; }
+
+      /** The device the context runs on and why it was taken, for the log. */
+      const String& Description() const { return m_description; }
 
      private:
-      void* m_window   = nullptr;
-      void* m_context  = nullptr;
+      bool CreateGl(String& error);
+
+     private:
+      void* m_window  = nullptr;
+      void* m_context = nullptr;
+      std::shared_ptr<VulkanRuntime> m_vulkan;
+      String m_description;
 
       /** True when Create started SDL's video subsystem and Destroy has to stop it again. */
       bool m_ownsVideo = false;
@@ -118,8 +137,8 @@ namespace ToolKit
     };
 
     /**
-     * Compute shader path tracer. Every method expects the GpuBakeContext it was initialized
-     * with to be current on the calling thread, the destructor included.
+     * Compute shader path tracer. On a GL context every method expects the GpuBakeContext it was
+     * initialized with to be current on the calling thread, the destructor included.
      */
     class GpuPathTracer
     {
@@ -130,8 +149,8 @@ namespace ToolKit
       GpuPathTracer(const GpuPathTracer&)            = delete;
       GpuPathTracer& operator=(const GpuPathTracer&) = delete;
 
-      /** Loads the GL functions and builds the compute program. */
-      bool Init(String& error);
+      /** Builds the compute programs on the device of `context`. */
+      bool Init(GpuBakeContext& context, String& error);
 
       /** Uploads the scene. Replaces whatever an earlier call uploaded. */
       bool Upload(const BakeScene& scene, String& error);
@@ -139,7 +158,7 @@ namespace ToolKit
       /**
        * Traces every texel. `out` receives, per texel, the mean radiance over the samples in rgb
        * and the validity in w: 1 traced, 0 inside geometry.
-       * @return False on cancel or a GL failure.
+       * @return False on cancel or a device failure.
        */
       bool Trace(const std::vector<GpuTexel>& texels,
                  const GpuTraceParams& params,
@@ -152,7 +171,7 @@ namespace ToolKit
        * in ShBasis order - holding the plain sum of radiance times basis over the samples; the
        * caller applies 4 pi / N and the band factors. Coefficients past `coefficientCount` stay
        * zero. GpuTexel::normal, geoNormal and reach are not read.
-       * @return False on cancel or a GL failure.
+       * @return False on cancel or a device failure.
        */
       bool TraceProbes(const std::vector<GpuTexel>& probes,
                        const GpuTraceParams& params,
@@ -160,23 +179,23 @@ namespace ToolKit
                        std::vector<float>& out,
                        String& error);
 
-      /** The GL_RENDERER string of the context, for the log. */
+      /** The device's name and API, for the log. */
       const String& DeviceName() const { return m_deviceName; }
 
-      /** Frees every GL object. Called by the destructor too. */
+      /** Frees every device object. Called by the destructor too. */
       void Release();
 
      private:
-      struct Impl;
-      std::unique_ptr<Impl> m_impl;
+      std::unique_ptr<GpuTraceDevice> m_device;
       String m_deviceName;
     };
 
     /**
      * A GpuPathTracer several threads trace through, the probe bake's. The scene is uploaded once,
      * and every call takes a lock and makes the context current around itself, because a GL context
-     * is current on one thread at a time and the refinement verifies its regions from several. The
-     * context must therefore not be current on any thread while this is in use.
+     * is current on one thread at a time (and a Vulkan queue takes one submit at a time) and the
+     * refinement verifies its regions from several. A GL context must therefore not be current on
+     * any thread while this is in use.
      */
     class SharedGpuTracer
     {
