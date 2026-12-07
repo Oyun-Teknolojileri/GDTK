@@ -622,43 +622,148 @@ namespace ToolKit
         }
       };
 
-      // The placement test at every lattice position near a surface, in one batch on the GPU when
-      // there is one: its rays were most of the CPU time of a refined bake. Only the counts come
-      // back; the verdict and the relocation of the probes it rejects stay in PlaceProbe.
+      // Placement on the GPU when there is one: every validity test of it - the lattice positions near
+      // a surface, then each relocation round, then the contact steps - runs as one batch of rays, and
+      // the CPU only applies PlaceProbe's rules between the batches (ProbePlacementState). On a refined
+      // bake more than half of the tested probes are rejected, and their relocation tests, run one
+      // probe at a time on the CPU, were most of the bake.
       std::vector<uint> gpuPlacementRow;
-      std::vector<ProbeValidity> gpuPlacement;
+      std::vector<ProbePlacementResult> gpuPlaced;
       if (gpuTracer != nullptr && !(request.cancel != nullptr && request.cancel->load()))
       {
-        std::vector<GpuTexel> items;
+        using poolstl::iota_iter;
+
+        String gpuError;
+        const auto testOnGpu = [&](const std::vector<Vec3>& points, std::vector<ProbeValidity>& out) -> bool
+        {
+          std::vector<GpuTexel> items(points.size());
+          for (size_t i = 0; i < points.size(); ++i)
+          {
+            items[i].origin = points[i];
+            items[i].reach  = EnclosureDistance(smallestCell);
+            items[i].normal = Vec3(glm::max(request.leak.visibilityDistance, 0.0f) * smallestCell, 0.0f, 0.0f);
+          }
+
+          std::vector<float> rows;
+          if (!gpuTracer->EvaluatePlacement(items, request.leak.rayCount, request.cancel, rows, gpuError))
+          {
+            return false;
+          }
+
+          out.resize(points.size());
+          for (size_t i = 0; i < points.size(); ++i)
+          {
+            out[i] = ProbeValidityFromGpu(&rows[i * GpuPlacementFloats], request.leak, smallestCell);
+          }
+          return true;
+        };
+
+        std::vector<Vec3> lattice;
         gpuPlacementRow.assign(probeCount, UINT32_MAX);
         for (size_t index = 0; index < probeCount; ++index)
         {
           if (data.surface[index] != 0)
           {
-            GpuTexel item;
-            item.origin            = positions[index];
-            item.reach             = EnclosureDistance(smallestCell);
-            item.normal            = Vec3(glm::max(request.leak.visibilityDistance, 0.0f) * smallestCell, 0.0f, 0.0f);
-            gpuPlacementRow[index] = (uint) items.size();
-            items.push_back(item);
+            gpuPlacementRow[index] = (uint) lattice.size();
+            lattice.push_back(positions[index]);
           }
         }
 
-        std::vector<float> rows;
-        String gpuError;
-        if (gpuTracer->EvaluatePlacement(items, request.leak.rayCount, request.cancel, rows, gpuError))
+        std::vector<ProbeValidity> tests;
+        std::vector<ProbePlacementState> states(lattice.size());
+        bool ok = testOnGpu(lattice, tests);
+        if (ok)
         {
-          gpuPlacement.resize(items.size());
-          for (size_t i = 0; i < items.size(); ++i)
+          for (size_t i = 0; i < states.size(); ++i)
           {
-            gpuPlacement[i] = ProbeValidityFromGpu(&rows[i * GpuPlacementFloats], request.leak, smallestCell);
+            BeginPlacement(states[i], lattice[i], tests[i], request.leak);
+          }
+        }
+
+        // Relocation rounds: each takes the next move of every probe still being moved. Every round
+        // either finishes a probe or counts one of its iterations, so the loop ends.
+        std::vector<uint> pending;
+        std::vector<Vec3> points;
+        while (ok)
+        {
+          pending.clear();
+          points.clear();
+          for (size_t i = 0; i < states.size(); ++i)
+          {
+            Vec3 point(0.0f);
+            if (states[i].stage == ProbePlacementState::Stage::Relocate &&
+                NextRelocation(states[i], request.leak, smallestCell, point))
+            {
+              pending.push_back((uint) i);
+              points.push_back(point);
+            }
+          }
+
+          if (pending.empty())
+          {
+            break;
+          }
+
+          ok = testOnGpu(points, tests);
+          if (ok)
+          {
+            std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                          iota_iter<size_t>(0),
+                          iota_iter<size_t>(pending.size()),
+                          [&](size_t k)
+                          { ApplyRelocation(scene, states[pending[k]], tests[k], request.leak, smallestCell); });
+          }
+        }
+
+        // The contact steps of the probes no move could save.
+        if (ok)
+        {
+          std::vector<std::vector<Vec3>> contact(states.size());
+          std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                        iota_iter<size_t>(0),
+                        iota_iter<size_t>(states.size()),
+                        [&](size_t i)
+                        {
+                          if (states[i].stage == ProbePlacementState::Stage::Contact)
+                          {
+                            ContactCandidates(scene, states[i], request.leak, smallestCell, contact[i]);
+                          }
+                        });
+
+          std::vector<size_t> first(states.size(), 0);
+          points.clear();
+          for (size_t i = 0; i < states.size(); ++i)
+          {
+            first[i] = points.size();
+            points.insert(points.end(), contact[i].begin(), contact[i].end());
+          }
+
+          ok = points.empty() || testOnGpu(points, tests);
+          if (ok)
+          {
+            for (size_t i = 0; i < states.size(); ++i)
+            {
+              if (states[i].stage == ProbePlacementState::Stage::Contact)
+              {
+                ApplyContact(states[i], contact[i], &tests[first[i]]);
+              }
+            }
+          }
+        }
+
+        if (ok)
+        {
+          gpuPlaced.resize(states.size());
+          for (size_t i = 0; i < states.size(); ++i)
+          {
+            gpuPlaced[i] = states[i].result;
           }
         }
         else
         {
           if (!(request.cancel != nullptr && request.cancel->load()))
           {
-            TK_WRN("Probe bake: GPU placement test failed (%s), testing on the CPU.", gpuError.c_str());
+            TK_WRN("Probe bake: GPU placement test failed (%s), placing on the CPU.", gpuError.c_str());
           }
           gpuPlacementRow.clear();
         }
@@ -695,13 +800,10 @@ namespace ToolKit
                         {
                           // One call decides the whole thing: the enclosure pre-check, the validity
                           // rays, and the moves that look for a position close enough to the cell.
-                          const ProbeValidity* tested = nullptr;
-                          if (!gpuPlacementRow.empty() && gpuPlacementRow[index] != UINT32_MAX)
-                          {
-                            tested = &gpuPlacement[gpuPlacementRow[index]];
-                          }
                           const ProbePlacementResult placed =
-                              PlaceProbe(scene, positions[index], request.leak, smallestCell, tested);
+                              !gpuPlacementRow.empty() && gpuPlacementRow[index] != UINT32_MAX
+                                  ? gpuPlaced[gpuPlacementRow[index]]
+                                  : PlaceProbe(scene, positions[index], request.leak, smallestCell);
 
                           switch (placed.placement)
                           {

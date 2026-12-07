@@ -280,14 +280,71 @@ namespace ToolKit
      *                        even when the probe was moved more than once.
      * @param params Tuning; relocation reads maxRelocation, relocationEpsilon and the iteration cap.
      * @param cell Smallest cell of the volume, in world units, that scales those distances.
-     * @param tested The test at the lattice position when it was already run (on the GPU);
-     *               null runs it here. The relocation candidates are always tested here.
      */
     ProbePlacementResult PlaceProbe(const BakeScene& scene,
                                     const Vec3& latticePosition,
                                     const ProbeLeakParams& params,
-                                    float cell,
-                                    const ProbeValidity* tested = nullptr);
+                                    float cell);
+
+    /**
+     * PlaceProbe in steps, for a caller that tests the positions of many probes in one batch (the
+     * GPU placement test) and still has to apply PlaceProbe's rules: the steps are those rules, and
+     * PlaceProbe is nothing but these steps with EvaluateProbeValidity between them.
+     *
+     * Begin with the lattice position's test. While the stage is Relocate, NextRelocation gives the
+     * position to test and ApplyRelocation takes its test. In the Contact stage, ContactCandidates
+     * gives the positions to test and ApplyContact takes all of their tests. Done holds the result.
+     */
+    struct ProbePlacementState
+    {
+      enum class Stage : uint8
+      {
+        Relocate,
+        Contact,
+        Done
+      };
+
+      Stage stage          = Stage::Done;
+      Vec3 latticePosition = Vec3(0.0f);
+      ProbeValidity latticeValidity;
+      ProbePlacementResult result;
+      int iteration      = 0;
+
+      /** Offset from the lattice position of the move NextRelocation handed out. */
+      Vec3 pendingOffset = Vec3(0.0f);
+    };
+
+    /** Starts placing the probe of `latticePosition`, whose test is `validity`. Done at once if valid. */
+    void BeginPlacement(ProbePlacementState& state,
+                        const Vec3& latticePosition,
+                        const ProbeValidity& validity,
+                        const ProbeLeakParams& params);
+
+    /**
+     * The next position to move the probe to, in the Relocate stage. False when no move is left inside
+     * the clamp; the state is then in the Contact stage.
+     */
+    bool NextRelocation(ProbePlacementState& state, const ProbeLeakParams& params, float cell, Vec3& position);
+
+    /** Takes the test of the position NextRelocation gave. */
+    void ApplyRelocation(const BakeScene& scene,
+                         ProbePlacementState& state,
+                         const ProbeValidity& candidate,
+                         const ProbeLeakParams& params,
+                         float cell);
+
+    /**
+     * The positions to test in the Contact stage: one step off the surface the lattice position lies
+     * on, along each axis, that pass through nothing else. Empty finishes the probe as Invalid.
+     */
+    void ContactCandidates(const BakeScene& scene,
+                           ProbePlacementState& state,
+                           const ProbeLeakParams& params,
+                           float cell,
+                           std::vector<Vec3>& positions);
+
+    /** Takes the tests of the ContactCandidates positions, `validities` in the same order. */
+    void ApplyContact(ProbePlacementState& state, const std::vector<Vec3>& positions, const ProbeValidity* validities);
 
   } // namespace LightProbeBake
 } // namespace ToolKit

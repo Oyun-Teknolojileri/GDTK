@@ -283,142 +283,234 @@ namespace ToolKit
       return validity;
     }
 
-    ProbePlacementResult PlaceProbe(const BakeScene& scene,
-                                    const Vec3& latticePosition,
-                                    const ProbeLeakParams& params,
-                                    float cell,
-                                    const ProbeValidity* tested)
+    namespace
     {
-      ProbePlacementResult result;
-      result.position = latticePosition;
-      result.validity = tested != nullptr ? *tested : EvaluateProbeValidity(scene, latticePosition, params, cell);
-
-      if (!result.validity.bad)
+      /** The relocation clamp: a sphere around the lattice position, in world units. */
+      float MaxOffset(const ProbeLeakParams& params, float cell)
       {
-        result.placement = ProbePlacement::Valid;
-        return result;
+        return glm::max(glm::max(params.maxRelocation, 0.0f) * cell, glm::max(params.maxRelocationWorld, 0.0f));
       }
 
-      const ProbeValidity latticeValidity = result.validity;
+      /**
+       * Nowhere acceptable within the clamp. The probe keeps its lattice position and holds no
+       * measurement of its own until the fill gives it a neighbour's value.
+       */
+      void FinishInvalid(ProbePlacementState& state)
+      {
+        state.result.placement = ProbePlacement::Invalid;
+        state.result.position  = state.latticePosition;
+        state.result.offset    = Vec3(0.0f);
+        state.result.validity  = state.latticeValidity;
+        state.stage            = ProbePlacementState::Stage::Done;
+      }
+    } // namespace
+
+    void BeginPlacement(ProbePlacementState& state,
+                        const Vec3& latticePosition,
+                        const ProbeValidity& validity,
+                        const ProbeLeakParams& params)
+    {
+      state                 = ProbePlacementState();
+      state.latticePosition = latticePosition;
+      state.result.position = latticePosition;
+      state.result.validity = validity;
+
+      if (!validity.bad)
+      {
+        state.result.placement = ProbePlacement::Valid;
+        state.stage            = ProbePlacementState::Stage::Done;
+        return;
+      }
+
+      state.latticeValidity      = validity;
 
       // Whether the LATTICE cell is inside geometry, which decides what the bake may do with the
       // texel afterwards: a buried lattice position measures the far side of the surface the probe
       // is pushed through, and storing that in the cell makes the near side read it.
-      result.latticeBuried = latticeValidity.enclosed || latticeValidity.backfaceRatio > params.backfaceThreshold;
+      state.result.latticeBuried = validity.enclosed || validity.backfaceRatio > params.backfaceThreshold;
 
-      const int iterations = glm::max(params.relocationIterations, 0);
-      const float maxOffset =
-          glm::max(glm::max(params.maxRelocation, 0.0f) * cell, glm::max(params.maxRelocationWorld, 0.0f));
+      state.stage =
+          params.relocationIterations > 0 ? ProbePlacementState::Stage::Relocate : ProbePlacementState::Stage::Contact;
+    }
 
-      for (int iteration = 0; iteration < iterations; ++iteration)
+    bool NextRelocation(ProbePlacementState& state, const ProbeLeakParams& params, float cell, Vec3& position)
+    {
+      const ProbePlacementResult& result = state.result;
+
+      // The case that fired comes first. The other is still tried, because crossing a thin wall
+      // leaves the probe next to the face it just came through, which the front face move is what
+      // fixes - the two are a pair, not alternatives.
+      const bool backfaced = result.validity.backfaceRatio > params.backfaceThreshold || result.validity.enclosed;
+
+      const ProbeMove primary =
+          backfaced ? BackfaceMove(result.validity, params, cell) : FrontFaceMove(result.validity, params, cell);
+      const ProbeMove alternate =
+          backfaced ? FrontFaceMove(result.validity, params, cell) : BackfaceMove(result.validity, params, cell);
+
+      // A move that would take the probe farther from its cell than the clamp allows is skipped:
+      // the hardware filter interpolates lattice positions whatever the bake did, so the error a
+      // relocation trades for a better position has to stay bounded.
+      const float maxOffset  = MaxOffset(params, cell);
+      const auto withinClamp = [&](const ProbeMove& move) -> bool
+      { return move.present && glm::length(result.offset + move.delta) <= maxOffset; };
+
+      const ProbeMove* chosen = nullptr;
+      if (withinClamp(primary))
       {
-        // The case that fired comes first. The other is still tried, because crossing a thin wall
-        // leaves the probe next to the face it just came through, which the front face move is what
-        // fixes - the two are a pair, not alternatives.
-        const bool backfaced = result.validity.backfaceRatio > params.backfaceThreshold || result.validity.enclosed;
-
-        const ProbeMove primary =
-            backfaced ? BackfaceMove(result.validity, params, cell) : FrontFaceMove(result.validity, params, cell);
-        const ProbeMove alternate =
-            backfaced ? FrontFaceMove(result.validity, params, cell) : BackfaceMove(result.validity, params, cell);
-
-        // A move that would take the probe farther from its cell than the clamp allows is skipped:
-        // the hardware filter interpolates lattice positions whatever the bake did, so the error a
-        // relocation trades for a better position has to stay bounded.
-        const auto withinClamp = [&](const ProbeMove& move) -> bool
-        { return move.present && glm::length(result.offset + move.delta) <= maxOffset; };
-
-        const ProbeMove* chosen = nullptr;
-        if (withinClamp(primary))
-        {
-          chosen = &primary;
-        }
-        else if (withinClamp(alternate))
-        {
-          chosen = &alternate;
-        }
-
-        if (chosen == nullptr)
-        {
-          break;
-        }
-
-        const Vec3 next               = result.offset + chosen->delta;
-        const Vec3 candidatePosition  = latticePosition + next;
-        const ProbeValidity candidate = EvaluateProbeValidity(scene, candidatePosition, params, cell);
-
-        result.position               = candidatePosition;
-        result.offset                 = next;
-        result.validity               = candidate;
-        result.moves                  = iteration + 1;
-
-        if (!candidate.bad)
-        {
-          result.placement = ProbePlacement::Relocated;
-
-          // A lattice position that only sat on a surface (within the contact distance of it) left
-          // through that surface and nothing else: the side it landed on is the side the face looks
-          // at, so it measured the right light. One that was inside crosses a face farther in.
-          if (result.latticeBuried)
-          {
-            const float contact  = glm::max(params.surfaceContact, 0.0f) * cell;
-            result.latticeBuried = MoveCrossesSurface(scene, latticePosition, candidatePosition, contact);
-          }
-
-          return result;
-        }
+        chosen = &primary;
       }
+      else if (withinClamp(alternate))
+      {
+        chosen = &alternate;
+      }
+
+      if (chosen == nullptr)
+      {
+        state.stage = ProbePlacementState::Stage::Contact;
+        return false;
+      }
+
+      state.pendingOffset = result.offset + chosen->delta;
+      position            = state.latticePosition + state.pendingOffset;
+      return true;
+    }
+
+    void ApplyRelocation(const BakeScene& scene,
+                         ProbePlacementState& state,
+                         const ProbeValidity& candidate,
+                         const ProbeLeakParams& params,
+                         float cell)
+    {
+      ProbePlacementResult& result = state.result;
+      result.position              = state.latticePosition + state.pendingOffset;
+      result.offset                = state.pendingOffset;
+      result.validity              = candidate;
+      result.moves                 = state.iteration + 1;
+
+      if (!candidate.bad)
+      {
+        result.placement = ProbePlacement::Relocated;
+
+        // A lattice position that only sat on a surface (within the contact distance of it) left
+        // through that surface and nothing else: the side it landed on is the side the face looks
+        // at, so it measured the right light. One that was inside crosses a face farther in.
+        if (result.latticeBuried)
+        {
+          const float contact  = glm::max(params.surfaceContact, 0.0f) * cell;
+          result.latticeBuried = MoveCrossesSurface(scene, state.latticePosition, result.position, contact);
+        }
+
+        state.stage = ProbePlacementState::Stage::Done;
+        return;
+      }
+
+      if (++state.iteration >= params.relocationIterations)
+      {
+        state.stage = ProbePlacementState::Stage::Contact;
+      }
+    }
+
+    void ContactCandidates(const BakeScene& scene,
+                           ProbePlacementState& state,
+                           const ProbeLeakParams& params,
+                           float cell,
+                           std::vector<Vec3>& positions)
+    {
+      positions.clear();
 
       // A lattice position lying on a surface may have had no move at all: the rays do not see the
       // face they start on, the back of the solid is farther than the clamp, and no front face is
       // near. Step off it along each axis by the front face clearance and keep the most open
       // position that did not pass through anything but the face it touched.
       const float contact = glm::max(params.surfaceContact, 0.0f) * cell;
-      if (contact > 0.0f && scene.bvh.AnyWithin(latticePosition, contact))
+      if (contact > 0.0f && scene.bvh.AnyWithin(state.latticePosition, contact))
       {
-        const float step =
-            glm::min(glm::max(params.minFrontDistance, params.relocationEpsilon) * cell + contact, maxOffset);
-        bool found = false;
-        ProbeValidity best;
-        Vec3 bestPosition(0.0f);
+        const float step = glm::min(glm::max(params.minFrontDistance, params.relocationEpsilon) * cell + contact,
+                                    MaxOffset(params, cell));
 
         for (int direction = 0; direction < 6; ++direction)
         {
           Vec3 axis(0.0f);
           axis[direction / 2]          = (direction % 2 == 0) ? 1.0f : -1.0f;
-          const Vec3 candidatePosition = latticePosition + axis * step;
-          if (MoveCrossesSurface(scene, latticePosition, candidatePosition, contact))
+          const Vec3 candidatePosition = state.latticePosition + axis * step;
+          if (!MoveCrossesSurface(scene, state.latticePosition, candidatePosition, contact))
           {
-            continue;
+            positions.push_back(candidatePosition);
           }
-
-          const ProbeValidity candidate = EvaluateProbeValidity(scene, candidatePosition, params, cell);
-          if (!candidate.bad && (!found || candidate.openFraction > best.openFraction))
-          {
-            found        = true;
-            best         = candidate;
-            bestPosition = candidatePosition;
-          }
-        }
-
-        if (found)
-        {
-          result.placement     = ProbePlacement::Relocated;
-          result.position      = bestPosition;
-          result.offset        = bestPosition - latticePosition;
-          result.validity      = best;
-          result.latticeBuried = false;
-          return result;
         }
       }
 
-      // Nowhere acceptable within the clamp. The probe keeps its lattice position and holds no
-      // measurement of its own until the fill gives it a neighbour's value.
-      result.placement = ProbePlacement::Invalid;
-      result.position  = latticePosition;
-      result.offset    = Vec3(0.0f);
-      result.validity  = latticeValidity;
-      return result;
+      if (positions.empty())
+      {
+        FinishInvalid(state);
+      }
+    }
+
+    void ApplyContact(ProbePlacementState& state, const std::vector<Vec3>& positions, const ProbeValidity* validities)
+    {
+      bool found = false;
+      ProbeValidity best;
+      Vec3 bestPosition(0.0f);
+      for (size_t i = 0; i < positions.size(); ++i)
+      {
+        const ProbeValidity& candidate = validities[i];
+        if (!candidate.bad && (!found || candidate.openFraction > best.openFraction))
+        {
+          found        = true;
+          best         = candidate;
+          bestPosition = positions[i];
+        }
+      }
+
+      if (!found)
+      {
+        FinishInvalid(state);
+        return;
+      }
+
+      ProbePlacementResult& result = state.result;
+      result.placement             = ProbePlacement::Relocated;
+      result.position              = bestPosition;
+      result.offset                = bestPosition - state.latticePosition;
+      result.validity              = best;
+      result.latticeBuried         = false;
+      state.stage                  = ProbePlacementState::Stage::Done;
+    }
+
+    ProbePlacementResult PlaceProbe(const BakeScene& scene,
+                                    const Vec3& latticePosition,
+                                    const ProbeLeakParams& params,
+                                    float cell)
+    {
+      ProbePlacementState state;
+      BeginPlacement(state, latticePosition, EvaluateProbeValidity(scene, latticePosition, params, cell), params);
+
+      Vec3 position(0.0f);
+      while (state.stage == ProbePlacementState::Stage::Relocate)
+      {
+        if (NextRelocation(state, params, cell, position))
+        {
+          ApplyRelocation(scene, state, EvaluateProbeValidity(scene, position, params, cell), params, cell);
+        }
+      }
+
+      if (state.stage == ProbePlacementState::Stage::Contact)
+      {
+        std::vector<Vec3> positions;
+        ContactCandidates(scene, state, params, cell, positions);
+        if (state.stage == ProbePlacementState::Stage::Contact)
+        {
+          std::vector<ProbeValidity> validities;
+          validities.reserve(positions.size());
+          for (const Vec3& candidate : positions)
+          {
+            validities.push_back(EvaluateProbeValidity(scene, candidate, params, cell));
+          }
+          ApplyContact(state, positions, validities.data());
+        }
+      }
+
+      return state.result;
     }
 
   } // namespace LightProbeBake

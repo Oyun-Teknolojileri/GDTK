@@ -1672,14 +1672,18 @@ need a rebake to look right, only to bounce right.
   the CPU tracer runs. Vulkan and GL produce the same result up to float rounding.
 - **Probe bake on the GPU.** `BakeRequest::gpu` puts the probe paths on the same tracer: a
   `PROBE_PASS` kernel traces each accepted probe over the whole sphere and projects onto SH9 as it
-  goes (`GpuPathTracer::TraceProbes`, raw sums back, 4 pi / N and band factors on the CPU). The
-  placement test's rays (`EvaluateProbeValidity`: the enclosure axes and the fibonacci sphere) run on
-  the GPU too, for every probe near a surface in one batch (`GpuPathTracer::EvaluatePlacement`, the
-  probe kernel dispatched with no samples, 12 floats per probe back); `ProbeValidityFromGpu` applies
-  the CPU's verdict to them and `PlaceProbe` takes the result, so the relocation of the few rejected
-  probes, and every rule of it, stays on the CPU. That halved the 3 level refinement of
-  `unity-battle-royale` at 8.1 spacing (62 s to 31.5 s). Neighbour visibility, denoise and fill stay on
-  the CPU. `SharedGpuTracer` uploads the
+  goes (`GpuPathTracer::TraceProbes`, raw sums back, 4 pi / N and band factors on the CPU). Probe
+  placement runs on the GPU too: every validity test it makes (`EvaluateProbeValidity`: the enclosure
+  axes and the fibonacci sphere) goes out in batches - the lattice positions near a surface, then one
+  batch per relocation round, then the contact steps (`GpuPathTracer::EvaluatePlacement`, the probe
+  kernel dispatched with no samples, 12 floats per position back). Between the batches the CPU
+  applies `PlaceProbe`'s rules through `ProbePlacementState` (`BeginPlacement`, `NextRelocation` /
+  `ApplyRelocation`, `ContactCandidates` / `ApplyContact`); `PlaceProbe` is the same steps with the
+  CPU test between them, so the leak rules have one implementation, and `ProbeValidityFromGpu`
+  classifies a GPU row with the CPU's verdict. On a refined bake more than half of the tested probes
+  are rejected, and their relocation tests were most of the bake: the 3 level refinement of
+  `unity-battle-royale` at 8.1 spacing went from 62 s to 18.5 s (31.5 s with only the lattice test on
+  the GPU). Neighbour visibility, denoise and fill stay on the CPU. `SharedGpuTracer` uploads the
   snapshot once and serializes traces behind a lock, making the context current around each call,
   because the refinement verifies regions from several threads; the context must therefore be current
   on no thread while a bake runs (the editor's `GpuBakeContext::Create` restores the editor context,
