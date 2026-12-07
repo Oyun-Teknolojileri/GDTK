@@ -69,7 +69,8 @@ namespace ToolKit
   void Renderer::EndRenderFrame()
   {
     SetAmbientOcclusionTexture(nullptr);
-    m_sky = nullptr;
+    m_sky               = nullptr;
+    m_lightmapIntensity = 1.0f;
 
     for (const auto& pair : m_drawnFrameBufferStats)
     {
@@ -1391,7 +1392,7 @@ namespace ToolKit
     if (job.Lightmap != nullptr && job.Lightmap->GetAtlasTexture() != nullptr)
     {
       ubo.lightmapScaleOffset = job.Lightmap->GetScaleOffsetVal();
-      ubo.lightmapParams      = Vec4(1.0f, job.Lightmap->GetIntensityVal(), 0.0f, 0.0f);
+      ubo.lightmapParams      = Vec4(1.0f, job.Lightmap->GetIntensityVal() * m_lightmapIntensity, 0.0f, 0.0f);
     }
     else
     {

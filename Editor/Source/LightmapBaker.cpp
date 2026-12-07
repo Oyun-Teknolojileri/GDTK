@@ -9,13 +9,16 @@
 
 #include <GpuPathTracer.h>
 #include <LightmapBake.h>
+#include <LightmapComponent.h>
 #include <LightmapData.h>
 #include <LightmapSettings.h>
 #include <Scene.h>
 #include <ToolKit.h>
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 
 #include <DebugNew.h>
@@ -34,6 +37,39 @@ namespace ToolKit
         vsnprintf(buffer, sizeof(buffer), format, args);
         va_end(args);
         return String(buffer);
+      }
+
+      /**
+       * Where each step of the bake sits in the overall progress. The bake reports every step from
+       * zero to one; the bar shows the whole bake, so each step fills its own share of it. The trace
+       * is nearly all of the time.
+       */
+      struct StepShare
+      {
+        const char* step;
+        float start;
+        float end;
+      };
+
+      const StepShare StepShares[] = {
+          {"Unwrapping meshes",         0.0f,  0.15f},
+          {"Packing atlases",           0.15f, 0.15f},
+          {"Tracing texels on the GPU", 0.15f, 0.95f},
+          {"Tracing texels",            0.15f, 0.95f},
+          {"Filtering",                 0.95f, 0.99f},
+          {"Done",                      1.0f,  1.0f },
+      };
+
+      float OverallProgress(const char* step, float progress, float previous)
+      {
+        for (const StepShare& share : StepShares)
+        {
+          if (std::strcmp(step, share.step) == 0)
+          {
+            return glm::mix(share.start, share.end, progress);
+          }
+        }
+        return previous;
       }
     } // namespace
 
@@ -81,6 +117,7 @@ namespace ToolKit
       request.cancel        = &m_cancel;
       request.onProgress    = [this](float progress, const char* step) -> void
       {
+        m_progress = OverallProgress(step, progress, m_progress.load());
         std::lock_guard<std::mutex> lock(m_statusMutex);
         m_status = Format("%s, %.0f%%", step, 100.0f * progress);
       };
@@ -134,6 +171,7 @@ namespace ToolKit
       m_bakeFile      = relativeFile;
       m_bakeSucceeded = false;
       m_cancel        = false;
+      m_progress      = 0.0f;
       m_baking        = true;
 
       m_bakeThread = std::thread(
@@ -185,6 +223,71 @@ namespace ToolKit
         std::lock_guard<std::mutex> lock(m_statusMutex);
         m_status = "Cancelling...";
       }
+    }
+
+    void LightmapBaker::ClearBake(const ScenePtr& scene)
+    {
+      if (scene == nullptr || scene->m_lightmapSettings == nullptr || m_baking.load())
+      {
+        return;
+      }
+
+      // Every bake file an entity links to, not only the one the settings name: a bake from before the
+      // file setting changed is just as much part of the scene's bake.
+      std::vector<String> files;
+      size_t cleared = 0;
+      for (const EntityPtr& entity : scene->GetEntities())
+      {
+        LightmapComponentPtr component = entity != nullptr ? entity->GetComponent<LightmapComponent>() : nullptr;
+        if (component == nullptr)
+        {
+          continue;
+        }
+
+        const String file = component->GetBakeFileVal();
+        if (!file.empty())
+        {
+          if (std::find(files.begin(), files.end(), file) == files.end())
+          {
+            files.push_back(file);
+          }
+          ++cleared;
+        }
+        component->ClearBake();
+      }
+
+      const String settingsFile = scene->m_lightmapSettings->ResolveBakeFile(scene.get());
+      if (std::find(files.begin(), files.end(), settingsFile) == files.end())
+      {
+        files.push_back(settingsFile);
+      }
+
+      size_t deleted = 0;
+      for (const String& file : files)
+      {
+        LightmapComponent::ForgetCachedBake(file);
+
+        const bool absolute = std::filesystem::path(file).is_absolute();
+        const String onDisk = absolute ? file : ConcatPaths({ResourcePath(), file});
+        std::error_code error;
+        if (std::filesystem::remove(onDisk, error))
+        {
+          ++deleted;
+          TK_LOG("Lightmap bake: deleted '%s'.", onDisk.c_str());
+        }
+        else if (error)
+        {
+          TK_WRN("Lightmap bake: '%s' could not be deleted (%s).", onDisk.c_str(), error.message().c_str());
+        }
+      }
+
+      m_progress = 0.0f;
+      std::lock_guard<std::mutex> lock(m_statusMutex);
+      m_status = Format("Cleared the bake of %zu entities and deleted %zu bake file%s. Save the scene to keep it "
+                        "cleared.",
+                        cleared,
+                        deleted,
+                        deleted == 1 ? "" : "s");
     }
 
     String LightmapBaker::GetStatus() const

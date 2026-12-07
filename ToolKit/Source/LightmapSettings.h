@@ -62,6 +62,12 @@ namespace ToolKit
 
     /** Trace on the GPU through an OpenGL 4.3 compute context; the CPU takes over when there is none. */
     TKDeclareParam(bool, BakeOnGpu);
+
+    /**
+     * Multiplies the baked light of every lightmapped surface in the scene, on top of each entity's
+     * LightmapComponent::Intensity. Read every frame, so it needs no re-bake.
+     */
+    TKDeclareParam(float, Intensity);
   };
 
 } // namespace ToolKit

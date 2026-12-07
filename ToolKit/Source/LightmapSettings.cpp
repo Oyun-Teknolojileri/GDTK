@@ -30,6 +30,9 @@ namespace ToolKit
     constexpr int MaxBounces             = 16;
     constexpr int DefaultDenoise         = 2;
     constexpr int MaxDenoise             = 5;
+    constexpr float DefaultIntensity     = 1.0f;
+    constexpr float MaxIntensity         = 10.0f;
+    constexpr float IntensityStep        = 0.01f;
 
     const String Category                = "Lightmap";
     constexpr int Priority               = 0;
@@ -68,6 +71,12 @@ namespace ToolKit
     BakeDenoise_Define(DefaultDenoise, Category, Priority, true, true, {false, true, 0.0f, (float) MaxDenoise, 1.0f});
     BakeFile_Define(String(""), Category, Priority, true, true);
     BakeOnGpu_Define(true, Category, Priority, true, true);
+    Intensity_Define(DefaultIntensity,
+                     Category,
+                     Priority,
+                     true,
+                     true,
+                     {false, true, 0.0f, MaxIntensity, IntensityStep});
   }
 
   String LightmapSettings::ResolveBakeFile(const Scene* scene) const

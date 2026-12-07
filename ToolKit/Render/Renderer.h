@@ -609,6 +609,9 @@ namespace ToolKit
     CameraPtr m_uiCamera      = nullptr;
     SkyBasePtr m_sky          = nullptr;
 
+    /** The scene's LightmapSettings::Intensity for the frame; scales every lightmapped draw. */
+    float m_lightmapIntensity = 1.0f;
+
     ShadingMode m_shadingMode = ShadingMode::None;
 
     /**

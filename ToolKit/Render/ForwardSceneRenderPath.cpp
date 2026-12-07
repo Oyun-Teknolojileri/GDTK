@@ -8,6 +8,7 @@
 #include "ForwardSceneRenderPath.h"
 
 #include "GradientSky.h"
+#include "LightmapSettings.h"
 #include "Material.h"
 #include "MathUtil.h"
 #include "Mesh.h"
@@ -165,6 +166,10 @@ namespace ToolKit
 
     // Draw sky pass
     renderer->m_sky = m_sky;
+
+    const Scene* scene = m_params.Scene.get();
+    renderer->m_lightmapIntensity =
+        scene != nullptr && scene->m_lightmapSettings != nullptr ? scene->m_lightmapSettings->GetIntensityVal() : 1.0f;
     if (m_drawSky)
     {
       m_passArray.push_back(m_skyPass);

@@ -55,6 +55,15 @@ namespace ToolKit
 
       bool IsBaking() const { return m_baking.load(); }
 
+      /** Progress of the running bake over all of its steps, in [0, 1]. */
+      float GetProgress() const { return m_progress.load(); }
+
+      /**
+       * Deletes the scene's bake: every LightmapComponent of `scene` drops its link (the component and
+       * its LightmapScale stay) and the bake file is removed from disk. Refused while a bake runs.
+       */
+      void ClearBake(const ScenePtr& scene);
+
       /** Joins a finished bake and applies it to the scene that was baked, if it is still alive. */
       void Update();
 
@@ -68,6 +77,7 @@ namespace ToolKit
       mutable std::mutex m_statusMutex;
       std::atomic<bool> m_baking {false};
       std::atomic<bool> m_cancel {false};
+      std::atomic<float> m_progress {0.0f};
 
       // Written by the worker, read on the frame thread once m_baking turns false.
       std::shared_ptr<LightProbeBake::LightmapBakeJob> m_job;

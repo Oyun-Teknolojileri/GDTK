@@ -1604,7 +1604,9 @@ need a rebake to look right, only to bounce right.
 - **Components.** `LightmapComponent` (per entity: `LightmapScale`, 0 excludes it, `Intensity`, and the
   bake written fields `BakeFile`, `UnwrapIndex`, `AtlasIndex`, `ScaleOffset`). The bake settings are not
   a component: `LightmapSettings` (`ToolKit/Source/LightmapSettings.h`: `TexelsPerUnit`, `AtlasSize`,
-  `MaxAtlases`, `BakeSamples`, `BakeBounces`, `BakeDenoise`, `BakeFile`, `BakeOnGpu`) is owned by the
+  `MaxAtlases`, `BakeSamples`, `BakeBounces`, `BakeDenoise`, `BakeFile`, `BakeOnGpu`, and `Intensity`, a
+  live multiplier of every lightmapped draw that `ForwardSceneRenderPath` hands the renderer as
+  `Renderer::m_lightmapIntensity`) is owned by the
   scene (`Scene::m_lightmapSettings`) and written into the scene file as a `LightmapSettings` node next
   to the post processing settings (not for prefabs). The old `LightmapSettingsComponent` and its
   "Lightmap Baker" entity are gone, with no migration. `EnsureReady` runs on the thread that builds
@@ -1686,8 +1688,10 @@ need a rebake to look right, only to bounce right.
   not change the result. The editor probe bake always tries the GPU and falls back to the CPU; the
   command line follows `--cpu`. Lucy, three levels, 512 samples: 23.8 s CPU, 8.5 s GPU (Radeon 660M),
   of which about 4 s is the CPU side.
-- **Entry points.** World Settings -> Lightmap: the current scene's settings, `Bake Lightmaps` /
-  `Cancel Bake` and a status line, run by `LightmapBaker` (`Editor/Source/LightmapBaker.h`, one per
+- **Entry points.** World Settings -> Lightmap: the current scene's settings, the `Intensity` slider,
+  `Bake` / `Cancel` with a progress bar over all bake steps as on the probe volume, `Clear` (after a
+  confirmation: unlinks every `LightmapComponent` and deletes the bake files they and the settings
+  name, `LightmapBaker::ClearBake`) and a status line, run by `LightmapBaker` (`Editor/Source/LightmapBaker.h`, one per
   `App`, ticked by `App::Frame`, shut down in `App::Destroy`); console: `BakeLightmaps`; command line:
   `ProbeBake --lightmap <file.lmp> [--tpu --lm-atlas --lm-samples --lm-bounces --lm-denoise --lm-png
   --lm-apply --cpu]`. The bake writes the file at once; the links on the entities are scene data, so
