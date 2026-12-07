@@ -1631,13 +1631,23 @@ need a rebake to look right, only to bounce right.
   - **Vulkan** (`GpuVulkan.cpp`, preferred). `GpuBakeContext::Create` opens the loader at run time
     (`vulkan-1` through `SDL_LoadObject`, no link dependency), lists every GPU and takes the most
     capable (discrete over integrated, a compute queue, Vulkan 1.1) and among those the least busy:
-    no display attached (DXGI outputs, matched by LUID), then the lower load (the Windows "GPU Engine"
+    no display attached (DXGI outputs, matched by LUID), then ray tracing hardware, then the lower load (the Windows "GPU Engine"
     utilization counters, sampled for 250 ms), then the larger and emptier memory
     (`VK_EXT_memory_budget`). Every candidate and the choice are logged. A compute only queue family
     is used when the GPU has one. The build compiles the three kernels to SPIR-V with `glslc` from
     the Vulkan SDK (found through `VULKAN_SDK`); without `glslc` the module builds GL only
     (`TK_GPUBAKE_VULKAN` undefined). On a machine with a second GPU the bake no longer stalls the
     desktop and the game, which tracing on the display GPU did.
+    **Ray tracing hardware.** On a GPU with Vulkan 1.2, `VK_KHR_ray_query` and
+    `VK_KHR_acceleration_structure` (RTX, RDNA2 and later) the kernels are the `RAY_QUERY=1` variants
+    of the same shader (`GpuTrace*Rq.spv.inc`): `Intersect` and `Occluded` cast hardware rays instead
+    of walking the BVH buffer, everything else is shared. `Upload` builds two bottom level structures -
+    the triangles that stop light and those it passes through, so a shadow ray masks the latter out -
+    and a top level with one instance each; binding 10 is the top level, binding 11 maps an instance's
+    primitives back to triangle slots. On `unity-battle-royale` (1.25 M triangles, 3 M texels, 128
+    samples, 3 bounces) on an RTX 2060 an atlas traces in 0.11 s instead of 1.1 s and the whole
+    lightmap bake takes 3.8 s instead of 17.6 s, with the same result up to float rounding.
+    `TK_GPUBAKE_RT=0` falls back to the BVH walk for a comparison.
   - **OpenGL 4.3** (fallback, in `GpuPathTracer.cpp`). The engine's loader is GL 3.3 / GLES and has
     no compute, so the device loads its own functions, and `GpuBakeContext` creates its own hidden
     window and 4.3 core context through SDL, restoring whatever context and attributes the host had.

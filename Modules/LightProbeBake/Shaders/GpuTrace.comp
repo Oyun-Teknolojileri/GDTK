@@ -16,6 +16,17 @@
 #define VULKAN 0
 #endif
 
+// RAY_QUERY 1 is the Vulkan variant for GPUs with ray tracing hardware: Intersect and Occluded cast
+// hardware rays (GL_EXT_ray_query) against an acceleration structure instead of walking the BVH
+// buffer. Everything else is shared.
+#ifndef RAY_QUERY
+#define RAY_QUERY 0
+#endif
+
+#if RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
+
 layout(local_size_x = 32) in;
 
 struct NodeData { vec4 leftMin; vec4 leftMax; vec4 rightMin; vec4 rightMax; };
@@ -33,6 +44,13 @@ layout(std430, binding = 6) readonly buffer TexelBuffer { TexelData texels[]; };
 layout(std430, binding = 7) buffer AccumBuffer { vec4 accum[]; };
 #if PROBE_PASS
 layout(std430, binding = 8) buffer ShBuffer { float shAccum[]; };
+#endif
+#if RAY_QUERY
+// Two instances: the opaque triangles (mask OpaqueMask) and those light passes through. An instance's
+// custom index is where its primitives start in `slots`, which maps them back to triangle slots.
+layout(binding = 10) uniform accelerationStructureEXT u_scene;
+layout(std430, binding = 11) readonly buffer SlotBuffer { uint slots[]; };
+const uint OpaqueMask = 1u;
 #endif
 
 #if VULKAN
@@ -90,10 +108,12 @@ const float ShadowRayShrink = 2.0 * ShadowEpsilon;
 const int MaxPassThroughs = 16;
 const int StackSize = 32;
 
+#if !RAY_QUERY
 // Traversal stack in shared memory, lane interleaved. A local array of this size spills to
 // scratch memory on most GPUs, which was the bulk of the trace time.
 shared uint s_stack[StackSize * 32];
 #define STACK(i) s_stack[uint(i) * 32u + gl_LocalInvocationIndex]
+#endif
 
 uint g_rng;
 
@@ -201,6 +221,62 @@ bool PassesLight(uint material)
   return materials[material].albedo.w > 0.5;
 }
 
+#if RAY_QUERY
+bool Intersect(vec3 origin, vec3 direction, float tMax, out float tHit, out uint slotHit, out float uHit, out float vHit)
+{
+  tHit = tMax;
+  slotHit = 0u;
+  uHit = 0.0;
+  vHit = 0.0;
+  if (u_nodeCount == 0u)
+  {
+    return false;
+  }
+
+  rayQueryEXT query;
+  rayQueryInitializeEXT(query, u_scene, gl_RayFlagsOpaqueEXT, 0xFFu, origin, 1e-5, direction, tMax);
+  while (rayQueryProceedEXT(query))
+  {
+  }
+
+  if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionTriangleEXT)
+  {
+    return false;
+  }
+
+  tHit = rayQueryGetIntersectionTEXT(query, true);
+  uint index = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true)) +
+               uint(rayQueryGetIntersectionPrimitiveIndexEXT(query, true));
+  slotHit = slots[index];
+  vec2 barycentrics = rayQueryGetIntersectionBarycentricsEXT(query, true);
+  uHit = barycentrics.x;
+  vHit = barycentrics.y;
+  return true;
+}
+
+bool Occluded(vec3 origin, vec3 direction, float tMax)
+{
+  if (u_nodeCount == 0u)
+  {
+    return false;
+  }
+
+  // Light passes through the second instance, so a shadow ray only sees the first.
+  rayQueryEXT query;
+  rayQueryInitializeEXT(query,
+                        u_scene,
+                        gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+                        OpaqueMask,
+                        origin,
+                        1e-5,
+                        direction,
+                        tMax);
+  while (rayQueryProceedEXT(query))
+  {
+  }
+  return rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
+}
+#else
 // Every node carries the boxes of its two children; a child with a non zero count is a leaf whose
 // triangles are the slots [first, first + count), otherwise `first` is the child's node index.
 // Both children are tested at once and the nearer one is entered first, so the closest hit
@@ -404,6 +480,7 @@ bool Occluded(vec3 origin, vec3 direction, float tMax)
 
   return false;
 }
+#endif
 
 vec3 HdriTexel(int x, int y)
 {

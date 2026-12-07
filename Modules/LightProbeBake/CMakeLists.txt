@@ -61,6 +61,17 @@ if(TK_GLSLC)
       COMMENT "Compiling GpuTrace.comp (${name}) to SPIR-V"
       VERBATIM)
     list(APPEND LIGHT_PROBE_BAKE_SHADER_OUTPUTS ${output})
+
+    # The same kernel casting hardware rays (GL_EXT_ray_query), for GPUs with ray tracing.
+    set(output ${LIGHT_PROBE_BAKE_GENERATED}/GpuTrace${name}Rq.spv.inc)
+    add_custom_command(
+      OUTPUT ${output}
+      COMMAND ${TK_GLSLC} -fshader-stage=compute -std=460core --target-env=vulkan1.2 -O -DRAY_QUERY=1
+              -DVALIDITY_PASS=${validity} -DPROBE_PASS=${probe} -mfmt=c -o ${output} ${LIGHT_PROBE_BAKE_SHADER}
+      DEPENDS ${LIGHT_PROBE_BAKE_SHADER}
+      COMMENT "Compiling GpuTrace.comp (${name}, ray query) to SPIR-V"
+      VERBATIM)
+    list(APPEND LIGHT_PROBE_BAKE_SHADER_OUTPUTS ${output})
   endforeach()
   set(LIGHT_PROBE_BAKE_VULKAN ON)
 else()
