@@ -8,7 +8,7 @@
 #include "LightProbeBake.h"
 
 #include "GpuPathTracer.h"
-
+#include "GpuTraceDevice.h"
 #include "PathTracer.h"
 #include "ProbeValidity.h"
 #include "Scene.h"
@@ -622,6 +622,48 @@ namespace ToolKit
         }
       };
 
+      // The placement test at every lattice position near a surface, in one batch on the GPU when
+      // there is one: its rays were most of the CPU time of a refined bake. Only the counts come
+      // back; the verdict and the relocation of the probes it rejects stay in PlaceProbe.
+      std::vector<uint> gpuPlacementRow;
+      std::vector<ProbeValidity> gpuPlacement;
+      if (gpuTracer != nullptr && !(request.cancel != nullptr && request.cancel->load()))
+      {
+        std::vector<GpuTexel> items;
+        gpuPlacementRow.assign(probeCount, UINT32_MAX);
+        for (size_t index = 0; index < probeCount; ++index)
+        {
+          if (data.surface[index] != 0)
+          {
+            GpuTexel item;
+            item.origin            = positions[index];
+            item.reach             = EnclosureDistance(smallestCell);
+            item.normal            = Vec3(glm::max(request.leak.visibilityDistance, 0.0f) * smallestCell, 0.0f, 0.0f);
+            gpuPlacementRow[index] = (uint) items.size();
+            items.push_back(item);
+          }
+        }
+
+        std::vector<float> rows;
+        String gpuError;
+        if (gpuTracer->EvaluatePlacement(items, request.leak.rayCount, request.cancel, rows, gpuError))
+        {
+          gpuPlacement.resize(items.size());
+          for (size_t i = 0; i < items.size(); ++i)
+          {
+            gpuPlacement[i] = ProbeValidityFromGpu(&rows[i * GpuPlacementFloats], request.leak, smallestCell);
+          }
+        }
+        else
+        {
+          if (!(request.cancel != nullptr && request.cancel->load()))
+          {
+            TK_WRN("Probe bake: GPU placement test failed (%s), testing on the CPU.", gpuError.c_str());
+          }
+          gpuPlacementRow.clear();
+        }
+      }
+
       {
         using poolstl::iota_iter;
 
@@ -653,8 +695,13 @@ namespace ToolKit
                         {
                           // One call decides the whole thing: the enclosure pre-check, the validity
                           // rays, and the moves that look for a position close enough to the cell.
+                          const ProbeValidity* tested = nullptr;
+                          if (!gpuPlacementRow.empty() && gpuPlacementRow[index] != UINT32_MAX)
+                          {
+                            tested = &gpuPlacement[gpuPlacementRow[index]];
+                          }
                           const ProbePlacementResult placed =
-                              PlaceProbe(scene, positions[index], request.leak, smallestCell);
+                              PlaceProbe(scene, positions[index], request.leak, smallestCell, tested);
 
                           switch (placed.placement)
                           {

@@ -48,13 +48,19 @@ namespace ToolKit
       Mat3 skyRotation               = Mat3(1.0f);
     };
 
-    /** The three variants of the shader. */
+    /**
+     * The three variants of the shader. Probe dispatched with no samples runs the probe placement
+     * test instead of the trace and writes GpuPlacementFloats per item into the SH buffer.
+     */
     enum class GpuKernel
     {
       Validity,
       Trace,
       Probe
     };
+
+    /** Floats the placement test writes per item, at the start of the item's SH row. */
+    constexpr uint GpuPlacementFloats = 12;
 
     /** Values that stay fixed for a whole trace. */
     struct GpuTraceSettings

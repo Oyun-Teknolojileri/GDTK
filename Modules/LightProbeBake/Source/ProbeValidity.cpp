@@ -58,6 +58,22 @@ namespace ToolKit
         return scene.materials[material].passesLight;
       }
 
+      /** The verdict of a test whose hits are counted, shared by the CPU and the GPU test. */
+      void Classify(ProbeValidity& validity, const ProbeLeakParams& params, float cell, int rayCount)
+      {
+        const float minimumFront = glm::max(params.minFrontDistance, 0.0f) * cell;
+
+        validity.backfaceRatio   = (float) validity.backfaceHits / (float) rayCount;
+        validity.openFraction    = (float) validity.openHits / (float) rayCount;
+
+        // Buried: most of the sphere is the inside of some surface, or the enclosure pre-check found a
+        // surface on both sides of one axis. Too close: the probe sits on top of a face it was meant to
+        // measure the room from, so the surface fills its sphere and anything interpolated with it is
+        // pulled towards the outside of that face.
+        validity.bad             = validity.enclosed || validity.backfaceRatio > params.backfaceThreshold ||
+                                   validity.nearestFrontDistance < minimumFront;
+      }
+
       /** Fraction of the smallest cell a surface has to be within on both sides of an axis. */
       constexpr float EnclosureFraction = 0.25f;
 
@@ -180,7 +196,6 @@ namespace ToolKit
       validity.enclosed        = IsProbeEnclosed(scene, position, EnclosureDistance(cell));
 
       const int rayCount       = glm::max(params.rayCount, 1);
-      const float minimumFront = glm::max(params.minFrontDistance, 0.0f) * cell;
       const float openDistance = glm::max(params.visibilityDistance, 0.0f) * cell;
 
       for (int ray = 0; ray < rayCount; ++ray)
@@ -245,27 +260,38 @@ namespace ToolKit
         }
       }
 
-      validity.backfaceRatio = (float) validity.backfaceHits / (float) rayCount;
-      validity.openFraction  = (float) validity.openHits / (float) rayCount;
+      Classify(validity, params, cell, rayCount);
+      return validity;
+    }
 
-      // Buried: most of the sphere is the inside of some surface, or the enclosure pre-check found a
-      // surface on both sides of one axis. Too close: the probe sits on top of a face it was meant to
-      // measure the room from, so the surface fills its sphere and anything interpolated with it is
-      // pulled towards the outside of that face.
-      validity.bad           = validity.enclosed || validity.backfaceRatio > params.backfaceThreshold ||
-                               validity.nearestFrontDistance < minimumFront;
+    ProbeValidity ProbeValidityFromGpu(const float* row, const ProbeLeakParams& params, float cell)
+    {
+      // The shader's "no hit" distance is a large finite number; the CPU test uses FLT_MAX.
+      constexpr float NoHit = 1.0e38f;
 
+      ProbeValidity validity;
+      validity.backfaceHits             = (int) row[0];
+      validity.frontHits                = (int) row[1];
+      validity.openHits                 = (int) row[2];
+      validity.enclosed                 = row[3] > 0.5f;
+      validity.nearestFrontDistance     = row[4] >= NoHit ? FLT_MAX : row[4];
+      validity.nearestFrontNormal       = Vec3(row[5], row[6], row[7]);
+      validity.nearestBackfaceDistance  = row[8] >= NoHit ? FLT_MAX : row[8];
+      validity.nearestBackfaceDirection = Vec3(row[9], row[10], row[11]);
+
+      Classify(validity, params, cell, glm::max(params.rayCount, 1));
       return validity;
     }
 
     ProbePlacementResult PlaceProbe(const BakeScene& scene,
                                     const Vec3& latticePosition,
                                     const ProbeLeakParams& params,
-                                    float cell)
+                                    float cell,
+                                    const ProbeValidity* tested)
     {
       ProbePlacementResult result;
       result.position = latticePosition;
-      result.validity = EvaluateProbeValidity(scene, latticePosition, params, cell);
+      result.validity = tested != nullptr ? *tested : EvaluateProbeValidity(scene, latticePosition, params, cell);
 
       if (!result.validity.bad)
       {

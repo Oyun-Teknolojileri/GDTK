@@ -190,6 +190,19 @@ namespace ToolKit
                        std::vector<float>& out,
                        String& error);
 
+      /**
+       * Runs the probe placement test (EvaluateProbeValidity's rays) for every probe. GpuTexel::origin
+       * is the position, reach the enclosure distance and normal.x the distance past which a hit
+       * counts as open. `out` receives GpuPlacementFloats per probe, laid out as the shader's
+       * EvaluatePlacement writes them; ProbeValidityFromGpu turns a row into a ProbeValidity.
+       * @return False on cancel or a device failure.
+       */
+      bool EvaluatePlacement(const std::vector<GpuTexel>& probes,
+                             int rayCount,
+                             std::atomic<bool>* cancel,
+                             std::vector<float>& out,
+                             String& error);
+
       /** The device's name and API, for the log. */
       const String& DeviceName() const { return m_deviceName; }
 
@@ -208,8 +221,9 @@ namespace ToolKit
        * A lightmap bake traces atlas by atlas and a probe refinement region by region; starting every
        * call from small dispatches again spent most of each one on the wait behind every dispatch.
        */
-      double m_texelRate = 0.0;
-      double m_probeRate = 0.0;
+      double m_texelRate     = 0.0;
+      double m_probeRate     = 0.0;
+      double m_placementRate = 0.0;
       GpuTraceStats m_stats;
     };
 
@@ -238,6 +252,13 @@ namespace ToolKit
                        uint coefficientCount,
                        std::vector<float>& out,
                        String& error);
+
+      /** GpuPathTracer::EvaluatePlacement, under the lock. */
+      bool EvaluatePlacement(const std::vector<GpuTexel>& probes,
+                             int rayCount,
+                             std::atomic<bool>* cancel,
+                             std::vector<float>& out,
+                             String& error);
 
       const String& DeviceName() const { return m_deviceName; }
 

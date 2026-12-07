@@ -256,6 +256,12 @@ namespace ToolKit
                                         float cell);
 
     /**
+     * The ProbeValidity of a row the GPU placement test wrote (GpuPathTracer::EvaluatePlacement),
+     * classified by the same rule EvaluateProbeValidity applies.
+     */
+    ProbeValidity ProbeValidityFromGpu(const float* row, const ProbeLeakParams& params, float cell);
+
+    /**
      * Decides where one probe is traced: at its lattice position, at a position close to it that
      * light can be measured at, or nowhere.
      *
@@ -274,11 +280,14 @@ namespace ToolKit
      *                        even when the probe was moved more than once.
      * @param params Tuning; relocation reads maxRelocation, relocationEpsilon and the iteration cap.
      * @param cell Smallest cell of the volume, in world units, that scales those distances.
+     * @param tested The test at the lattice position when it was already run (on the GPU);
+     *               null runs it here. The relocation candidates are always tested here.
      */
     ProbePlacementResult PlaceProbe(const BakeScene& scene,
                                     const Vec3& latticePosition,
                                     const ProbeLeakParams& params,
-                                    float cell);
+                                    float cell,
+                                    const ProbeValidity* tested = nullptr);
 
   } // namespace LightProbeBake
 } // namespace ToolKit

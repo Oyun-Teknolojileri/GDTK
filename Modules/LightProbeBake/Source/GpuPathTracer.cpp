@@ -1145,11 +1145,84 @@ namespace ToolKit
       return true;
     }
 
+    bool GpuPathTracer::EvaluatePlacement(const std::vector<GpuTexel>& probes,
+                                          int rayCount,
+                                          std::atomic<bool>* cancel,
+                                          std::vector<float>& out,
+                                          String& error)
+    {
+      if (m_device == nullptr)
+      {
+        error = "GPU tracer is not initialized.";
+        return false;
+      }
+
+      GpuTraceDevice& device = *m_device;
+      out.assign(probes.size() * GpuPlacementFloats, 0.0f);
+      if (probes.empty())
+      {
+        return true;
+      }
+
+      const size_t capacity = glm::min(probes.size(), MaxChunk);
+
+      GpuTraceSettings settings;
+      settings.validityRays = glm::max(rayCount, 1);
+      if (!device.Reserve(capacity, true, error) || !device.Begin(settings, error))
+      {
+        return false;
+      }
+
+      // One test is a single pass over the item, so it is measured as SamplesPerPass samples: the
+      // sizer's item count then aims the whole dispatch at the target time.
+      DispatchSizer sizer;
+      sizer.Start(device.TargetDispatchSeconds(), m_placementRate, capacity);
+      std::vector<float> rows;
+
+      for (size_t offset = 0; offset < probes.size();)
+      {
+        if (cancel != nullptr && cancel->load())
+        {
+          error = "Cancelled.";
+          return false;
+        }
+
+        const size_t count = glm::min(sizer.chunk, probes.size() - offset);
+        double seconds     = 0.0;
+        if (!device.WriteItems(probes.data() + offset, count, error) ||
+            !device.Dispatch(GpuKernel::Probe, (uint) count, 0, 0, seconds, error))
+        {
+          return false;
+        }
+        m_stats.gpuSeconds += seconds;
+        m_stats.longest     = glm::max(m_stats.longest, seconds);
+        ++m_stats.dispatches;
+        sizer.Measured(count, SamplesPerPass, seconds);
+
+        rows.resize(count * GpuProbeShFloats);
+        if (!device.ReadSh(rows.data(), count, error))
+        {
+          return false;
+        }
+        for (size_t i = 0; i < count; ++i)
+        {
+          std::copy_n(&rows[i * GpuProbeShFloats], GpuPlacementFloats, &out[(offset + i) * GpuPlacementFloats]);
+        }
+
+        offset += count;
+        sizer.NextChunk(count);
+      }
+
+      m_placementRate = sizer.rate;
+      return true;
+    }
+
     void GpuPathTracer::Release()
     {
       m_device    = nullptr;
-      m_texelRate = 0.0;
-      m_probeRate = 0.0;
+      m_texelRate     = 0.0;
+      m_probeRate     = 0.0;
+      m_placementRate = 0.0;
       m_stats     = GpuTraceStats();
     }
 
@@ -1216,6 +1289,30 @@ namespace ToolKit
       }
 
       const bool ok = m_tracer->TraceProbes(probes, params, coefficientCount, out, error);
+      m_context->ReleaseCurrent();
+      return ok;
+    }
+
+    bool SharedGpuTracer::EvaluatePlacement(const std::vector<GpuTexel>& probes,
+                                            int rayCount,
+                                            std::atomic<bool>* cancel,
+                                            std::vector<float>& out,
+                                            String& error)
+    {
+      std::lock_guard<std::mutex> lock(m_mutex);
+      if (m_tracer == nullptr)
+      {
+        error = "GPU tracer is not started.";
+        return false;
+      }
+
+      if (!m_context->MakeCurrent())
+      {
+        error = "the GPU context could not be made current";
+        return false;
+      }
+
+      const bool ok = m_tracer->EvaluatePlacement(probes, rayCount, cancel, out, error);
       m_context->ReleaseCurrent();
       return ok;
     }
