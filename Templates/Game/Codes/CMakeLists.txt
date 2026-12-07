@@ -130,8 +130,10 @@ elseif(${PLUGIN_BUILD})
     # Plugin build: SHARED library loaded by the editor.
     # The editor resolves it at <project>/Codes/Bin/<name><ext> via
     # Workspace::GetBinPath() + Util::GetPluginExtention(), and looks up the
-    # exported GetInstance() symbol (Game.cpp). Only the engine is linked;
-    # SDL2/imgui symbols are provided at runtime by the host editor process.
+    # exported GetInstance() symbol (Game.cpp). The editor process already has
+    # SDL2 loaded, but a Windows DLL still needs SDL2's import library at link
+    # time for every SDL call it makes (input read straight from SDL, say), so
+    # SDL2 is linked too; at run time it binds to the editor's copy of SDL2.dll.
     # ----------------------------------------------------------------------- #
     set(CMAKE_DEBUG_POSTFIX d) # Matches TK_PLUGIN_DEBUG_EXT ("d.so" / "d.dll").
     add_library(${GAME_PROJECT_NAME} SHARED Game.cpp ${HEADERS})
@@ -139,7 +141,8 @@ elseif(${PLUGIN_BUILD})
     # The editor loads the project name verbatim -- strip the default "lib" prefix.
     set_target_properties(${GAME_PROJECT_NAME} PROPERTIES PREFIX "")
 
-    target_link_libraries(${GAME_PROJECT_NAME} PRIVATE TK::ToolKit)
+    find_package(SDL2 REQUIRED CONFIG)
+    target_link_libraries(${GAME_PROJECT_NAME} PRIVATE TK::ToolKit SDL2)
 else()
     # ----------------------------------------------------------------------- #
     # Standalone build: executable hosting the engine.
