@@ -283,11 +283,12 @@ namespace ToolKit
       // 6. Manual tap addressing: a sample at a probe centre reads that probe, and a sample between
       // two probes on a brick face reads the near slab's border, not a second slab.
       //
-      // The samples sit half a cell under the y = 3 probe plane with the normal up, so the normal
-      // offset lands them on that plane and the checks see x and z addressing only.
+      // The samples sit ProbeNormalOffset under the y = 3 probe plane with the normal up, so the
+      // normal offset lands them on that plane and the checks see x and z addressing only.
       {
         float weight      = 0.0f;
-        const Vec3 center = SampleProbeBrickPoolCPU(sparsePool, Vec3(4.5f, 3.0f, 3.5f), Vec3(0, 1, 0), &weight);
+        const float onPlane = 3.5f - ProbeNormalOffset;
+        const Vec3 center   = SampleProbeBrickPoolCPU(sparsePool, Vec3(4.5f, onPlane, 3.5f), Vec3(0, 1, 0), &weight);
         expectClose("probe centre tap", center.x, 4.5f * 0.282095f, 1.0e-4f);
         expectClose("probe centre tap y", center.y, 3.5f * 0.282095f, 1.0e-4f);
         if (weight <= 0.0f)
@@ -298,7 +299,7 @@ namespace ToolKit
 
         // World 7.9 is 0.4 of the way from probe 7 to probe 8, which is the first probe of the
         // untraced brick. The right border of brick 0 has to carry probe 8's value.
-        const Vec3 across = SampleProbeBrickPoolCPU(sparsePool, Vec3(7.9f, 3.0f, 3.5f), Vec3(0, 1, 0));
+        const Vec3 across = SampleProbeBrickPoolCPU(sparsePool, Vec3(7.9f, onPlane, 3.5f), Vec3(0, 1, 0));
         expectClose("brick border tap", across.x, (0.6f * 7.5f + 0.4f * 8.5f) * 0.282095f, 1.0e-4f);
       }
 
@@ -308,7 +309,8 @@ namespace ToolKit
       // brick holds both taps, probe 8 through its border.
       {
         float weight       = 0.0f;
-        const Vec3 crossed = SampleProbeBrickPoolCPU(sparsePool, Vec3(8.2f, 3.0f, 3.5f), Vec3(0, 1, 0), &weight);
+        const Vec3 crossed =
+            SampleProbeBrickPoolCPU(sparsePool, Vec3(8.2f, 3.5f - ProbeNormalOffset, 3.5f), Vec3(0, 1, 0), &weight);
         expectClose("empty nearest brick", crossed.x, (0.3f * 7.5f + 0.7f * 8.5f) * 0.282095f, 1.0e-4f);
         if (weight <= 0.0f)
         {
@@ -434,21 +436,23 @@ namespace ToolKit
         }
         else
         {
-          // World 3.9 is 0.4 from probe 3 to probe 4; probe 3 is uncovered. y 3.0 plus the normal
-          // offset reads the y = 3 layer alone, which is the one probe 3 is in.
-          const Vec3 value = SampleProbeBrickPoolCPU(pool, Vec3(3.9f, 3.0f, 3.5f), Vec3(0, 1, 0));
+          // World 3.9 is 0.4 from probe 3 to probe 4; probe 3 is uncovered. The sample is placed so
+          // that, after the normal offset, it reads at y 3.5: the y = 3 layer alone, the one probe 3
+          // is in.
+          const Vec3 value = SampleProbeBrickPoolCPU(pool, Vec3(3.9f, 3.5f - ProbeNormalOffset, 3.5f), Vec3(0, 1, 0));
           expectClose("coverage renormalisation", value.x, 4.5f * 0.282095f, 1.0e-4f);
 
           // The eight taps of a cell, one of them uncovered: the expected value is the weighted mean
-          // of the remaining seven, written out here rather than read back from the sampler. y 3.25
-          // plus the normal offset puts the sample a quarter of the way up the cell.
+          // of the remaining seven, written out here rather than read back from the sampler. The
+          // sample reads at y 3.75 after the normal offset, a quarter of the way up the cell.
           ProbeVolumeData full                               = makeGrid(UVec3(8, 8, 8));
           full.blocked[probeIndex(full.resolution, 3, 4, 3)] = 1;
 
           ProbeBrickPool fullPool;
           if (BuildProbeBrickPool(full, fullPool, error))
           {
-            const Vec3 p = SampleProbeBrickPoolCPU(fullPool, Vec3(3.75f, 3.25f, 3.75f), Vec3(0, 1, 0));
+            const Vec3 p =
+                SampleProbeBrickPoolCPU(fullPool, Vec3(3.75f, 3.75f - ProbeNormalOffset, 3.75f), Vec3(0, 1, 0));
 
             Vec3 sum(0.0f);
             float weightSum = 0.0f;
@@ -477,8 +481,9 @@ namespace ToolKit
         }
       }
 
-      // 8. The normal offset: the lookup moves half a cell along the geometric normal before it
-      // samples. A face looking +x at x 4.2 reads at 4.7, 0.2 of the way from probe 4 to probe 5.
+      // 8. The normal offset: the lookup moves ProbeNormalOffset cells along the geometric normal
+      // before it samples. The grid's value is linear in x, so a face looking +x at x 4.2 reads the
+      // value at 4.2 + ProbeNormalOffset.
       {
         ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
         ProbeBrickPool pool;
@@ -491,7 +496,7 @@ namespace ToolKit
         else
         {
           const Vec3 lit = SampleProbeBrickPoolCPU(pool, Vec3(4.2f, 3.5f, 3.5f), Vec3(1, 0, 0));
-          expectClose("normal offset", lit.x, (0.8f * 4.5f + 0.2f * 5.5f) * 0.282095f, 1.0e-4f);
+          expectClose("normal offset", lit.x, (4.2f + ProbeNormalOffset) * 0.282095f, 1.0e-4f);
         }
       }
 
@@ -726,7 +731,7 @@ namespace ToolKit
         }
         else
         {
-          // Y00 times the interpolated position; the normal offset moves the samples along y only.
+          // Y00 times the interpolated position; any normal offset moves the samples along y only.
           const float y00 = 0.282095f;
           const Vec3 normal(0.0f, 1.0f, 0.0f);
           const Vec3 inside(4.1f, 4.3f, 4.2f);

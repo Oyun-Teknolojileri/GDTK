@@ -1270,9 +1270,11 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   carries the near surface correction it approximated. A scene saved with the parameter drops it on
   load (`DropRetiredProbeVolumeParams`) rather than keeping it as custom data.
 
-  The runtime half is a fixed normal offset (`ProbeNormalOffset`, 0.5): the lookup moves half a cell
-  of the level that covers the surface along the geometric normal, so the trilinear footprint sits on
-  the surface's side. It is a constant rather than a parameter because the refinement samples the
+  The runtime half is a fixed normal offset (`ProbeNormalOffset`), now 0: it used to move the lookup
+  half a cell of the level that covers the surface along the geometric normal, so the trilinear
+  footprint sat on the surface's side, but a face looking at a thin wall from closer than a cell then
+  read only the probes behind that wall and showed one flat, bright patch. Unshifted, such a face
+  blends both sides into a gradient. It is a constant rather than a parameter because the refinement samples the
   pool through the same lookup (`SampleProbeBrickPoolCPU`) to decide where the lattice has to be
   finer, and the two must agree. The old `NormalOffset` parameter is not read; an old scene keeps it
   as custom data.
@@ -1350,8 +1352,8 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   border texel, which already holds the neighbour's real edge probe. The taps are clamped at the
   volume boundary, and the edge fade is measured from the unshifted position in cells of each axis.
 
-  The lookup is one path: find the level that covers the surface, move half of its cell along the
-  geometric normal (`ProbeNormalOffset`), find the level again where the shift lands, and blend the
+  The lookup is one path: find the level that covers the surface, move `ProbeNormalOffset` of its
+  cell along the geometric normal (0 today), find the level again where the shift lands, and blend the
   eight covered corners. The level is found twice because the shift is in cells of that level and
   can leave the brick the surface is in. There is no branch beyond that and no fallback: a sample
   with no covered corner reads the sky.

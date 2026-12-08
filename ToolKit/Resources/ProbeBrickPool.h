@@ -197,13 +197,18 @@ namespace ToolKit
 
   /**
    * How far the lookup moves along the surface's geometric normal before it samples, in cells of the
-   * level that covers the surface. The trilinear filter reaches one cell past the sample point, so an
-   * unshifted surface reads the probes behind it as much as the ones in front; half a cell keeps the
-   * footprint on the surface's own side of a wall half a cell thick. Thinner geometry still leaks,
-   * which the bake answers by refining there and a lightmap answers properly. probeGI.shader uses the
-   * same constant.
+   * level that covers the surface. Zero: the lookup reads the probes around the surface point itself.
+   *
+   * It used to be half a cell, to keep the trilinear footprint on the surface's own side of a wall half
+   * a cell thick. A face looking at a thin wall from closer than a cell then sampled past that wall
+   * and read only the probes behind it, which lit the whole face with one flat, bright value. Without
+   * the shift such a face blends both sides, a gradient rather than a patch; thin geometry still
+   * leaks, which the bake answers by refining there and a lightmap answers properly.
+   *
+   * probeGI.shader uses the same constant, and the refinement samples the pool through
+   * SampleProbeBrickPoolCPU, so the bake and the screen must agree on it.
    */
-  constexpr float ProbeNormalOffset = 0.5f;
+  constexpr float ProbeNormalOffset      = 0.0f;
 
   /** The alpha of a covered probe: 1.0 as a half. Older bakes wrote any positive number. */
   constexpr uint16 ProbeAlphaCoveredBits = 0x3c00;

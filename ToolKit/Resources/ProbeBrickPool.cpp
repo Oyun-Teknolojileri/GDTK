@@ -1959,9 +1959,8 @@ namespace ToolKit
     }
 
     // The lookup moves ProbeNormalOffset cells along the geometric normal, in cells of the level
-    // that covers the surface: the filter then reaches the probes in front of the surface rather
-    // than the ones behind it. The level is found twice because the shift can leave the brick the
-    // surface is in; the second answer is the one read.
+    // that covers the surface (zero today, see its comment). The level is found twice because a
+    // shift can leave the brick the surface is in; the second answer is the one read.
     ProbeLookupCell cell;
     if (!LocateProbeCell(pool, glm::clamp(uvw, Vec3(0.0f), Vec3(1.0f)), cell))
     {
