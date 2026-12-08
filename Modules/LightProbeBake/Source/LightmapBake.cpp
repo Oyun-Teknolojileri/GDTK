@@ -75,6 +75,16 @@ namespace ToolKit
       constexpr float DenoiseNormalPower    = 16.0f;
       constexpr float DenoisePositionSigma  = 1.0f;
 
+      /**
+       * Luminance edge stop, in standard deviations of the texel's noise (sigma_l of SVGF, which uses
+       * the same 4): a tap whose luminance differs from the centre by more than a few times what the
+       * noise explains is a real change in the light and is not averaged in.
+       */
+      constexpr float DenoiseLuminanceSigma   = 4.0f;
+
+      /** Keeps the luminance stop finite where the variance estimate is zero (a flat, noiseless area). */
+      constexpr float DenoiseLuminanceEpsilon = 1.0e-6f;
+
       constexpr float RayFar                = 1.0e7f;
 
       /** Texel coverage states. */
@@ -818,7 +828,26 @@ namespace ToolKit
         }
       };
 
-      /** Edge aware a trous filter over the traced texels of one atlas. */
+      /** Rec. 709 luminance, which the denoise compares texels by. */
+      float Luminance(const Vec3& c) { return glm::dot(c, Vec3(0.2126f, 0.7152f, 0.0722f)); }
+
+      /**
+       * Edge aware a trous filter over the traced texels of one atlas, with the luminance edge stop of
+       * SVGF (Schied et al. 2017).
+       *
+       * An a trous pass reads five taps per axis `step` texels apart and the step doubles every
+       * iteration, so the fourth and fifth passes read 16 and 32 texels away. With only the normal
+       * and position stops - and the position sigma grows with the step, so it does not stop the far
+       * taps either - a sharp change in the light was averaged into texels that many steps away from
+       * it: the dark edge of a chart came back as bright and dark lines across the chart, spaced at
+       * the step, one more set per iteration.
+       *
+       * The luminance stop compares a tap to the centre in units of the centre's noise. The noise is
+       * estimated once from the raw trace over each texel's 3x3 neighbourhood, and filtered along
+       * with the colour (with the squared weights, as the variance of a weighted mean is), so every
+       * pass knows how much noise is left and the later, wider passes only smooth what is still
+       * noise.
+       */
       void DenoiseAtlas(const LightmapBakeRequest& request,
                         UVec2 size,
                         const TexelBuffers& texels,
@@ -826,12 +855,93 @@ namespace ToolKit
                         std::vector<Vec3>& color)
       {
         std::vector<Vec3> scratch(color.size());
+        std::vector<float> variance(color.size(), 0.0f);
+        std::vector<float> varianceScratch(color.size(), 0.0f);
+        std::vector<float> varianceBlurred(color.size(), 0.0f);
+
+        // The geometric part of a tap's weight: the a trous kernel, the normal stop and the position
+        // stop. Zero when the tap is outside the atlas or carries no trace.
+        const auto geometricWeight = [&](size_t center, int sx, int sy, int dx, int dy, float inv) -> float
+        {
+          if (sx < 0 || sy < 0 || sx >= (int) size.x || sy >= (int) size.y)
+          {
+            return 0.0f;
+          }
+
+          const size_t other = (size_t) sy * size.x + (size_t) sx;
+          if (!valid[other])
+          {
+            return 0.0f;
+          }
+
+          const Vec3 dp       = texels.position[other] - texels.position[center];
+          const float facing  = glm::max(glm::dot(texels.normal[other], texels.normal[center]), 0.0f);
+          const float wNormal = std::pow(facing, DenoiseNormalPower);
+          const float wPos    = std::exp(-glm::dot(dp, dp) * inv);
+          return DenoiseKernel[dx + 2] * DenoiseKernel[dy + 2] * wNormal * wPos;
+        };
+
+        const auto positionInverse = [&](size_t center, int step) -> float
+        {
+          const float sigma = DenoisePositionSigma * (float) step * texels.worldSize[center];
+          return sigma > 0.0f ? 1.0f / (2.0f * sigma * sigma) : 0.0f;
+        };
+
+        using poolstl::iota_iter;
+
+        // The noise of the raw trace: the luminance variance over the 3x3 neighbourhood, weighted
+        // by the same normal and position stops, so a neighbour across an edge does not count as
+        // noise.
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<uint>(0),
+                      iota_iter<uint>(size.y),
+                      [&](uint y)
+                      {
+                        for (uint x = 0; x < size.x; ++x)
+                        {
+                          const size_t center = (size_t) y * size.x + x;
+                          if (!valid[center])
+                          {
+                            continue;
+                          }
+
+                          const float inv  = positionInverse(center, 1);
+                          float weightSum  = 0.0f;
+                          float mean       = 0.0f;
+                          float meanSquare = 0.0f;
+                          for (int dy = -1; dy <= 1; ++dy)
+                          {
+                            for (int dx = -1; dx <= 1; ++dx)
+                            {
+                              const float w = geometricWeight(center, (int) x + dx, (int) y + dy, dx, dy, inv);
+                              if (w <= 0.0f)
+                              {
+                                continue;
+                              }
+
+                              const float l =
+                                  Luminance(color[(size_t) ((int) y + dy) * size.x + (size_t) ((int) x + dx)]);
+                              mean       += w * l;
+                              meanSquare += w * l * l;
+                              weightSum  += w;
+                            }
+                          }
+
+                          if (weightSum > 0.0f)
+                          {
+                            mean             /= weightSum;
+                            meanSquare       /= weightSum;
+                            variance[center]  = glm::max(meanSquare - mean * mean, 0.0f);
+                          }
+                        }
+                      });
 
         for (int iteration = 0; iteration < request.denoise; ++iteration)
         {
           const int step = 1 << iteration;
 
-          using poolstl::iota_iter;
+          // The luminance stop reads a 3x3 blur of the variance, as SVGF does: a single texel's
+          // estimate is itself noisy.
           std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
                         iota_iter<uint>(0),
                         iota_iter<uint>(size.y),
@@ -842,29 +952,19 @@ namespace ToolKit
                             const size_t center = (size_t) y * size.x + x;
                             if (!valid[center])
                             {
-                              scratch[center] = color[center];
+                              varianceBlurred[center] = 0.0f;
                               continue;
                             }
 
-                            const Vec3 p      = texels.position[center];
-                            const Vec3 n      = texels.normal[center];
-                            const float sigma = DenoisePositionSigma * (float) step * texels.worldSize[center];
-                            const float inv   = sigma > 0.0f ? 1.0f / (2.0f * sigma * sigma) : 0.0f;
-
-                            Vec3 sum(0.0f);
+                            float sum       = 0.0f;
                             float weightSum = 0.0f;
-                            for (int dy = -2; dy <= 2; ++dy)
+                            for (int dy = -1; dy <= 1; ++dy)
                             {
-                              const int sy = (int) y + dy * step;
-                              if (sy < 0 || sy >= (int) size.y)
+                              for (int dx = -1; dx <= 1; ++dx)
                               {
-                                continue;
-                              }
-
-                              for (int dx = -2; dx <= 2; ++dx)
-                              {
-                                const int sx = (int) x + dx * step;
-                                if (sx < 0 || sx >= (int) size.x)
+                                const int sx = (int) x + dx;
+                                const int sy = (int) y + dy;
+                                if (sx < 0 || sy < 0 || sx >= (int) size.x || sy >= (int) size.y)
                                 {
                                   continue;
                                 }
@@ -875,22 +975,76 @@ namespace ToolKit
                                   continue;
                                 }
 
-                                const Vec3 dp        = texels.position[other] - p;
-                                const float facing   = glm::max(glm::dot(texels.normal[other], n), 0.0f);
-                                const float wNormal  = std::pow(facing, DenoiseNormalPower);
-                                const float wPos     = std::exp(-glm::dot(dp, dp) * inv);
-                                const float w        = DenoiseKernel[dx + 2] * DenoiseKernel[dy + 2] * wNormal * wPos;
-
-                                sum                 += color[other] * w;
-                                weightSum           += w;
+                                const float w  = DenoiseKernel[dx + 2] * DenoiseKernel[dy + 2];
+                                sum           += w * variance[other];
+                                weightSum     += w;
                               }
                             }
 
-                            scratch[center] = weightSum > 0.0f ? sum / weightSum : color[center];
+                            varianceBlurred[center] = weightSum > 0.0f ? sum / weightSum : variance[center];
+                          }
+                        });
+
+          std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                        iota_iter<uint>(0),
+                        iota_iter<uint>(size.y),
+                        [&](uint y)
+                        {
+                          for (uint x = 0; x < size.x; ++x)
+                          {
+                            const size_t center = (size_t) y * size.x + x;
+                            if (!valid[center])
+                            {
+                              scratch[center]         = color[center];
+                              varianceScratch[center] = variance[center];
+                              continue;
+                            }
+
+                            const float inv     = positionInverse(center, step);
+                            const float lCenter = Luminance(color[center]);
+                            const float lumaInv = 1.0f / (DenoiseLuminanceSigma * std::sqrt(varianceBlurred[center]) +
+                                                          DenoiseLuminanceEpsilon);
+
+                            Vec3 sum(0.0f);
+                            float weightSum   = 0.0f;
+                            float varianceSum = 0.0f;
+                            for (int dy = -2; dy <= 2; ++dy)
+                            {
+                              const int sy = (int) y + dy * step;
+                              for (int dx = -2; dx <= 2; ++dx)
+                              {
+                                const int sx  = (int) x + dx * step;
+                                const float g = geometricWeight(center, sx, sy, dx, dy, inv);
+                                if (g <= 0.0f)
+                                {
+                                  continue;
+                                }
+
+                                const size_t other  = (size_t) sy * size.x + (size_t) sx;
+                                const float wLuma   = std::exp(-std::abs(Luminance(color[other]) - lCenter) * lumaInv);
+                                const float w       = g * wLuma;
+
+                                sum                += color[other] * w;
+                                varianceSum        += w * w * variance[other];
+                                weightSum          += w;
+                              }
+                            }
+
+                            if (weightSum > 0.0f)
+                            {
+                              scratch[center]         = sum / weightSum;
+                              varianceScratch[center] = varianceSum / (weightSum * weightSum);
+                            }
+                            else
+                            {
+                              scratch[center]         = color[center];
+                              varianceScratch[center] = variance[center];
+                            }
                           }
                         });
 
           color.swap(scratch);
+          variance.swap(varianceScratch);
         }
       }
 

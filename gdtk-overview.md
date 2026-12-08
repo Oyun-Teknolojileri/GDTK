@@ -1627,6 +1627,11 @@ need a rebake to look right, only to bounce right.
   rasterization with a conservative pass, a 16 ray inside-geometry test, the trace, an edge aware a
   trous denoise and 8 dilation passes) and `ApplyLightmapBake` (scene thread: adds or updates the
   components, clears entities the bake no longer covers).
+  The denoise (`DenoiseAtlas`) stops at normals, positions and - as SVGF does - luminance: a tap is
+  weighted down when it differs from the centre by more than 4 standard deviations of the noise,
+  estimated from the raw trace over 3x3 texels and filtered along with the colour. Without the
+  luminance stop the wide passes (16 and 32 texels apart at 4 and 5 iterations) copied chart edges
+  across the chart as evenly spaced lines.
 - **GPU tracer.** `GpuPathTracer` (`Modules/LightProbeBake/Source/GpuPathTracer.h`) runs the same
   transport as `TraceRadiance` - BVH, Lambert bounces with light sampling, Russian roulette, the same
   clamps - in a compute shader, `Modules/LightProbeBake/Shaders/GpuTrace.comp`. The work is split into
