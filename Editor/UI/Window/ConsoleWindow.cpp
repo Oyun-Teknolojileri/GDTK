@@ -700,6 +700,8 @@ namespace ToolKit
 
     void ShowBVHNodes(TagArgArray tagArgs) { BoolCheck(tagArgs, &GetApp()->m_showBVHNodes); }
 
+    void ShowPhysicsBodies(TagArgArray tagArgs) { BoolCheck(tagArgs, &GetApp()->m_showPhysicsBodies); }
+
     void DeleteSelection(TagArgArray tagArgs)
     {
       bool isDeep = false;
@@ -1000,6 +1002,7 @@ namespace ToolKit
       RegisterConsoleCommand(g_checkSceneHealth, CheckSceneHealth);
       RegisterConsoleCommand(g_showSceneBoundary, ShowSceneBoundary);
       RegisterConsoleCommand(g_showBVHNodes, ShowBVHNodes);
+      RegisterConsoleCommand(g_showPhysicsBodies, ShowPhysicsBodies);
       RegisterConsoleCommand(g_deleteSelection, DeleteSelection);
       RegisterConsoleCommand(g_selectSimilar, SelectSimilar);
       RegisterConsoleCommand(g_alignToViewCmd, AlignToView);

@@ -167,6 +167,12 @@ const String g_worldSettingsStr("World Settings");
     const Vec3 g_environmentGizmoColor         = Vec3(0.0f);
     /** Cyan enough to read against the night scenes the probe volumes are baked for. */
     const Vec3 g_lightProbeGizmoColor          = Vec3(0.35f, 0.8f, 1.0f);
+    /** Collision shape of a static physics body. */
+    const Vec3 g_physicsStaticColor            = Vec3(0.3f, 0.9f, 0.4f);
+    /** Collision shape of a kinematic physics body, the ones code moves. */
+    const Vec3 g_physicsKinematicColor         = Vec3(1.0f, 0.6f, 0.15f);
+    /** Collision shape of a disabled physics body, which the solver ignores. */
+    const Vec3 g_physicsDisabledColor          = Vec3(0.5f);
     const Vec3 g_gizmoLocked                   = Vec3(0.3f);
     const std::vector<Vec3> g_gizmoColor       = {g_gizmoRed, g_gizmoGreen, g_gizmoBlue};
     const Vec4 g_wndBgColor                    = Vec4(0.007024517f, 0.00959683f, 0.018735119f, 1.0f);

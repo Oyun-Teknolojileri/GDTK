@@ -26,6 +26,8 @@ Modules/CollideAndSlide/
    Physics Body Component*, `Motion = Static`). The default shape is `Bounds`, a box over the
    entity's own bounding box, so a level needs no per object sizing. `Mesh Hull` builds the convex
    hull of the mesh instead, and `Box` / `Sphere` / `Capsule` take their sizes from the component.
+   Selecting the entity draws the shape the solver tests as lines (green static, orange kinematic,
+   grey disabled); `ShowPhysicsBodies true` in the console draws every body in the scene.
 2. **Move something.** Either drive `CollideAndSlide::Move` directly, or give a kinematic body a
    `CharacterController`:
 

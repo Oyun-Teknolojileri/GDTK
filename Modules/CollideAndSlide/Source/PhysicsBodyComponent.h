@@ -100,6 +100,16 @@ namespace ToolKit
     /** Drops the cached shape so the next query rebuilds it. */
     void InvalidateShape();
 
+    /**
+     * Appends the outline of the collision shape, in world space, for debug drawing.
+     *
+     * Every pair of points is one segment (DrawType::Line). The outline is the shape the solver tests,
+     * placed with the same world transform, so a scaled or rotated body is drawn the way it collides.
+     * The local outline is cached with the shape; only the transform runs per call.
+     * @param segments Output, appended to so the outlines of several bodies can share one line batch.
+     */
+    void AppendDebugLines(Vec3Array& segments) const;
+
    protected:
     void ParameterConstructor() override;
     void ParameterEventConstructor() override;
@@ -121,6 +131,10 @@ namespace ToolKit
     /** Shape cache. Mutable because querying a body is a const operation that builds it once. */
     mutable ConvexShapePtr m_shape;
     mutable bool m_shapeDirty = true;
+
+    /** Local space outline of m_shape, built on the first debug draw after the shape changes. */
+    mutable Vec3Array m_debugLines;
+    mutable bool m_debugLinesDirty = true;
   };
 
 } // namespace ToolKit

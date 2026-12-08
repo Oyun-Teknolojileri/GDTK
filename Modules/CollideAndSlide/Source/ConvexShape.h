@@ -112,6 +112,18 @@ namespace ToolKit
     /** Hull vertices for a hull shape. */
     const Vec3Array& GetHullPoints() const { return m_hullPoints; }
 
+    /**
+     * Line segments that outline the shape, for debug drawing.
+     *
+     * Every pair of points is one segment, in shape local space, so the result draws with DrawType::Line
+     * after the caller moves it into world space. What is outlined is the shape the solver tests: a box
+     * gives its twelve edges, a sphere three great circles, a capsule its two rings, four side lines and
+     * the arcs of both caps, and a hull the edges of its faces.
+     * @param segments Output, cleared and filled.
+     * @param circleSegments Segments per full circle of a sphere or a capsule.
+     */
+    void GetWireframe(Vec3Array& segments, int circleSegments = 32) const;
+
    private:
     void UpdateBounds();
 

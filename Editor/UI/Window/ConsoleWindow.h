@@ -103,6 +103,11 @@ namespace ToolKit
     const String g_showBVHNodes("ShowBVHNodes");
     TK_EDITOR_API void ShowBVHNodes(TagArgArray tagArgs);
 
+    /** ShowPhysicsBodies true|false: draws the collision shape of every physics body, not only the
+        selected ones. */
+    const String g_showPhysicsBodies("ShowPhysicsBodies");
+    TK_EDITOR_API void ShowPhysicsBodies(TagArgArray tagArgs);
+
     const String g_deleteSelection("DeleteSelection");
     TK_EDITOR_API void DeleteSelection(TagArgArray tagArgs);
 

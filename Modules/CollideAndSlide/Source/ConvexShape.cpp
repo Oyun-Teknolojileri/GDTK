@@ -11,6 +11,7 @@
 #include "MathUtil.h"
 #include "Mesh.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include <DebugNew.h>
@@ -273,6 +274,147 @@ namespace ToolKit
     }
 
     return true;
+  }
+
+  namespace
+  {
+    /** Fewest segments a debug circle is drawn with, so a caller can not ask for a polygon. */
+    constexpr int MinWireCircleSegments = 8;
+
+    /**
+     * Appends an arc around center, in the plane spanned by the unit axes u and v, as segment pairs.
+     * The arc runs from startAngle over sweep radians.
+     */
+    void AppendArc(Vec3Array& segments,
+                   const Vec3& center,
+                   const Vec3& u,
+                   const Vec3& v,
+                   float radius,
+                   float startAngle,
+                   float sweep,
+                   int count)
+    {
+      Vec3 prev = center + radius * (std::cos(startAngle) * u + std::sin(startAngle) * v);
+      for (int i = 1; i <= count; ++i)
+      {
+        const float angle = startAngle + sweep * float(i) / float(count);
+        const Vec3 next   = center + radius * (std::cos(angle) * u + std::sin(angle) * v);
+        segments.push_back(prev);
+        segments.push_back(next);
+        prev = next;
+      }
+    }
+  } // namespace
+
+  void ConvexShape::GetWireframe(Vec3Array& segments, int circleSegments) const
+  {
+    segments.clear();
+
+    const int full     = glm::max(circleSegments, MinWireCircleSegments);
+    const int half     = full / 2;
+    const Vec3 xAxis   = Vec3(1.0f, 0.0f, 0.0f);
+    const Vec3 yAxis   = Vec3(0.0f, 1.0f, 0.0f);
+    const Vec3 zAxis   = Vec3(0.0f, 0.0f, 1.0f);
+    const float twoPi  = glm::two_pi<float>();
+
+    switch (m_type)
+    {
+      case ConvexShapeType::Box:
+      {
+        const Vec3& e = m_halfExtents;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+          // The four edges parallel to this axis, at every sign combination of the other two.
+          const int a = (axis + 1) % 3;
+          const int b = (axis + 2) % 3;
+          for (int corner = 0; corner < 4; ++corner)
+          {
+            Vec3 p0 = m_center;
+            p0[a]  += (corner & 1) ? e[a] : -e[a];
+            p0[b]  += (corner & 2) ? e[b] : -e[b];
+
+            Vec3 p1 = p0;
+            p0[axis] -= e[axis];
+            p1[axis] += e[axis];
+            segments.push_back(p0);
+            segments.push_back(p1);
+          }
+        }
+        break;
+      }
+
+      case ConvexShapeType::Sphere:
+        AppendArc(segments, m_center, xAxis, yAxis, m_radius, 0.0f, twoPi, full);
+        AppendArc(segments, m_center, yAxis, zAxis, m_radius, 0.0f, twoPi, full);
+        AppendArc(segments, m_center, zAxis, xAxis, m_radius, 0.0f, twoPi, full);
+        break;
+
+      case ConvexShapeType::Capsule:
+      {
+        const Vec3 top    = m_center + yAxis * m_halfHeight;
+        const Vec3 bottom = m_center - yAxis * m_halfHeight;
+
+        // Rings where the cylinder meets the caps.
+        AppendArc(segments, top, xAxis, zAxis, m_radius, 0.0f, twoPi, full);
+        AppendArc(segments, bottom, xAxis, zAxis, m_radius, 0.0f, twoPi, full);
+
+        // Side lines.
+        const Vec3 sides[] = {xAxis, -xAxis, zAxis, -zAxis};
+        for (const Vec3& side : sides)
+        {
+          segments.push_back(top + side * m_radius);
+          segments.push_back(bottom + side * m_radius);
+        }
+
+        // Cap arcs in the XY and ZY planes: the upper half circle over the top ring, the lower one
+        // under the bottom ring.
+        AppendArc(segments, top, xAxis, yAxis, m_radius, 0.0f, glm::pi<float>(), half);
+        AppendArc(segments, top, zAxis, yAxis, m_radius, 0.0f, glm::pi<float>(), half);
+        AppendArc(segments, bottom, xAxis, yAxis, m_radius, glm::pi<float>(), glm::pi<float>(), half);
+        AppendArc(segments, bottom, zAxis, yAxis, m_radius, glm::pi<float>(), glm::pi<float>(), half);
+        break;
+      }
+
+      case ConvexShapeType::Hull:
+      {
+        Vec3Array hullPoints;
+        IntArray faces;
+        if (!ComputeConvexHull(m_hullPoints, hullPoints, 1e-4f, &faces) || faces.empty())
+        {
+          // A degenerate hull is tested as its points; outline their bounds so it is still visible.
+          ConvexShapePtr box = MakeBoxFromBounds(m_bounds);
+          box->GetWireframe(segments, circleSegments);
+          break;
+        }
+
+        // Every edge is shared by two faces, so keep each one once: the pair is stored low index first.
+        std::vector<std::pair<int, int>> edges;
+        edges.reserve(faces.size());
+        for (size_t f = 0; f + 2 < faces.size(); f += 3)
+        {
+          for (int k = 0; k < 3; ++k)
+          {
+            const int i0 = faces[f + k];
+            const int i1 = faces[f + (k + 1) % 3];
+            edges.emplace_back(glm::min(i0, i1), glm::max(i0, i1));
+          }
+        }
+
+        std::sort(edges.begin(), edges.end());
+        edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+
+        segments.reserve(edges.size() * 2);
+        for (const std::pair<int, int>& edge : edges)
+        {
+          segments.push_back(hullPoints[edge.first]);
+          segments.push_back(hullPoints[edge.second]);
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
   }
 
 } // namespace ToolKit

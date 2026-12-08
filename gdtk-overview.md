@@ -1783,7 +1783,7 @@ through the object factory.
 | `ConvexShape` | `ConvexShape.h` | Box, sphere, capsule, hull as support mappings; `MakeHullFromMesh` builds the hull of a mesh, `MakeBoxFromBounds` the box of an entity |
 | `ConvexCollision` | `ConvexCollision.h` | `ConvexDistance` (GJK), `ConvexPenetration` (EPA), `ConvexSweep` (conservative advancement) |
 | `CollideAndSlide` | `CollideAndSlide.h` | Broad phase over `Scene::m_aabbTree`, depenetration, and the sweep + slide loop |
-| `PhysicsBodyComponent` | `PhysicsBodyComponent.h` | Static / kinematic body marker and its cached shape |
+| `PhysicsBodyComponent` | `PhysicsBodyComponent.h` | Static / kinematic body marker, its cached shape and the shape's world space debug outline (`AppendDebugLines`) |
 | `CharacterController` | `CharacterController.h` | Velocity, gravity, jump and ground state on top of the solver |
 
 Rules that make it behave:
@@ -1792,6 +1792,9 @@ Rules that make it behave:
   Kinematic` marks something code moves. `Shape = Bounds` is the default and wraps the entity's own
   bounding box, so a level needs no per object sizing; `Mesh Hull` builds the convex hull of the
   mesh instead.
+- **The editor draws what the solver tests.** A selected body shows its collision shape as lines
+  (`ConvexShape::GetWireframe`, placed by the body's world transform): green static, orange kinematic,
+  grey disabled. The console command `ShowPhysicsBodies true` draws every body in the scene.
 - **The scene BVH is the broad phase.** `GatherColliders` asks `AABBTree::VolumeQuery` for the
   entities the swept bounds reach and keeps the ones with a collidable `PhysicsBodyComponent`. An
   entity whose bounds are infinitesimal (no mesh, no `AABBOverrideComponent`) is invisible to the

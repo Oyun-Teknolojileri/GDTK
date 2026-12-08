@@ -55,8 +55,31 @@ namespace ToolKit
 
   void PhysicsBodyComponent::InvalidateShape()
   {
-    m_shape      = nullptr;
-    m_shapeDirty = true;
+    m_shape           = nullptr;
+    m_shapeDirty      = true;
+    m_debugLinesDirty = true;
+  }
+
+  void PhysicsBodyComponent::AppendDebugLines(Vec3Array& segments) const
+  {
+    ConvexShapePtr shape = GetCollisionShape();
+    if (shape == nullptr)
+    {
+      return;
+    }
+
+    if (m_debugLinesDirty)
+    {
+      shape->GetWireframe(m_debugLines);
+      m_debugLinesDirty = false;
+    }
+
+    const Mat4 world = GetWorldTransform();
+    segments.reserve(segments.size() + m_debugLines.size());
+    for (const Vec3& point : m_debugLines)
+    {
+      segments.push_back(Vec3(world * Vec4(point, 1.0f)));
+    }
   }
 
   void PhysicsBodyComponent::SetMotion(PhysicsMotion motion)

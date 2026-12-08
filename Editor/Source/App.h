@@ -270,6 +270,8 @@ namespace ToolKit
       bool m_showDirectionalLightShadowFrustum = false;
       bool m_showSceneBoundary                 = false;
       bool m_showBVHNodes                      = false;
+      /** Draws the collision shape of every physics body, not only the selected ones. */
+      bool m_showPhysicsBodies                 = false;
       bool m_selectEffectingLights             = false;
       bool m_windowMaximized                   = false;
 

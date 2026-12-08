@@ -26,6 +26,7 @@
 #include <Material.h>
 #include <MaterialComponent.h>
 #include <MathUtil.h>
+#include <PhysicsBodyComponent.h>
 #include <Prefab.h>
 #include <Primative.h>
 #include <ReflectionProbe.h>
@@ -424,6 +425,44 @@ namespace ToolKit
               app->m_perFrameDebugObjects.push_back(
                   CreateDebugFrustum(app->GetViewport(g_3dViewport)->GetCamera(), Vec3(0.6f, 0.2f, 0.8f), 1.5f));
             }
+          }
+        }
+      }
+
+      // Physics bodies: the collision shape of every selected body, or of every body in the scene when
+      // ShowPhysicsBodies is on. One line batch per state, so a level full of bodies is three draws.
+      {
+        Vec3Array staticLines;
+        Vec3Array kinematicLines;
+        Vec3Array disabledLines;
+
+        const EntityPtrArray& candidates = app->m_showPhysicsBodies ? scene->GetEntities() : m_selecteds;
+        for (const EntityPtr& ntt : candidates)
+        {
+          const PhysicsBodyComponent* body = ntt->GetComponentFast<PhysicsBodyComponent>();
+          if (body == nullptr)
+          {
+            continue;
+          }
+
+          Vec3Array& lines = !body->IsCollidable() ? disabledLines
+                                                   : (body->IsKinematic() ? kinematicLines : staticLines);
+          body->AppendDebugLines(lines);
+        }
+
+        const std::pair<Vec3Array*, Vec3> batches[] = {
+            {&staticLines,    g_physicsStaticColor   },
+            {&kinematicLines, g_physicsKinematicColor},
+            {&disabledLines,  g_physicsDisabledColor }
+        };
+
+        for (const std::pair<Vec3Array*, Vec3>& batch : batches)
+        {
+          if (!batch.first->empty())
+          {
+            LineBatchPtr lines = MakeNewPtr<LineBatch>();
+            lines->Generate(*batch.first, batch.second, DrawType::Line, 1.0f);
+            app->m_perFrameDebugObjects.push_back(lines);
           }
         }
       }
