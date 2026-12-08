@@ -1840,7 +1840,6 @@ namespace ToolKit
     m_bloomPass->m_params.minThreshold      = pps->GetBloomThresholdVal();
     m_bloomPass->m_params.iterationCount    = pps->GetBloomIterationCountVal();
     m_bloomPass->m_params.radius            = pps->GetBloomRadiusVal();
-    m_bloomPass->m_params.bicubicUpscale    = pps->GetBloomBicubicUpscaleVal();
 
     // DoF composites in place, so this is the target the frame's color is in from here on: the
     // reflections' composite while they are enabled, the scene color otherwise.

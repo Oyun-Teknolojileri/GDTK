@@ -16,9 +16,9 @@
 //   params.y     : HDR luminance ceiling (glow only)
 //   composite.x  : intensity of the glow added to the frame (composite only)
 //   composite.y  : 1 / level count, so the sum is an average rather than a pile (composite only)
-//   composite.zw : 1 / glow size in pixels, the texel size of level zero (composite only)
-//   weightsA.xyzw: weight of mip level 0, 1, 2, 3 (composite only)
-//   weightsB.xy  : weight of mip level 4, 5 (composite only)
+//   composite.zw : unused
+//   weightsA.xyzw: weight of glow level 0, 1, 2, 3 (composite only)
+//   weightsB.xy  : weight of glow level 4, 5 (composite only)
 TK_UBO_BINDING(7) uniform BloomPassData
 {
   vec4 params;

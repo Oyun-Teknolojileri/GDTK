@@ -19,11 +19,11 @@ namespace ToolKit
   {
     /** .x = threshold, .y = HDR luminance ceiling. */
     Vec4 params;
-    /** .x = intensity of the glow added to the frame, .y = 1 / sum of the level weights. */
+    /** .x = intensity of the glow added to the frame, .y = 1 / sum of the level weights, .zw unused. */
     Vec4 composite;
-    /** Radius shaped weight of mip level 0, 1, 2 and 3 of the glow pyramid. */
+    /** Radius shaped weight of glow level 0, 1, 2 and 3 of the glow pyramid. */
     Vec4 weightsA;
-    /** Radius shaped weight of mip level 4 and 5. */
+    /** Radius shaped weight of glow level 4 and 5. */
     Vec4 weightsB;
   };
 
@@ -44,10 +44,6 @@ namespace ToolKit
         a boundary. Weights are normalized, so the radius moves the shape and not the brightness. */
     float radius               = 1.0f;
 
-    /** Bicubic reconstruction of a level in the composite. Four bilinear taps either way, so the cost
-        is the extra arithmetic; off falls back to the 2x2 box the pyramid used before. */
-    bool bicubicUpscale        = true;
-
     float minThreshold         = 1.0f;
     float intensity            = 1.0f;
 
@@ -60,18 +56,24 @@ namespace ToolKit
   /**
    * Bloom as a pyramid rather than a chain of passes.
    *
-   * A bright pass reduces the frame to a quarter of its size in each axis and writes level zero.
-   * The texture's mip chain holds every level above it, each one the box average of the level
-   * below. The composite sums a few of those levels into a half resolution glow target, where level
-   * zero is the tight halo against the source and the wide levels carry the spread, and one last pass
-   * adds that target over the frame with a single bilinear tap per pixel. The iteration count is the
-   * reach of the sum, the radius shapes how much of the energy each level carries, and the composite
-   * reads its levels with a bicubic filter so a wide level does not show its texels.
+   * A bright pass reduces the frame to a quarter of its size in each axis and writes level zero. Every
+   * level above it is drawn from the level below by a 13 tap downsample, a tent shaped low pass that
+   * covers six texels of the source. The composite sums a few of those levels into a half resolution
+   * glow target, where level zero is the tight halo against the source and the wide levels carry the
+   * spread, and one last pass adds that target over the frame with a single bilinear tap per pixel. The
+   * iteration count is the reach of the sum, the radius shapes how much of the energy each level
+   * carries, and the composite reads every level with a 2x2 box of bilinear taps.
+   *
+   * The levels are not a mip chain on purpose. A mip chain is built with a 2x2 box, which is not a low
+   * pass: a highlight's share of a wide texel depends on where in the 2^i block it sits, so a light that
+   * moves by a pixel shifts the energy of every wide level between neighbours, and the halo swims and
+   * shows the blocks of the level grid. The tent downsample overlaps its neighbours, so the energy moves
+   * smoothly from one texel to the next.
    *
    * The sum runs at half resolution because the glow is a low frequency signal - level zero only
    * carries one texel per 4x4 block of the frame - so sampling it per frame pixel was four times the
-   * fetch work for detail the halo does not have. There is no downsample and upsample chain, so the
-   * cost is two small passes and one full screen pass instead of two passes per level.
+   * fetch work for detail the halo does not have. There is no upsample chain: the composite reads each
+   * level once.
    */
   class TK_API BloomPass : public Pass
   {
@@ -82,8 +84,12 @@ namespace ToolKit
     void PreRender() override;
     void PostRender() override;
 
-    /** The bright pass result, mip mapped: level i is the halo at 2^i the glow resolution. */
-    RenderTargetPtr GetGlowTexture() const { return m_glowRt; }
+    /** Levels the composite can weight. Level zero is a quarter of the frame and every level above it
+        half of the one below. */
+    static constexpr int LevelCount = 6;
+
+    /** Level i of the glow pyramid: the halo at 2^i the glow resolution. */
+    RenderTargetPtr GetGlowTexture(int level = 0) const { return m_levelRt[level]; }
 
    public:
     BloomPassParams m_params;
@@ -101,9 +107,14 @@ namespace ToolKit
     FullQuadPassPtr m_addPass        = nullptr;
     ShaderPtr m_addShader            = nullptr;
 
-    /** Level zero of the pyramid and the framebuffer it is drawn into. */
-    RenderTargetPtr m_glowRt         = nullptr;
-    FramebufferPtr m_glowFb          = nullptr;
+    /** Draws level i of the pyramid from level i - 1 with the 13 tap tent downsample. */
+    FullQuadPassPtr m_downPass       = nullptr;
+    ShaderPtr m_downShader           = nullptr;
+
+    /** The levels of the pyramid and the framebuffer each one is drawn into. Separate targets rather
+        than the mips of one texture: see the class comment. */
+    RenderTargetPtr m_levelRt[LevelCount];
+    FramebufferPtr m_levelFb[LevelCount];
 
     /** Half resolution sum of the pyramid, and the framebuffer it is drawn into. */
     RenderTargetPtr m_gatherRt       = nullptr;

@@ -20,7 +20,7 @@ namespace ToolKit
   {
     /** Levels the composite can weight. The pyramid always carries this many, because every level
         is a halving of the one below and level zero is a quarter of the frame. */
-    constexpr int BloomLevelCount = 6;
+    constexpr int BloomLevelCount = BloomPass::LevelCount;
 
     /**
      * Tightness the radius can reach.
@@ -63,8 +63,14 @@ namespace ToolKit
     m_compositePass   = MakeNewPtr<FullQuadPass>();
     m_addPass         = MakeNewPtr<FullQuadPass>();
 
-    m_glowRt          = MakeNewPtr<RenderTarget>("BloomGlowRT");
-    m_glowFb          = MakeNewPtr<Framebuffer>("BloomGlowFB");
+    m_downShader      = GetShaderManager()->Create<Shader>(ShaderPath("bloomDownsample.shader", true));
+    m_downPass        = MakeNewPtr<FullQuadPass>();
+
+    for (int level = 0; level < LevelCount; ++level)
+    {
+      m_levelRt[level] = MakeNewPtr<RenderTarget>("BloomLevel" + std::to_string(level) + "RT");
+      m_levelFb[level] = MakeNewPtr<Framebuffer>("BloomLevel" + std::to_string(level) + "FB");
+    }
 
     m_gatherRt        = MakeNewPtr<RenderTarget>("BloomGatherRT");
     m_gatherFb        = MakeNewPtr<Framebuffer>("BloomGatherFB");
@@ -99,24 +105,32 @@ namespace ToolKit
     // missed by the chain.
     const UVec2 glowRes(glm::max(1, src->m_width / 4), glm::max(1, src->m_height / 4));
 
-    if (glowRes != m_cachedGlowRes || m_glowFb->GetColorAttachment(Framebuffer::Attachment::ColorAttachment0) == nullptr)
+    if (glowRes != m_cachedGlowRes || m_levelFb[0]->GetColorAttachment(Framebuffer::Attachment::ColorAttachment0) == nullptr)
     {
-      // Half float so a highlight above one survives into the glow, and a mip chain so level i is
-      // the box average of level i-1 without a pass per level.
+      // Half float so a highlight above one survives into the glow. Every level is its own target, each
+      // half of the one below; an odd size rounds down, and the composite reads the real size of the
+      // level instead of assuming an exact halving.
       TextureSettings set;
       set.InternalFormat = GraphicTypes::FormatRGBA16F;
       set.Format         = GraphicTypes::FormatRGBA;
       set.Type           = GraphicTypes::TypeFloat;
       set.MagFilter      = GraphicTypes::SampleLinear;
-      set.MinFilter      = GraphicTypes::SampleLinearMipmapLinear;
+      set.MinFilter      = GraphicTypes::SampleLinear;
       set.WarpS          = GraphicTypes::UVClampToEdge;
       set.WarpT          = GraphicTypes::UVClampToEdge;
-      set.GenerateMipMap = true;
+      set.GenerateMipMap = false;
 
-      m_glowRt->ReconstructIfNeeded(glowRes.x, glowRes.y, &set);
+      UVec2 levelRes     = glowRes;
+      for (int level = 0; level < LevelCount; ++level)
+      {
+        m_levelRt[level]->ReconstructIfNeeded(levelRes.x, levelRes.y, &set);
 
-      m_glowFb->ReconstructIfNeeded({(int) glowRes.x, (int) glowRes.y, false, false});
-      m_glowFb->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_glowRt);
+        m_levelFb[level]->ReconstructIfNeeded({(int) levelRes.x, (int) levelRes.y, false, false});
+        m_levelFb[level]->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_levelRt[level]);
+
+        levelRes = glm::max(UVec2(1, 1), levelRes / 2u);
+      }
+
       m_cachedGlowRes = glowRes;
     }
 
@@ -162,25 +176,28 @@ namespace ToolKit
     // level would brighten it, which is what a project that widened the bloom used to get a blowout for.
     m_passDataBuffer.m_data.composite = Vec4(glm::max(m_params.intensity, 0.0f),
                                              weightSum > 0.0f ? 1.0f / weightSum : 0.0f,
-                                             1.0f / float(glowRes.x),
-                                             1.0f / float(glowRes.y));
+                                             0.0f,
+                                             0.0f);
     m_passDataBuffer.m_data.weightsA  = Vec4(weights[0], weights[1], weights[2], weights[3]);
     m_passDataBuffer.m_data.weightsB  = Vec4(weights[4], weights[5], 0.0f, 0.0f);
     m_passDataBuffer.Invalidate();
     m_passDataBuffer.Map();
 
-    // Picks the composite variant. A define rather than a uniform: the two filters fetch at different
-    // offsets, so the choice has to reach the shader as a compile time constant. The shader is shared
-    // with every other bloom pass, and they all read this one setting, so the last writer wins with the
-    // value everybody wanted.
-    m_compositeShader->SetDefine("BLOOM_BICUBIC", m_params.bicubicUpscale ? "1" : "0");
-
-    m_glowPass->m_params.frameBuffer      = m_glowFb;
-    m_glowPass->m_params.clearFrameBuffer = GraphicBitFields::None;
+    // The level and gather targets are cleared although every pass writes all of their pixels. The clear
+    // is not for the content: on a tiled GPU (every mobile GL driver) a pass that starts without one has to
+    // load the target's previous content from memory into the tiles before the first draw, and that load
+    // is thrown away here. A full clear at the start of the pass tells the driver the old content is not
+    // needed, the same as invalidating it, and it costs nothing on a desktop GPU at these sizes. The frame
+    // the glow is added to is the exception: the add blends over it, so it keeps its content.
+    m_glowPass->m_params.frameBuffer      = m_levelFb[0];
+    m_glowPass->m_params.clearFrameBuffer = GraphicBitFields::ColorBits;
     m_glowPass->m_params.blendFunc        = BlendFunction::NONE;
 
+    m_downPass->m_params.clearFrameBuffer = GraphicBitFields::ColorBits;
+    m_downPass->m_params.blendFunc        = BlendFunction::NONE;
+
     m_compositePass->m_params.frameBuffer      = m_gatherFb;
-    m_compositePass->m_params.clearFrameBuffer = GraphicBitFields::None;
+    m_compositePass->m_params.clearFrameBuffer = GraphicBitFields::ColorBits;
     m_compositePass->m_params.blendFunc        = BlendFunction::NONE;
 
     m_addPass->m_params.frameBuffer      = m_params.FrameBuffer;
@@ -211,21 +228,28 @@ namespace ToolKit
     m_glowPass->GetRequirements().customUbos[7] = &m_passDataBuffer.GetBuffer();
     RenderSubPass(m_glowPass);
 
-    // Every level above zero is the box average of the level below, and the driver builds the
-    // whole chain from what the pass just wrote. Binding the destination first keeps the pyramid
-    // texture out of the framebuffer it is attached to while it is read for the mip generation.
-    renderer->SetFramebuffer(m_params.FrameBuffer, GraphicBitFields::None);
-    m_glowRt->GenerateMipMaps();
+    // Every level above zero is the 13 tap tent of the level below. Only the levels the composite weights
+    // are drawn; the rest keep whatever they held, and the composite does not fetch them.
+    const int levels = glm::clamp(m_params.iterationCount, 1, BloomLevelCount);
+    for (int level = 1; level < levels; ++level)
+    {
+      m_downPass->m_params.frameBuffer = m_levelFb[level];
+      m_downPass->m_material->SetDiffuseTextureVal(m_levelRt[level - 1]);
+      m_downPass->SetFragmentShader(m_downShader, renderer);
+      RenderSubPass(m_downPass);
+    }
 
-    // Composite: the weighted sum of the levels, into the half resolution glow target.
-    m_compositePass->m_material->SetDiffuseTextureVal(m_glowRt);
+    // Composite: the weighted sum of the levels, into the half resolution glow target. Level zero rides
+    // the material's diffuse slot, the others are bound by name.
+    m_compositePass->m_material->SetDiffuseTextureVal(m_levelRt[0]);
     m_compositePass->SetFragmentShader(m_compositeShader, renderer);
 
-    // The program depends on the BLOOM_BICUBIC variant, and the quad keeps the program it built on the
-    // first draw, so it is refreshed here instead of once. Without this the filter switch would keep
-    // drawing the variant that was compiled first.
-    m_compositePass->GetRequirements().program       = m_compositePass->GetProgram();
-    m_compositePass->GetRequirements().customUbos[7] = &m_passDataBuffer.GetBuffer();
+    PassRequirements& compositeReqs = m_compositePass->GetRequirements();
+    compositeReqs.customUbos[7]     = &m_passDataBuffer.GetBuffer();
+    for (int level = 1; level < LevelCount; ++level)
+    {
+      compositeReqs.semanticTextures["s_glow" + std::to_string(level)] = m_levelRt[level];
+    }
 
     RenderSubPass(m_compositePass);
 

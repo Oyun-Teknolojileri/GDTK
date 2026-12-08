@@ -13,6 +13,7 @@
 #include "EditorTypes.h"
 #include "UI.h"
 
+#include <BloomPass.h>
 #include <EngineSettings.h>
 #include <LightmapSettings.h>
 
@@ -80,8 +81,15 @@ namespace ToolKit
           pps->SetBloomThresholdVal(bloomThreshold);
         }
 
+        // The pass clamps the count as well; the slider keeps the stored value inside the levels the
+        // pyramid has, so a typed in value can not be saved out of range.
         int bloomIterationCount = pps->GetBloomIterationCountVal();
-        if (ImGui::InputInt("Bloom Iteration Count", &bloomIterationCount, 1, 2))
+        if (ImGui::SliderInt("Bloom Iteration Count",
+                             &bloomIterationCount,
+                             1,
+                             BloomPass::LevelCount,
+                             "%d",
+                             ImGuiSliderFlags_AlwaysClamp))
         {
           pps->SetBloomIterationCountVal(bloomIterationCount);
         }
@@ -90,12 +98,6 @@ namespace ToolKit
         if (ImGui::SliderFloat("Bloom Radius", &bloomRadius, 0.0f, 1.0f, "%.2f"))
         {
           pps->SetBloomRadiusVal(bloomRadius);
-        }
-
-        bool bloomBicubic = pps->GetBloomBicubicUpscaleVal();
-        if (ImGui::Checkbox("Bloom Bicubic Upscale", &bloomBicubic))
-        {
-          pps->SetBloomBicubicUpscaleVal(bloomBicubic);
         }
       }
 
