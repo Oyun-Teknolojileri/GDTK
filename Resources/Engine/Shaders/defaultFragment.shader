@@ -15,6 +15,7 @@
 	<texture slot = "1" name = "s_emissiveColor" />
 	<texture slot = "4" name = "s_metallicRoughness" />
 	<texture slot = "9" name = "s_normalMap" />
+	<texture slot = "17" name = "s_lightmap" />
 	<source>
 	<!--
 	
@@ -28,6 +29,7 @@
 	TK_SAMPLER_BINDING(1) uniform sampler2D s_emissiveColor; // emissive
 	TK_SAMPLER_BINDING(4) uniform sampler2D s_metallicRoughness; // metallic-roughness
 	TK_SAMPLER_BINDING(9) uniform sampler2D s_normalMap; // normal
+	TK_SAMPLER_BINDING(17) uniform sampler2D s_lightmap; // baked indirect light, see LightmapComponent
 
 	#define SHADE_LIGHTING_ONLY 1
 	#define SHADE_ALBEDO_ONLY 2
@@ -40,6 +42,7 @@
 	TK_LOC(2) in vec2 v_texture;
 	TK_LOC(3) in float v_viewDepth;
 	TK_LOC(4) in mat3 TBN;
+	TK_LOC(7) in highp vec2 v_lightmapUV;
 
 	layout (location = 0) out vec4 fragColor;
 
@@ -171,7 +174,25 @@
 		// already contains the sky and the scene's light with the visibility the probe saw, so
 		// the sky's diffuse is replaced rather than corrected.
 		float probeWeight = 0.0;
-		vec3 probe = ProbeIrradiance(v_worldPos, n, v_worldNormal, probeWeight);
+		vec3 probe;
+		if (perDraw._lightmapParams.x > 0.0)
+		{
+			// A lightmapped surface reads its baked indirect light instead of the probe volume. The
+			// lightmap holds the same quantity the probes do (E / pi), resolved per texel, so it
+			// takes the probe's place in everything below with full weight.
+			probe = texture(s_lightmap, v_lightmapUV).rgb * perDraw._lightmapParams.y;
+			probeWeight = 1.0;
+		}
+		else
+		{
+			probe = ProbeIrradiance(v_worldPos, n, v_worldNormal, probeWeight);
+		}
+
+	#if ProbeGIDensity
+		// A light probe volume's VisualiseDensity: the pixel shows the lattice level it read.
+		fragColor = vec4(ProbeGIDensityColor(n, e), 1.0);
+		return;
+	#endif
 		if (probeWeight > 0.0)
 		{
 			vec3 E = SpecularDFG(dfg, f0);

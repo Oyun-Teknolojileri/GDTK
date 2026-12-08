@@ -7,11 +7,12 @@
 
 #include "LightProbeBake.h"
 
+#include "GpuPathTracer.h"
+#include "GpuTraceDevice.h"
 #include "PathTracer.h"
 #include "ProbeValidity.h"
-#include "Sh.h"
-
 #include "Scene.h"
+#include "Sh.h"
 #include "Threads.h"
 
 #include <algorithm>
@@ -25,7 +26,7 @@ namespace ToolKit
   {
     namespace
     {
-      constexpr float Pi = 3.14159265359f;
+      constexpr float Pi              = 3.14159265359f;
 
       /** How often the progress callback fires, in probes. */
       constexpr size_t ProgressStride = 16;
@@ -34,33 +35,7 @@ namespace ToolKit
        * Shortens the fill's line of sight test, so the surface the neighbour sits on does not count
        * as blocking the value that neighbour already carries.
        */
-      constexpr float FillRayShrink = 1.0e-4f;
-
-      /**
-       * True when no surface is within `distance` along any of the six axes.
-       *
-       * A probe in open air only serves the interpolation of its neighbours: nothing samples it
-       * directly, and the irradiance field out there is smooth, so tracing it spends the expensive
-       * part of the bake - samples times bounces ray casts with a shadow ray per hit - on a value a
-       * neighbour can stand in for. Six axis rays are a cheap lower bound on the distance, and the
-       * multiplier in the caller is what keeps the bound on the safe side.
-       */
-      bool IsProbeFarFromGeometry(const BakeScene& scene, const Vec3& position, float distance)
-      {
-        for (int axis = 0; axis < 3; ++axis)
-        {
-          Vec3 direction(0.0f);
-          direction[axis] = 1.0f;
-
-          if (scene.bvh.Occluded(position, direction, distance) ||
-              scene.bvh.Occluded(position, -direction, distance))
-          {
-            return false;
-          }
-        }
-
-        return true;
-      }
+      constexpr float FillRayShrink   = 1.0e-4f;
 
       /**
        * Marks the probes whose shortest way to a traced neighbour crosses geometry.
@@ -80,129 +55,45 @@ namespace ToolKit
       {
         const size_t probeCount = data.ProbeCount();
         data.blocked.assign(probeCount, 0);
-
-        for (size_t probe = 0; probe < probeCount; ++probe)
-        {
-          if (data.valid[probe] || probe >= positions.size() || nearest.size() != probeCount)
-          {
-            continue;
-          }
-
-          const uint source = nearest[probe];
-          if (source == NoTracedProbe)
-          {
-            // No traced probe anywhere: the fill reports that as unfillable, not as walled off.
-            continue;
-          }
-
-          const Vec3 from      = positions[probe];
-          const Vec3 delta     = positions[(size_t) source] - from;
-          const float distance = glm::length(delta);
-          if (distance <= 0.0f)
-          {
-            continue;
-          }
-
-          RayHit hit;
-          if (scene.bvh.Intersect(from, delta / distance, distance - FillRayShrink, hit))
-          {
-            data.blocked[probe] = 1;
-          }
-        }
-      }
-
-      /**
-       * Dims a probe by how much more enclosed it is than the probes around it.
-       *
-       * A probe measures the light arriving at its own position, and a surface a few centimetres away
-       * usually sees less of the room than the probe does - the grid is too coarse to tell, and the
-       * surface comes out bright. Openness is what the validity rays already measured, so the pass
-       * has one thing to add: take it relative to the six neighbours rather than absolute. A room
-       * whose probes are all equally enclosed keeps every bit of the light it measured, which is the
-       * difference between a contact term and a second, wrong occlusion pass over the bake.
-       *
-       * The two directions of an axis are averaged together, so a probe against a wall is compared to
-       * the probes beside it and not to the ones behind the wall.
-       */
-      void ApplyProbeVisibility(ProbeVolumeData& data,
-                                const std::vector<float>& openness,
-                                float strength)
-      {
-        const UVec3 resolution  = data.resolution;
-        const size_t probeCount = data.ProbeCount();
-        const size_t stride     = (size_t) data.CoefficientCount() * 3;
-
-        if (strength <= 0.0f || probeCount == 0 || openness.size() != probeCount ||
-            data.coefficients.size() != probeCount * stride || data.valid.size() != probeCount)
+        if (nearest.size() != probeCount)
         {
           return;
         }
 
-        const float amount = glm::clamp(strength, 0.0f, 1.0f);
-        float* coefficients = data.coefficients.data();
+        // One ray per probe, each writing only its own entry: parallel and deterministic.
+        using poolstl::iota_iter;
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<size_t>(0),
+                      iota_iter<size_t>(probeCount),
+                      [&](size_t probe)
+                      {
+                        if (data.valid[probe] || probe >= positions.size())
+                        {
+                          return;
+                        }
 
-        for (uint z = 0; z < resolution.z; ++z)
-        {
-          for (uint y = 0; y < resolution.y; ++y)
-          {
-            for (uint x = 0; x < resolution.x; ++x)
-            {
-              const size_t self = ((size_t) z * resolution.y + y) * resolution.x + x;
-              if (!data.valid[self] || openness[self] < 0.0f)
-              {
-                continue;
-              }
+                        const uint source = nearest[probe];
+                        if (source == NoTracedProbe)
+                        {
+                          // No traced probe anywhere: the fill reports that as unfillable, not as
+                          // walled off.
+                          return;
+                        }
 
-              const auto neighbourOpenness = [&](uint nz, uint ny, uint nx) -> bool
-              {
-                const size_t index = ((size_t) nz * resolution.y + ny) * resolution.x + nx;
-                return data.valid[index] && openness[index] >= 0.0f;
-              };
+                        const Vec3 from      = positions[probe];
+                        const Vec3 delta     = positions[(size_t) source] - from;
+                        const float distance = glm::length(delta);
+                        if (distance <= 0.0f)
+                        {
+                          return;
+                        }
 
-              float sum   = 0.0f;
-              int counted = 0;
-              const auto add = [&](uint nz, uint ny, uint nx) -> void
-              {
-                if (!neighbourOpenness(nz, ny, nx))
-                {
-                  return;
-                }
-
-                sum += openness[((size_t) nz * resolution.y + ny) * resolution.x + nx];
-                ++counted;
-              };
-
-              if (x > 0) add(z, y, x - 1);
-              if (x + 1 < resolution.x) add(z, y, x + 1);
-              if (y > 0) add(z, y - 1, x);
-              if (y + 1 < resolution.y) add(z, y + 1, x);
-              if (z > 0) add(z - 1, y, x);
-              if (z + 1 < resolution.z) add(z + 1, y, x);
-
-              if (counted == 0)
-              {
-                continue;
-              }
-
-              const float company = sum / (float) counted;
-              if (company <= 1.0e-4f)
-              {
-                continue;
-              }
-
-              // Never brighter than the measurement: a probe more open than its company is what the
-              // bake is supposed to hold there.
-              const float relative = glm::clamp(openness[self] / company, 0.0f, 1.0f);
-              const float factor   = glm::mix(1.0f, relative, amount);
-
-              float* row = &coefficients[self * stride];
-              for (size_t entry = 0; entry < stride; ++entry)
-              {
-                row[entry] *= factor;
-              }
-            }
-          }
-        }
+                        RayHit hit;
+                        if (scene.bvh.Intersect(from, delta / distance, distance - FillRayShrink, hit))
+                        {
+                          data.blocked[probe] = 1;
+                        }
+                      });
       }
 
       /**
@@ -229,7 +120,7 @@ namespace ToolKit
        */
       void DenoiseProbes(ProbeVolumeData& data, int iterations, const std::vector<uint8>& visible)
       {
-        const UVec3 resolution = data.resolution;
+        const UVec3 resolution  = data.resolution;
         const size_t stride     = (size_t) data.CoefficientCount() * 3;
         const size_t probeCount = data.ProbeCount();
 
@@ -241,7 +132,7 @@ namespace ToolKit
 
         // Without a visibility record the pass falls back to the geometry blind behaviour, which is
         // what a caller that has no scene to trace can ask for.
-        const bool sighted = visible.size() == probeCount;
+        const bool sighted         = visible.size() == probeCount;
 
         constexpr float Relaxation = 0.5f;
         std::vector<float> source(data.coefficients.size());
@@ -265,7 +156,7 @@ namespace ToolKit
                 }
 
                 std::fill(mean.begin(), mean.end(), 0.0f);
-                int neighbours = 0;
+                int neighbours        = 0;
 
                 const auto accumulate = [&](uint nz, uint ny, uint nx, int face) -> void
                 {
@@ -288,20 +179,26 @@ namespace ToolKit
                   ++neighbours;
                 };
 
-                if (x > 0) accumulate(z, y, x - 1, 0);
-                if (x + 1 < resolution.x) accumulate(z, y, x + 1, 1);
-                if (y > 0) accumulate(z, y - 1, x, 2);
-                if (y + 1 < resolution.y) accumulate(z, y + 1, x, 3);
-                if (z > 0) accumulate(z - 1, y, x, 4);
-                if (z + 1 < resolution.z) accumulate(z + 1, y, x, 5);
+                if (x > 0)
+                  accumulate(z, y, x - 1, 0);
+                if (x + 1 < resolution.x)
+                  accumulate(z, y, x + 1, 1);
+                if (y > 0)
+                  accumulate(z, y - 1, x, 2);
+                if (y + 1 < resolution.y)
+                  accumulate(z, y + 1, x, 3);
+                if (z > 0)
+                  accumulate(z - 1, y, x, 4);
+                if (z + 1 < resolution.z)
+                  accumulate(z + 1, y, x, 5);
 
                 if (neighbours == 0)
                 {
                   continue;
                 }
 
-                float* target      = &coefficients[self * stride];
-                const float inv    = 1.0f / (float) neighbours;
+                float* target   = &coefficients[self * stride];
+                const float inv = 1.0f / (float) neighbours;
                 for (size_t entry = 0; entry < stride; ++entry)
                 {
                   target[entry] = glm::mix(target[entry], mean[entry] * inv, Relaxation);
@@ -324,48 +221,62 @@ namespace ToolKit
                                                   const UVec3& resolution)
       {
         constexpr float NeighbourShrink = 1.0e-3f;
-        constexpr int Step[6][3]        = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0},
-                                           {0, 1, 0},  {0, 0, -1}, {0, 0, 1}};
+        constexpr int Step[6][3]        = {
+            {-1, 0,  0 },
+            {1,  0,  0 },
+            {0,  -1, 0 },
+            {0,  1,  0 },
+            {0,  0,  -1},
+            {0,  0,  1 }
+        };
 
         std::vector<uint8> visible(positions.size(), 0);
 
-        for (uint z = 0; z < resolution.z; ++z)
-        {
-          for (uint y = 0; y < resolution.y; ++y)
-          {
-            for (uint x = 0; x < resolution.x; ++x)
-            {
-              const size_t index = ((size_t) z * resolution.y + y) * resolution.x + x;
-              const Vec3 from    = positions[index];
+        // Six rays per probe, each probe writing only its own bits: parallel and deterministic. It
+        // ran on the calling thread and was the longest serial step of a small trace, which is what
+        // every refinement level verifies with.
+        using poolstl::iota_iter;
+        const size_t probeCount = (size_t) resolution.x * resolution.y * resolution.z;
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<size_t>(0),
+                      iota_iter<size_t>(glm::min(probeCount, positions.size())),
+                      [&](size_t index)
+                      {
+                        const uint x    = (uint) (index % resolution.x);
+                        const uint y    = (uint) ((index / resolution.x) % resolution.y);
+                        const uint z    = (uint) (index / ((size_t) resolution.x * resolution.y));
+                        const Vec3 from = positions[index];
 
-              for (int face = 0; face < 6; ++face)
-              {
-                const int nx = (int) x + Step[face][0];
-                const int ny = (int) y + Step[face][1];
-                const int nz = (int) z + Step[face][2];
-                if (nx < 0 || ny < 0 || nz < 0 || nx >= (int) resolution.x ||
-                    ny >= (int) resolution.y || nz >= (int) resolution.z)
-                {
-                  continue;
-                }
+                        for (int face = 0; face < 6; ++face)
+                        {
+                          const int nx = (int) x + Step[face][0];
+                          const int ny = (int) y + Step[face][1];
+                          const int nz = (int) z + Step[face][2];
+                          if (nx < 0 || ny < 0 || nz < 0 || nx >= (int) resolution.x || ny >= (int) resolution.y ||
+                              nz >= (int) resolution.z)
+                          {
+                            // A neighbour outside the volume is not behind geometry: it does not exist. The
+                            // bit stays set so the shader keeps a smooth blend up to the box edge, where its
+                            // taps clamp to the edge probe anyway.
+                            visible[index] |= (uint8) (1u << face);
+                            continue;
+                          }
 
-                const size_t other = ((size_t) nz * resolution.y + ny) * resolution.x + nx;
-                const Vec3 delta   = positions[other] - from;
-                const float distance = glm::length(delta);
-                if (distance <= NeighbourShrink)
-                {
-                  continue;
-                }
+                          const size_t other   = ((size_t) nz * resolution.y + ny) * resolution.x + nx;
+                          const Vec3 delta     = positions[other] - from;
+                          const float distance = glm::length(delta);
+                          if (distance <= NeighbourShrink)
+                          {
+                            continue;
+                          }
 
-                RayHit hit;
-                if (!scene.bvh.Intersect(from, delta / distance, distance - NeighbourShrink, hit))
-                {
-                  visible[index] |= (uint8) (1u << face);
-                }
-              }
-            }
-          }
-        }
+                          RayHit hit;
+                          if (!scene.bvh.Intersect(from, delta / distance, distance - NeighbourShrink, hit))
+                          {
+                            visible[index] |= (uint8) (1u << face);
+                          }
+                        }
+                      });
 
         return visible;
       }
@@ -375,6 +286,13 @@ namespace ToolKit
       {
         const uint64 mixed = (uint64) probeIndex * 0x9e3779b97f4a7c15ULL ^ ((uint64) seed << 32u);
         return Pcg32(mixed);
+      }
+
+      /** The GPU kernel's per probe seed; the shader hashes it again per sample. */
+      uint GpuProbeSeed(size_t probeIndex, uint seed)
+      {
+        const uint64 mixed = (uint64) probeIndex * 0x9e3779b97f4a7c15ULL ^ ((uint64) seed << 32u);
+        return (uint) (mixed ^ (mixed >> 32u));
       }
     } // namespace
 
@@ -397,8 +315,7 @@ namespace ToolKit
       }
 
       const double snapshotSeconds =
-          std::chrono::duration_cast<std::chrono::duration<double>>(std::chrono::steady_clock::now() -
-                                                                    snapshotStart)
+          std::chrono::duration_cast<std::chrono::duration<double>>(std::chrono::steady_clock::now() - snapshotStart)
               .count();
 
       // The snapshot reads engine objects, so it happens on the calling thread. A caller that wants
@@ -418,7 +335,7 @@ namespace ToolKit
     {
       const auto startTime = std::chrono::steady_clock::now();
 
-      result = BakeResult {};
+      result               = BakeResult {};
 
       if (bakeScene.Empty())
       {
@@ -428,12 +345,52 @@ namespace ToolKit
 
       const BakeScene& scene = bakeScene;
 
-      const UVec3 resolution = glm::max(request.resolution, UVec3(1));
+      const uint brickProbes = ProbeBrickPool::BrickProbes;
+
+      // The pool addresses probes through whole bricks, so the traced grid has to be a whole
+      // number of bricks per axis. The box stays the same, which makes the spacing a little finer
+      // than asked for rather than leaving the last cell reaching past the box.
+      UVec3 resolution       = glm::max(request.resolution, UVec3(1));
+      const UVec3 requested  = resolution;
+      resolution.x           = ((resolution.x + brickProbes - 1) / brickProbes) * brickProbes;
+      resolution.y           = ((resolution.y + brickProbes - 1) / brickProbes) * brickProbes;
+      resolution.z           = ((resolution.z + brickProbes - 1) / brickProbes) * brickProbes;
+
+      if (resolution != requested)
+      {
+        if (request.verbose)
+        {
+          TK_LOG("Probe bake: rounded the %ux%ux%u grid up to %ux%ux%u so it divides into %u probe "
+                 "bricks.",
+                 requested.x,
+                 requested.y,
+                 requested.z,
+                 resolution.x,
+                 resolution.y,
+                 resolution.z,
+                 brickProbes);
+        }
+      }
+
       const size_t probeCount = (size_t) resolution.x * resolution.y * resolution.z;
 
       if (probeCount == 0)
       {
         result.error = "The volume has an empty resolution.";
+        return false;
+      }
+
+      // The bake holds the whole grid densely while it traces, so the probe count is bounded by the
+      // memory of the machine baking it, whatever the pool ends up keeping.
+      if (probeCount > MaxBakeProbes)
+      {
+        result.error = Format("The %ux%ux%u grid is %zu probes, over the %zu a bake can hold. Use a larger "
+                              "ProbeSpacing or a smaller box.",
+                              resolution.x,
+                              resolution.y,
+                              resolution.z,
+                              probeCount,
+                              MaxBakeProbes);
         return false;
       }
 
@@ -444,20 +401,26 @@ namespace ToolKit
         return false;
       }
 
-      TK_LOG("Probe bake: %zu probes (%ux%ux%u), %zu triangles, %zu lights, %d samples, %d bounces.",
-             probeCount,
-             resolution.x,
-             resolution.y,
-             resolution.z,
-             scene.bvh.Triangles().size(),
-             scene.lights.size(),
-             request.samples,
-             request.bounces);
+      if (request.verbose)
+      {
+        TK_LOG("Probe bake: %zu probes (%ux%ux%u), %zu triangles, %zu lights, %d samples, %d bounces.",
+               probeCount,
+               resolution.x,
+               resolution.y,
+               resolution.z,
+               scene.bvh.Triangles().size(),
+               scene.lights.size(),
+               request.samples,
+               request.bounces);
+      }
 
       if (!scene.sky.enabled)
       {
-        TK_LOG("Probe bake: the scene has no sky the baker can sample, so paths that miss "
-               "contribute nothing.");
+        if (request.verbose)
+        {
+          TK_LOG("Probe bake: the scene has no sky the baker can sample, so paths that miss "
+                 "contribute nothing.");
+        }
       }
 
       // World positions of the cell centres.
@@ -471,7 +434,7 @@ namespace ToolKit
             const Vec3 uvw((x + 0.5f) / (float) resolution.x,
                            (y + 0.5f) / (float) resolution.y,
                            (z + 0.5f) / (float) resolution.z);
-            const Vec3 local = request.boxMin + uvw * boxSize;
+            const Vec3 local   = request.boxMin + uvw * boxSize;
 
             const size_t index = ((size_t) z * resolution.y + y) * resolution.x + x;
             positions[index]   = Vec3(request.volumeTransform * Vec4(local, 1.0f));
@@ -479,25 +442,118 @@ namespace ToolKit
         }
       }
 
-      const float smallestCell = glm::min(glm::min(boxSize.x / (float) resolution.x,
-                                                   boxSize.y / (float) resolution.y),
-                                          boxSize.z / (float) resolution.z);
+      const Vec3 cellSize         = boxSize / Vec3(resolution);
+      const float smallestCell    = glm::min(glm::min(cellSize.x, cellSize.y), cellSize.z);
 
-      // The axis ray test below reports a distance about 1.4 times the true one for a surface seen
-      // at an angle, so the radius is stretched to keep the probes a surface interpolates from
-      // inside the traced set.
-      constexpr float SparseAxisSafety = 1.5f;
-      const float traceDistance = smallestCell * glm::max(request.traceRadius, 0.0f) * SparseAxisSafety;
+      // A surface reads the eight probes of the cell it is in, and those are at most a cell diagonal
+      // away from it. A trace distance under that left a surface interpolating probes that were only
+      // filled - at a fine spacing the whole middle of a room - so the distance never goes below it,
+      // whatever was asked.
+      const float cellDiagonal    = glm::length(cellSize);
+      const float surfaceDistance = request.traceDistance > 0.0f ? glm::max(request.traceDistance, cellDiagonal) : 0.0f;
 
-      if (request.traceRadius > 0.0f)
+      if (surfaceDistance > 0.0f)
       {
-        TK_LOG("Probe bake: tracing the probes within %.2f world units of a surface, filling the "
-               "rest from a neighbour.",
-               traceDistance);
+        if (request.verbose)
+        {
+          TK_LOG("Probe bake: tracing the probes within %.2f world units of a surface (asked %.2f, a cell "
+                 "diagonal is %.2f), filling the rest from a neighbour.",
+                 surfaceDistance,
+                 request.traceDistance,
+                 cellDiagonal);
+        }
+      }
+
+      // Which probes stand near a surface: a probe in open air only serves the interpolation of its
+      // neighbours, nothing samples it directly and the field out there is smooth, so tracing it
+      // spends the expensive part of the bake on a value a neighbour can stand in for. It is also the
+      // whole answer to what the pool will keep - a brick with a surface probe earns a slot, one
+      // without does not - so it runs first, and a bake over its memory budget is refused before the
+      // path tracing, not after it.
+      //
+      // The distance is the true one to the nearest triangle. Six axis rays used to stand in for it,
+      // and a small object sitting diagonally between the lattice lines - a lamp head on a pole - was
+      // crossed by none of them: its bricks were left out of the pool and it read the sky.
+      ProbeVolumeData& data = result.data;
+      data.surface.assign(probeCount, 1);
+      if (surfaceDistance > 0.0f)
+      {
+        using poolstl::iota_iter;
+
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<size_t>(0),
+                      iota_iter<size_t>(probeCount),
+                      [&](size_t index)
+                      { data.surface[index] = scene.bvh.AnyWithin(positions[index], surfaceDistance) ? 1 : 0; });
+      }
+
+      {
+        const UVec3 brickGrid = resolution / brickProbes;
+        size_t surfaceBricks  = 0;
+        for (uint bz = 0; bz < brickGrid.z; ++bz)
+        {
+          for (uint by = 0; by < brickGrid.y; ++by)
+          {
+            for (uint bx = 0; bx < brickGrid.x; ++bx)
+            {
+              bool near = false;
+              for (uint p = 0; p < brickProbes * brickProbes * brickProbes && !near; ++p)
+              {
+                const uint x = bx * brickProbes + p % brickProbes;
+                const uint y = by * brickProbes + (p / brickProbes) % brickProbes;
+                const uint z = bz * brickProbes + p / (brickProbes * brickProbes);
+                near         = data.surface[((size_t) z * resolution.y + y) * resolution.x + x] != 0;
+              }
+
+              surfaceBricks += near ? 1 : 0;
+            }
+          }
+        }
+
+        result.estimatedPoolBytes = ProbeBrickPoolBytes(surfaceBricks);
+        if (request.verbose)
+        {
+          TK_LOG("Probe bake: %zu of %zu bricks are near a surface, %.1f MB of pool.",
+                 surfaceBricks,
+                 (size_t) brickGrid.x * brickGrid.y * brickGrid.z,
+                 (double) result.estimatedPoolBytes / (1024.0 * 1024.0));
+        }
+
+        if (request.memoryBudgetBytes > 0 && result.estimatedPoolBytes > request.memoryBudgetBytes)
+        {
+          result.error = Format("The pool needs %.1f MB (%zu bricks near a surface at %.2f spacing), over the "
+                                "%.1f MB budget. Use a larger ProbeSpacing, a smaller ProbeTraceDistance "
+                                "or a smaller box, or raise MemoryBudget.",
+                                (double) result.estimatedPoolBytes / (1024.0 * 1024.0),
+                                surfaceBricks,
+                                smallestCell,
+                                (double) request.memoryBudgetBytes / (1024.0 * 1024.0));
+          return false;
+        }
       }
 
       const int samples = glm::max(1, request.samples);
       const TraceContext traceContext {&scene, glm::max(1, request.bounces)};
+
+      // The GPU traces the paths when the caller gave it a context; the placement below stays on the
+      // CPU either way. A refinement region arrives with the shared tracer that already holds the
+      // snapshot, a lone bake uploads it here.
+      std::unique_ptr<SharedGpuTracer> ownTracer;
+      SharedGpuTracer* gpuTracer = request.gpuTracer;
+      if (gpuTracer == nullptr && request.gpu != nullptr)
+      {
+        ownTracer = std::make_unique<SharedGpuTracer>();
+        String gpuError;
+        if (ownTracer->Start(request.gpu, scene, gpuError))
+        {
+          gpuTracer = ownTracer.get();
+        }
+        else
+        {
+          TK_WRN("Probe bake: GPU tracer unavailable (%s), tracing on the CPU.", gpuError.c_str());
+          ownTracer = nullptr;
+        }
+      }
 
       const uint coefficientCount = (uint) request.quality;
       const size_t stride         = (size_t) coefficientCount * 3;
@@ -506,29 +562,212 @@ namespace ToolKit
       // rest of the bake converts from: a quadratic projection is trimmed to the coefficients the
       // quality stores, and each of them is independent of the others, so the stored values are
       // the ones the full set would have given.
-      ProbeVolumeData& data = result.data;
-      data.version          = ProbeVolumeData::CurrentVersion;
-      data.resolution       = resolution;
-      data.transform        = request.volumeTransform;
-      data.boxMin           = request.boxMin;
-      data.boxMax           = request.boxMax;
-      data.quality          = request.quality;
+      data.resolution             = resolution;
+      data.transform              = request.volumeTransform;
+      data.boxMin                 = request.boxMin;
+      data.boxMax                 = request.boxMax;
+      data.quality                = request.quality;
       data.coefficients.assign(probeCount * stride, 0.0f);
       data.valid.assign(probeCount, 1);
 
       std::atomic<size_t> completed {0};
       std::atomic<uint> relocatedCount {0};
       std::atomic<uint> unplaceableCount {0};
-
-      // How much of its sphere each probe sees empty. Negative marks a probe the bake did not measure
-      // (one skipped for being far from geometry), which has no opinion of its own.
-      std::vector<float> openness(probeCount, -1.0f);
+      std::atomic<uint> buriedCount {0};
 
       // Probes that are still inside geometry after every move the bake was allowed to make. They are
       // not traced and they are not copied over either: the runtime drops a probe it has no value for
       // through the coverage layer, which is the standard answer - a zero read as black would darken
       // the cell, and a copy taken through the wall is the leak itself.
       std::vector<uint8> leftInvalid(probeCount, 0);
+
+      // The lattice positions are the grid the runtime interpolates, but a relocated probe measures
+      // light somewhere else. The neighbour visibility has to be cast from the position the probe
+      // was actually traced at, or a probe pushed out of a solid keeps the all-blocked mask of its
+      // buried lattice position and the shader snaps a face onto empty texels again.
+      std::vector<Vec3> tracePositions = positions;
+
+      // The CPU trace of one probe, at the position the placement chose for it.
+      const auto traceOnCpu = [&](size_t index)
+      {
+        float* row = &data.coefficients[index * stride];
+        Pcg32 rng  = ProbeRng(index, request.seed);
+
+        for (int sample = 0; sample < samples; ++sample)
+        {
+          const Vec3 direction = rng.SampleUniformSphere();
+          const Vec3 radiance  = TraceRadiance(traceContext, tracePositions[index], direction, rng);
+
+          float basis[ShCoefficientCount];
+          ShBasis(direction, basis);
+
+          for (uint coefficient = 0; coefficient < coefficientCount; ++coefficient)
+          {
+            const Vec3 weighted       = radiance * basis[coefficient];
+            row[coefficient * 3 + 0] += weighted.x;
+            row[coefficient * 3 + 1] += weighted.y;
+            row[coefficient * 3 + 2] += weighted.z;
+          }
+        }
+
+        // 4 pi / N for the sphere integral, then the cosine convolution and the division by pi that
+        // the shader expects.
+        const float scale = 4.0f * Pi / (float) samples;
+        for (uint coefficient = 0; coefficient < coefficientCount; ++coefficient)
+        {
+          const float factor        = scale * ShBandFactor[coefficient];
+          row[coefficient * 3 + 0] *= factor;
+          row[coefficient * 3 + 1] *= factor;
+          row[coefficient * 3 + 2] *= factor;
+        }
+      };
+
+      // Placement on the GPU when there is one: every validity test of it - the lattice positions near
+      // a surface, then each relocation round, then the contact steps - runs as one batch of rays, and
+      // the CPU only applies PlaceProbe's rules between the batches (ProbePlacementState). On a refined
+      // bake more than half of the tested probes are rejected, and their relocation tests, run one
+      // probe at a time on the CPU, were most of the bake.
+      std::vector<uint> gpuPlacementRow;
+      std::vector<ProbePlacementResult> gpuPlaced;
+      if (gpuTracer != nullptr && !(request.cancel != nullptr && request.cancel->load()))
+      {
+        using poolstl::iota_iter;
+
+        String gpuError;
+        const auto testOnGpu = [&](const std::vector<Vec3>& points, std::vector<ProbeValidity>& out) -> bool
+        {
+          std::vector<GpuTexel> items(points.size());
+          for (size_t i = 0; i < points.size(); ++i)
+          {
+            items[i].origin = points[i];
+            items[i].reach  = EnclosureDistance(smallestCell);
+            items[i].normal = Vec3(glm::max(request.leak.visibilityDistance, 0.0f) * smallestCell, 0.0f, 0.0f);
+          }
+
+          std::vector<float> rows;
+          if (!gpuTracer->EvaluatePlacement(items, request.leak.rayCount, request.cancel, rows, gpuError))
+          {
+            return false;
+          }
+
+          out.resize(points.size());
+          for (size_t i = 0; i < points.size(); ++i)
+          {
+            out[i] = ProbeValidityFromGpu(&rows[i * GpuPlacementFloats], request.leak, smallestCell);
+          }
+          return true;
+        };
+
+        std::vector<Vec3> lattice;
+        gpuPlacementRow.assign(probeCount, UINT32_MAX);
+        for (size_t index = 0; index < probeCount; ++index)
+        {
+          if (data.surface[index] != 0)
+          {
+            gpuPlacementRow[index] = (uint) lattice.size();
+            lattice.push_back(positions[index]);
+          }
+        }
+
+        std::vector<ProbeValidity> tests;
+        std::vector<ProbePlacementState> states(lattice.size());
+        bool ok = testOnGpu(lattice, tests);
+        if (ok)
+        {
+          for (size_t i = 0; i < states.size(); ++i)
+          {
+            BeginPlacement(states[i], lattice[i], tests[i], request.leak);
+          }
+        }
+
+        // Relocation rounds: each takes the next move of every probe still being moved. Every round
+        // either finishes a probe or counts one of its iterations, so the loop ends.
+        std::vector<uint> pending;
+        std::vector<Vec3> points;
+        while (ok)
+        {
+          pending.clear();
+          points.clear();
+          for (size_t i = 0; i < states.size(); ++i)
+          {
+            Vec3 point(0.0f);
+            if (states[i].stage == ProbePlacementState::Stage::Relocate &&
+                NextRelocation(states[i], request.leak, smallestCell, point))
+            {
+              pending.push_back((uint) i);
+              points.push_back(point);
+            }
+          }
+
+          if (pending.empty())
+          {
+            break;
+          }
+
+          ok = testOnGpu(points, tests);
+          if (ok)
+          {
+            std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                          iota_iter<size_t>(0),
+                          iota_iter<size_t>(pending.size()),
+                          [&](size_t k)
+                          { ApplyRelocation(scene, states[pending[k]], tests[k], request.leak, smallestCell); });
+          }
+        }
+
+        // The contact steps of the probes no move could save.
+        if (ok)
+        {
+          std::vector<std::vector<Vec3>> contact(states.size());
+          std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                        iota_iter<size_t>(0),
+                        iota_iter<size_t>(states.size()),
+                        [&](size_t i)
+                        {
+                          if (states[i].stage == ProbePlacementState::Stage::Contact)
+                          {
+                            ContactCandidates(scene, states[i], request.leak, smallestCell, contact[i]);
+                          }
+                        });
+
+          std::vector<size_t> first(states.size(), 0);
+          points.clear();
+          for (size_t i = 0; i < states.size(); ++i)
+          {
+            first[i] = points.size();
+            points.insert(points.end(), contact[i].begin(), contact[i].end());
+          }
+
+          ok = points.empty() || testOnGpu(points, tests);
+          if (ok)
+          {
+            for (size_t i = 0; i < states.size(); ++i)
+            {
+              if (states[i].stage == ProbePlacementState::Stage::Contact)
+              {
+                ApplyContact(states[i], contact[i], &tests[first[i]]);
+              }
+            }
+          }
+        }
+
+        if (ok)
+        {
+          gpuPlaced.resize(states.size());
+          for (size_t i = 0; i < states.size(); ++i)
+          {
+            gpuPlaced[i] = states[i].result;
+          }
+        }
+        else
+        {
+          if (!(request.cancel != nullptr && request.cancel->load()))
+          {
+            TK_WRN("Probe bake: GPU placement test failed (%s), placing on the CPU.", gpuError.c_str());
+          }
+          gpuPlacementRow.clear();
+        }
+      }
 
       {
         using poolstl::iota_iter;
@@ -538,51 +777,65 @@ namespace ToolKit
                       iota_iter<size_t>(probeCount),
                       [&](size_t index)
                       {
-                        float* row = &data.coefficients[index * stride];
-
                         if (request.cancel != nullptr && request.cancel->load())
                         {
                           return;
                         }
 
-                        // Cheapest test first: a probe farther than the sparse radius from every
-                        // surface can not be inside anything, so it gets neither the validity rays
-                        // nor the trace, and the fill gives it a neighbour's value.
-                        const bool farFromGeometry =
-                            traceDistance > 0.0f &&
-                            IsProbeFarFromGeometry(scene, positions[index], traceDistance);
+                        // A probe farther than the trace distance from every surface (the pre-pass
+                        // above) can not be inside anything, so it gets neither the validity rays nor
+                        // the trace, and the fill gives it a neighbour's value.
+                        const bool farFromGeometry = data.surface[index] == 0;
 
-                        bool acceptable = !farFromGeometry;
+                        bool acceptable            = !farFromGeometry;
 
                         // Where this probe is traced. A rejected probe is pushed out to a nearby
                         // position light can be measured at and traced there, while its coefficients
                         // stay in this probe's own texel: the hardware filter interpolates lattice
                         // positions whatever the bake did, so maxRelocation bounds the error that
                         // costs.
-                        Vec3 tracePosition = positions[index];
+                        Vec3 tracePosition         = positions[index];
 
                         if (!farFromGeometry)
                         {
                           // One call decides the whole thing: the enclosure pre-check, the validity
                           // rays, and the moves that look for a position close enough to the cell.
                           const ProbePlacementResult placed =
-                              PlaceProbe(scene, positions[index], request.leak, smallestCell);
-
-                          openness[index] = placed.validity.openFraction;
+                              !gpuPlacementRow.empty() && gpuPlacementRow[index] != UINT32_MAX
+                                  ? gpuPlaced[gpuPlacementRow[index]]
+                                  : PlaceProbe(scene, positions[index], request.leak, smallestCell);
 
                           switch (placed.placement)
                           {
                             case ProbePlacement::Valid:
                               break;
                             case ProbePlacement::Relocated:
-                              tracePosition = placed.position;
-                              relocatedCount.fetch_add(1);
+                              if (placed.latticeBuried)
+                              {
+                                // The lattice cell is inside the solid, so the light measured at
+                                // the pushed out position belongs to the OTHER side of the surface
+                                // the probe crossed. Covering that cell hands the near side the far
+                                // side's light: the shader picks the texel whenever its mask says a
+                                // face sits between the two probes and the surface normal is
+                                // perpendicular to the crossing axis, which is exactly a floor
+                                // beside a wall thinner than a cell. Drop the probe instead, the way
+                                // a blocked one is dropped - the side that was measured has a probe
+                                // of its own to answer with.
+                                acceptable         = false;
+                                leftInvalid[index] = 1;
+                                buriedCount.fetch_add(1);
+                              }
+                              else
+                              {
+                                tracePosition = placed.position;
+                                relocatedCount.fetch_add(1);
+                              }
                               break;
                             case ProbePlacement::Invalid:
                               // Still buried after every move it was allowed: no position here can be
                               // measured, so the probe holds no value at all. Nothing is traced for
                               // it.
-                              acceptable = false;
+                              acceptable         = false;
                               leftInvalid[index] = 1;
                               unplaceableCount.fetch_add(1);
                               break;
@@ -595,44 +848,91 @@ namespace ToolKit
                         }
                         else
                         {
-                          Pcg32 rng = ProbeRng(index, request.seed);
+                          tracePositions[index] = tracePosition;
 
-                          for (int sample = 0; sample < samples; ++sample)
+                          // On the GPU every accepted probe is traced in one batch after this loop.
+                          if (gpuTracer == nullptr)
                           {
-                            const Vec3 direction = rng.SampleUniformSphere();
-                            const Vec3 radiance  = TraceRadiance(traceContext, tracePosition, direction, rng);
-
-                            float basis[ShCoefficientCount];
-                            ShBasis(direction, basis);
-
-                            for (uint coefficient = 0; coefficient < coefficientCount; ++coefficient)
-                            {
-                              const Vec3 weighted = radiance * basis[coefficient];
-                              row[coefficient * 3 + 0] += weighted.x;
-                              row[coefficient * 3 + 1] += weighted.y;
-                              row[coefficient * 3 + 2] += weighted.z;
-                            }
-                          }
-
-                          // 4 pi / N for the sphere integral, then the cosine convolution and
-                          // the division by pi that the shader expects.
-                          const float scale = 4.0f * Pi / (float) samples;
-                          for (uint coefficient = 0; coefficient < coefficientCount; ++coefficient)
-                          {
-                            const float factor = scale * ShBandFactor[coefficient];
-                            row[coefficient * 3 + 0] *= factor;
-                            row[coefficient * 3 + 1] *= factor;
-                            row[coefficient * 3 + 2] *= factor;
+                            traceOnCpu(index);
                           }
                         }
 
+                        if (gpuTracer != nullptr)
+                        {
+                          return;
+                        }
+
                         const size_t done = completed.fetch_add(1) + 1;
-                        if (request.onProgress != nullptr &&
-                            (done % ProgressStride == 0 || done == probeCount))
+                        if (request.onProgress != nullptr && (done % ProgressStride == 0 || done == probeCount))
                         {
                           request.onProgress((float) done / (float) probeCount);
                         }
                       });
+      }
+
+      if (gpuTracer != nullptr && !(request.cancel != nullptr && request.cancel->load()))
+      {
+        std::vector<size_t> traced;
+        std::vector<GpuTexel> items;
+        for (size_t index = 0; index < probeCount; ++index)
+        {
+          if (data.valid[index] != 0)
+          {
+            GpuTexel item;
+            item.origin = tracePositions[index];
+            item.seed   = GpuProbeSeed(index, request.seed);
+            items.push_back(item);
+            traced.push_back(index);
+          }
+        }
+
+        GpuTraceParams params;
+        params.samples = samples;
+        params.bounces = glm::max(1, request.bounces);
+        params.cancel  = request.cancel;
+        if (request.onProgress != nullptr)
+        {
+          const size_t total = glm::max(traced.size(), (size_t) 1);
+          params.onProgress  = [&request, total](size_t done) { request.onProgress((float) done / (float) total); };
+        }
+
+        std::vector<float> sums;
+        String gpuError;
+        if (gpuTracer->TraceProbes(items, params, coefficientCount, sums, gpuError))
+        {
+          const float scale = 4.0f * Pi / (float) samples;
+          for (size_t i = 0; i < traced.size(); ++i)
+          {
+            float* row       = &data.coefficients[traced[i] * stride];
+            const float* sum = &sums[i * ShCoefficientCount * 3];
+            for (uint value = 0; value < coefficientCount * 3; ++value)
+            {
+              row[value] = sum[value] * scale * ShBandFactor[value / 3];
+            }
+          }
+          result.device = gpuTracer->DeviceName();
+        }
+        else if (!(request.cancel != nullptr && request.cancel->load()))
+        {
+          TK_WRN("Probe bake: GPU trace failed (%s), tracing on the CPU.", gpuError.c_str());
+
+          using poolstl::iota_iter;
+          std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                        iota_iter<size_t>(0),
+                        iota_iter<size_t>(traced.size()),
+                        [&](size_t i)
+                        {
+                          if (request.cancel == nullptr || !request.cancel->load())
+                          {
+                            traceOnCpu(traced[i]);
+                          }
+                        });
+        }
+
+        if (request.verbose)
+        {
+          TK_LOG("Probe bake: traced %zu probes on %s.", traced.size(), result.device.c_str());
+        }
       }
 
       if (request.cancel != nullptr && request.cancel->load())
@@ -641,53 +941,58 @@ namespace ToolKit
         return false;
       }
 
-      result.relocatedProbes    = relocatedCount.load();
-      result.stillInvalidProbes = unplaceableCount.load();
-      result.badProbes          = result.relocatedProbes + result.stillInvalidProbes;
+      result.relocatedProbes     = relocatedCount.load();
+      result.stillInvalidProbes  = unplaceableCount.load();
+      result.buriedLatticeProbes = buriedCount.load();
+      result.badProbes           = result.relocatedProbes + result.stillInvalidProbes + result.buriedLatticeProbes;
 
-      const auto percent = [probeCount](uint count) -> double
+      const auto percent         = [probeCount](uint count) -> double
+      { return probeCount > 0 ? 100.0 * (double) count / (double) probeCount : 0.0; };
+
+      if (request.verbose)
       {
-        return probeCount > 0 ? 100.0 * (double) count / (double) probeCount : 0.0;
-      };
-
-      TK_LOG("Probe bake: %u of %zu probes (%.1f%%) hold a position light can not be measured at: "
-             "%d rays, back face threshold %.2f, front face distance %.2f cells.",
-             result.badProbes,
-             probeCount,
-             percent(result.badProbes),
-             request.leak.rayCount,
-             request.leak.backfaceThreshold,
-             request.leak.minFrontDistance);
-
-      TK_LOG("Probe bake: pushed %u of them (%.1f%% of the grid) out of the geometry and traced them "
-             "there; %u (%.1f%% of the grid) had no position light can be measured at and are left "
-             "without a value, for the runtime to drop.",
-             result.relocatedProbes,
-             percent(result.relocatedProbes),
-             result.stillInvalidProbes,
-             percent(result.stillInvalidProbes));
-
-      // The relaxation reads the traced probes only, so it runs on its own: nothing has to be
-      // filled before it, and the single fill below is the one the writer leaves out of the file
-      // and the loader repeats. Its neighbour visibility is not needed when it will not run.
-      std::vector<uint8> neighbourVisible;
-      if (request.denoiseIterations > 0)
-      {
-        neighbourVisible = BuildNeighbourVisibility(scene, positions, resolution);
+        TK_LOG("Probe bake: %u of %zu probes (%.1f%%) hold a position light can not be measured at: "
+               "%d rays, back face threshold %.2f, front face distance %.2f cells.",
+               result.badProbes,
+               probeCount,
+               percent(result.badProbes),
+               request.leak.rayCount,
+               request.leak.backfaceThreshold,
+               request.leak.minFrontDistance);
       }
+
+      if (request.verbose)
+      {
+        TK_LOG("Probe bake: pushed %u of them (%.1f%% of the grid) out of the geometry and traced them "
+               "there; %u (%.1f%% of the grid) had no position light can be measured at and are left "
+               "without a value, for the runtime to drop.",
+               result.relocatedProbes,
+               percent(result.relocatedProbes),
+               result.stillInvalidProbes,
+               percent(result.stillInvalidProbes));
+      }
+
+      if (request.verbose)
+      {
+        TK_LOG("Probe bake: %u of them (%.1f%% of the grid) sat inside geometry in a cell a solid "
+               "thinner than a cell could not be pushed out of, so their far side measurement is "
+               "dropped rather than written into the near side's cell.",
+               result.buriedLatticeProbes,
+               percent(result.buriedLatticeProbes));
+      }
+
+      // The six bit neighbour record keeps the denoise from blending
+      // across geometry. Cast it from the positions the probes were traced at (not the lattice),
+      // before the fill touches the coefficients.
+      std::vector<uint8> neighbourVisible = BuildNeighbourVisibility(scene, tracePositions, resolution);
 
       DenoiseProbes(data, request.denoiseIterations, neighbourVisible);
       if (request.denoiseIterations > 0)
       {
-        TK_LOG("Probe bake: denoised the grid with %d passes over the traced probes.",
-               request.denoiseIterations);
-      }
-
-      ApplyProbeVisibility(data, openness, request.leak.visibilityStrength);
-      if (request.leak.visibilityStrength > 0.0f)
-      {
-        TK_LOG("Probe bake: dimmed the probes that see less than their neighbours do (strength %.2f).",
-               request.leak.visibilityStrength);
+        if (request.verbose)
+        {
+          TK_LOG("Probe bake: denoised the grid with %d passes over the traced probes.", request.denoiseIterations);
+        }
       }
 
       // One walk over the grid answers "which traced probe is nearest" for every probe, and both
@@ -698,9 +1003,8 @@ namespace ToolKit
 
       MarkBlockedFills(scene, positions, nearest, data);
 
-      // A probe the push could not save holds nothing, and the copy the loader would take for it is
-      // the one thing that would undo the whole exercise: it is recorded as walled off so the zero
-      // survives the load.
+      // A probe the push could not save holds nothing; record it as walled off so the pool writes
+      // it uncovered and the shader drops it instead of blending a black value.
       for (size_t probe = 0; probe < probeCount; ++probe)
       {
         if (leftInvalid[probe])
@@ -711,25 +1015,50 @@ namespace ToolKit
 
       const ProbeVolumeFill fill = FillUntracedProbes(data, &nearest);
 
-      result.validProbes   = (uint) data.TracedCount();
-      result.filledProbes  = fill.filled;
-      result.invalidProbes = fill.blocked + fill.unfillable;
+      result.validProbes         = (uint) data.TracedCount();
+      result.filledProbes        = fill.filled;
+      result.invalidProbes       = fill.blocked + fill.unfillable;
 
-      const auto endTime = std::chrono::steady_clock::now();
-      result.seconds =
-          std::chrono::duration_cast<std::chrono::duration<double>>(endTime - startTime).count();
+      // Pack the dense grid into the sparse bordered pool the runtime uploads. A brick with no
+      // traced probe is not written at all; that is where the pool's sparsity comes from.
+      String poolError;
+      if (!BuildProbeBrickPool(data, result.bricks, poolError))
+      {
+        result.error = poolError;
+        return false;
+      }
 
-      TK_LOG("Probe bake: %u traced, %u filled from a neighbour, %u left zero (%u of them walled "
-             "off from every traced neighbour, %u with nothing to copy from), %.2f seconds, "
-             "%.1f KB dense, %.1f KB stored.",
-             result.validProbes,
-             result.filledProbes,
-             result.invalidProbes,
-             fill.blocked,
-             fill.unfillable,
-             result.seconds,
-             (double) data.AllocatedBytes() / 1024.0,
-             (double) data.StoredBytes() / 1024.0);
+      result.slottedBricks = (uint) result.bricks.SlottedBrickCount();
+      result.emptyBricks   = (uint) result.bricks.EmptyBrickCount();
+
+      const auto endTime   = std::chrono::steady_clock::now();
+      result.seconds       = std::chrono::duration_cast<std::chrono::duration<double>>(endTime - startTime).count();
+
+      if (request.verbose)
+      {
+        TK_LOG("Probe bake: %u traced, %u filled from a neighbour, %u left zero (%u of them walled "
+               "off from every traced neighbour, %u with nothing to copy from), %.2f seconds.",
+               result.validProbes,
+               result.filledProbes,
+               result.invalidProbes,
+               fill.blocked,
+               fill.unfillable,
+               result.seconds);
+      }
+
+      if (request.verbose)
+      {
+        TK_LOG("Probe bake: packed %u of %zu bricks into a %ux%ux%u pool (%u bricks left empty), "
+               "%.1f KB dense grid, %.1f KB pool.",
+               result.slottedBricks,
+               result.bricks.BrickCount(),
+               result.bricks.poolGrid.x,
+               result.bricks.poolGrid.y,
+               result.bricks.poolGrid.z,
+               result.emptyBricks,
+               (double) data.AllocatedBytes() / 1024.0,
+               (double) result.bricks.StoredBytes() / 1024.0);
+      }
 
       return true;
     }

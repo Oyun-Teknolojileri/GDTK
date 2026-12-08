@@ -21,7 +21,7 @@ namespace ToolKit
      * A new volume the user can see and grab before any scene specific size is known. The spacing
      * default comes from the component, so the entity only has to pick a box that fits in a level.
      */
-    const Vec3 DefaultProbeVolumeSize = Vec3(40.0f, 20.0f, 40.0f);
+    const Vec3 DefaultProbeVolumeSize   = Vec3(40.0f, 20.0f, 40.0f);
 
     constexpr float DefaultProbeSpacing = 8.0f;
     constexpr int DefaultBakeSamples    = 512;
@@ -34,10 +34,7 @@ namespace ToolKit
 
   LightProbe::~LightProbe() {}
 
-  LightProbeVolumeComponentPtr LightProbe::GetProbeVolume()
-  {
-    return GetComponent<LightProbeVolumeComponent>();
-  }
+  LightProbeVolumeComponentPtr LightProbe::GetProbeVolume() { return GetComponent<LightProbeVolumeComponent>(); }
 
   void LightProbe::NativeConstruct()
   {
@@ -94,16 +91,14 @@ namespace ToolKit
     SetPositionOffsetVal(probe->GetPositionOffsetVal());
     SetBakeFileVal(probe->GetBakeFileVal());
     SetProbeSpacingVal(probe->GetProbeSpacingVal());
-    SetProbeTraceRadiusVal(probe->GetProbeTraceRadiusVal());
-    SetProbeCapacityVal(probe->GetProbeCapacityVal());
+    SetProbeTraceDistanceVal(probe->GetProbeTraceDistanceVal());
+    SetMemoryBudgetVal(probe->GetMemoryBudgetVal());
     SetBakeSamplesVal(probe->GetBakeSamplesVal());
     SetBakeBouncesVal(probe->GetBakeBouncesVal());
-    SetBakeSeedVal(probe->GetBakeSeedVal());
     SetBakeDenoiseVal(probe->GetBakeDenoiseVal());
-    SetBakeVisibilityVal(probe->GetBakeVisibilityVal());
+    SetRefineLevelsVal(probe->GetRefineLevelsVal());
     SetIntensityVal(probe->GetIntensityVal());
     SetAmbientOcclusionStrengthVal(probe->GetAmbientOcclusionStrengthVal());
-    SetNormalOffsetVal(probe->GetNormalOffsetVal());
 
     m_syncing = false;
   }
@@ -125,16 +120,14 @@ namespace ToolKit
     probe->SetPositionOffsetVal(GetPositionOffsetVal());
     probe->SetBakeFileVal(GetBakeFileVal());
     probe->SetProbeSpacingVal(GetProbeSpacingVal());
-    probe->SetProbeTraceRadiusVal(GetProbeTraceRadiusVal());
-    probe->SetProbeCapacityVal(GetProbeCapacityVal());
+    probe->SetProbeTraceDistanceVal(GetProbeTraceDistanceVal());
+    probe->SetMemoryBudgetVal(GetMemoryBudgetVal());
     probe->SetBakeSamplesVal(GetBakeSamplesVal());
     probe->SetBakeBouncesVal(GetBakeBouncesVal());
-    probe->SetBakeSeedVal(GetBakeSeedVal());
     probe->SetBakeDenoiseVal(GetBakeDenoiseVal());
-    probe->SetBakeVisibilityVal(GetBakeVisibilityVal());
+    probe->SetRefineLevelsVal(GetRefineLevelsVal());
     probe->SetIntensityVal(GetIntensityVal());
     probe->SetAmbientOcclusionStrengthVal(GetAmbientOcclusionStrengthVal());
-    probe->SetNormalOffsetVal(GetNormalOffsetVal());
   }
 
   void LightProbe::ParameterConstructor()
@@ -144,49 +137,39 @@ namespace ToolKit
     const String& category = LightProbeCategory.Name;
     const int priority     = LightProbeCategory.Priority;
 
-    Size_Define(DefaultProbeVolumeSize, category, priority, true, true,
-                {false, true, 0.01f, 100000.0f, 0.5f});
+    Size_Define(DefaultProbeVolumeSize, category, priority, true, true, {false, true, 0.01f, 100000.0f, 0.5f});
 
-    PositionOffset_Define(Vec3(0.0f, DefaultProbeVolumeSize.y * 0.5f, 0.0f), category, priority, true, true,
+    PositionOffset_Define(Vec3(0.0f, DefaultProbeVolumeSize.y * 0.5f, 0.0f),
+                          category,
+                          priority,
+                          true,
+                          true,
                           {false, true, -100000.0f, 100000.0f, 0.1f});
 
     BakeFile_Define(String(""), category, priority, true, true);
 
-    ProbeSpacing_Define(DefaultProbeSpacing, category, priority, true, true,
-                        {false, true, 0.05f, 1000.0f, 0.5f});
+    ProbeSpacing_Define(DefaultProbeSpacing, category, priority, true, true, {false, true, 0.05f, 1000.0f, 0.5f});
 
-    ProbeTraceRadius_Define(2.0f, category, priority, true, true,
-                             {false, true, 0.0f, 16.0f, 0.5f});
+    RefineLevels_Define(0,
+                        category,
+                        priority,
+                        true,
+                        true,
+                        {false, true, 0.0f, (float) ProbeBrickPool::MaxLevels, 1.0f});
 
-    MultiChoiceVariant capacity;
-    capacity.Choices.push_back(CreateMultiChoiceParameter("2048 (ES 3.0 minimum)", 2048));
-    capacity.Choices.push_back(CreateMultiChoiceParameter("4096 (typical mobile)", 4096));
-    capacity.Choices.push_back(CreateMultiChoiceParameter("8192 (high end mobile)", 8192));
-    capacity.Choices.push_back(CreateMultiChoiceParameter("16384 (desktop)", 16384));
-    capacity.Choices.push_back(CreateMultiChoiceParameter("32768 (high end desktop)", 32768));
-    capacity.CurrentVal.Index = 3;
-    ProbeCapacity_Define(capacity, category, priority, true, true);
+    ProbeTraceDistance_Define(1.0f, category, priority, true, true, {false, true, 0.0f, 100.0f, 0.1f});
 
-    BakeSamples_Define(DefaultBakeSamples, category, priority, true, true,
-                       {false, true, 1.0f, 16384.0f, 1.0f});
+    MemoryBudget_Define(64.0f, category, priority, true, true, {false, true, 1.0f, 4096.0f, 1.0f});
 
-    BakeBounces_Define(DefaultBakeBounces, category, priority, true, true,
-                       {false, true, 1.0f, 16.0f, 1.0f});
+    BakeSamples_Define(DefaultBakeSamples, category, priority, true, true, {false, true, 1.0f, 16384.0f, 1.0f});
 
-    BakeSeed_Define(0, category, priority, true, true, {false, true, 0.0f, 1000000.0f, 1.0f});
+    BakeBounces_Define(DefaultBakeBounces, category, priority, true, true, {false, true, 1.0f, 16.0f, 1.0f});
 
     BakeDenoise_Define(2, category, priority, true, true, {false, true, 0.0f, 8.0f, 1.0f});
 
-    BakeVisibility_Define(0.0f, category, priority, true, true, {false, true, 0.0f, 1.0f, 0.05f});
+    Intensity_Define(1.0f, category, priority, true, true, {false, true, 0.0f, 100000.0f, 0.1f});
 
-    Intensity_Define(1.0f, category, priority, true, true,
-                     {false, true, 0.0f, 100000.0f, 0.1f});
-
-    AmbientOcclusionStrength_Define(1.0f, category, priority, true, true,
-                                    {false, true, 0.0f, 1.0f, 0.05f});
-
-    NormalOffset_Define(0.25f, category, priority, true, true,
-                        {false, true, 0.0f, 2.0f, 0.25f});
+    AmbientOcclusionStrength_Define(1.0f, category, priority, true, true, {false, true, 0.0f, 1.0f, 0.05f});
 
     LightProbeWeakPtr weakSelf = Self<LightProbe>();
 
@@ -236,21 +219,20 @@ namespace ToolKit
     ParamPositionOffset().m_onValueChangedFn.push_back(push);
     ParamBakeFile().m_onValueChangedFn.push_back(push);
     ParamProbeSpacing().m_onValueChangedFn.push_back(push);
-    ParamProbeTraceRadius().m_onValueChangedFn.push_back(push);
-    ParamProbeCapacity().m_onValueChangedFn.push_back(push);
+    ParamProbeTraceDistance().m_onValueChangedFn.push_back(push);
+    ParamMemoryBudget().m_onValueChangedFn.push_back(push);
     ParamBakeSamples().m_onValueChangedFn.push_back(push);
     ParamBakeBounces().m_onValueChangedFn.push_back(push);
-    ParamBakeSeed().m_onValueChangedFn.push_back(push);
     ParamBakeDenoise().m_onValueChangedFn.push_back(push);
-    ParamBakeVisibility().m_onValueChangedFn.push_back(push);
+    ParamRefineLevels().m_onValueChangedFn.push_back(push);
     ParamIntensity().m_onValueChangedFn.push_back(push);
     ParamAmbientOcclusionStrength().m_onValueChangedFn.push_back(push);
-    ParamNormalOffset().m_onValueChangedFn.push_back(push);
   }
 
   XmlNode* LightProbe::DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent)
   {
     XmlNode* node = Super::DeSerializeImp(info, parent);
+    DropRetiredProbeVolumeParams(m_localData);
 
     // The serialized component comes back after NativeConstruct ran, so the group is hidden again
     // here and the entity's mirror is refreshed from what the scene actually restored.

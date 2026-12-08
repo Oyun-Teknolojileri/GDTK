@@ -60,22 +60,23 @@ namespace ToolKit
     TKDeclareParam(Vec3, PositionOffset);
     TKDeclareParam(String, BakeFile);
     TKDeclareParam(float, ProbeSpacing);
-    TKDeclareParam(float, ProbeTraceRadius);
+    TKDeclareParam(float, ProbeTraceDistance);
 
     /** Texture side the target device allows; a grid over it is refused. See the component. */
-    TKDeclareParam(MultiChoiceVariant, ProbeCapacity);
+    TKDeclareParam(float, MemoryBudget);
     TKDeclareParam(int, BakeSamples);
     TKDeclareParam(int, BakeBounces);
-    TKDeclareParam(int, BakeSeed);
     TKDeclareParam(int, BakeDenoise);
 
-    /** Contact dimming of a probe against its neighbours, 0 to 1. See the component. */
-    TKDeclareParam(float, BakeVisibility);
+    /** Finer levels the bake adds where the lattice reads a surface wrong. See the component. */
+    TKDeclareParam(int, RefineLevels);
+
     TKDeclareParam(float, Intensity);
     TKDeclareParam(float, AmbientOcclusionStrength);
 
+    /** How much of the baked L1 term the lookup applies, 0 to 1. See the component. */
+
     /** Shifts the probe lookup along the normal, in cells. See the component. */
-    TKDeclareParam(float, NormalOffset);
 
     /** Fits the volume to the scene bounds. */
     TKDeclareParam(VariantCallback, FitToScene);

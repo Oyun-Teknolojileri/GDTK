@@ -121,14 +121,8 @@ namespace ToolKit
     bool ValidateBackbufferSrgbEncoding() override;
     void EnableScissorTest(bool enable) override;
     void ReadPixels(int x, int y, int w, int h, GraphicTypes format, GraphicTypes type, void* data) override;
-    void ReadPixels(Framebuffer* target,
-                    int x,
-                    int y,
-                    int w,
-                    int h,
-                    GraphicTypes format,
-                    GraphicTypes type,
-                    void* data) override;
+    void ReadPixels(Framebuffer* target, int x, int y, int w, int h, GraphicTypes format, GraphicTypes type, void* data)
+        override;
 
     bool SupportsAsyncReadPixels() const override;
 
@@ -262,6 +256,7 @@ namespace ToolKit
     std::shared_ptr<struct VulkanTexture> m_dummyTexture;
     std::shared_ptr<struct VulkanTexture> m_dummyCubeTexture;
     std::shared_ptr<struct VulkanTexture> m_dummy2DArrayTexture;
+    std::shared_ptr<struct VulkanTexture> m_dummy3DTexture;
     void CreateDummyTexture();
 
     /** dynamicOffsets[0] for the next Draw's vkCmdBindDescriptorSets. Set by SubmitPerDrawData;

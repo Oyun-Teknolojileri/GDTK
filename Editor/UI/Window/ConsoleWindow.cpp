@@ -425,6 +425,27 @@ namespace ToolKit
       WriteConsoleLine("BakeLightProbe: started, watch the component in the inspector.", LogType::Memo);
     }
 
+    void BakeLightmapsExec(TagArgArray tagArgs)
+    {
+      EditorScenePtr scene = GetApp()->GetCurrentScene();
+      if (scene == nullptr)
+      {
+        WriteConsoleLine("BakeLightmaps: there is no current scene.", LogType::Error);
+        return;
+      }
+
+      // The scene's own settings (World Settings -> Lightmap).
+      LightmapBaker& baker = GetApp()->m_lightmapBaker;
+      if (baker.IsBaking())
+      {
+        WriteConsoleLine("BakeLightmaps: a bake is already running.", LogType::Warning);
+        return;
+      }
+
+      baker.RequestBake(scene);
+      WriteConsoleLine("BakeLightmaps: " + baker.GetStatus(), LogType::Memo);
+    }
+
     void SelectByTag(TagArgArray tagArgs)
     {
       if (tagArgs.empty())
@@ -965,6 +986,7 @@ namespace ToolKit
       RegisterConsoleCommand(g_importSlientCmd, ImportSlient);
       RegisterConsoleCommand(g_selectByTag, SelectByTag);
       RegisterConsoleCommand(g_bakeLightProbeCmd, BakeLightProbeExec);
+      RegisterConsoleCommand(g_bakeLightmapsCmd, BakeLightmapsExec);
       RegisterConsoleCommand(g_lookAt, LookAt);
       RegisterConsoleCommand(g_applyTransformToMesh, ApplyTransformToMesh);
       RegisterConsoleCommand(g_saveMesh, SaveMesh);

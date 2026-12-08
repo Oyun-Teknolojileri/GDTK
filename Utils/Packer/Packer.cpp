@@ -916,12 +916,14 @@ namespace ToolKit
     const String gradleTask = m_publishConfig == PublishConfig::Debug ? "assembleDebug" : "assembleRelease";
 
     // The wrapper is a batch file on Windows and a POSIX shell script
-    // everywhere else. Windows keeps the bare name, which cmd.exe resolves
-    // from the current directory. Off Windows it goes through sh: the exec
-    // bit is not part of a checkout made on Windows, so "./gradlew" alone
-    // fails with "Permission denied" while "sh ./gradlew" always runs.
+    // everywhere else. Windows names it with its path: cmd.exe looks a bare
+    // name up in the current directory only while
+    // NoDefaultCurrentDirectoryInExePath is unset, and a shell that sets it
+    // reported "'gradlew' is not recognized". Off Windows it goes through sh:
+    // the exec bit is not part of a checkout made on Windows, so "./gradlew"
+    // alone fails with "Permission denied" while "sh ./gradlew" always runs.
 #ifdef _WIN32
-    String command = "gradlew " + gradleTask;
+    String command = ".\\gradlew.bat " + gradleTask;
 #else
     String command = "sh ./gradlew " + gradleTask;
 #endif

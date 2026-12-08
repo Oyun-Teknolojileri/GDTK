@@ -533,8 +533,7 @@ namespace ToolKit
             if (LightProbe* probe = ntt->As<LightProbe>())
             {
               LightProbeVolumeComponentPtr volume = probe->GetProbeVolume();
-              auto* editorVolume =
-                  volume != nullptr ? volume->As<EditorLightProbeVolumeComponent>() : nullptr;
+              auto* editorVolume = volume != nullptr ? volume->As<EditorLightProbeVolumeComponent>() : nullptr;
 
               if (editorVolume != nullptr)
               {
@@ -545,16 +544,17 @@ namespace ToolKit
                 {
                   const bool exposed = var->m_exposed;
                   var->m_exposed     = true;
-                  CustomDataView::ShowVariant(var,
-                                              editorVolume->Self<EditorLightProbeVolumeComponent>(),
-                                              CustomDataView::MultiUpdate(
-                                                  var, EditorLightProbeVolumeComponent::StaticClass()));
+                  CustomDataView::ShowVariant(
+                      var,
+                      editorVolume->Self<EditorLightProbeVolumeComponent>(),
+                      CustomDataView::MultiUpdate(var, EditorLightProbeVolumeComponent::StaticClass()));
                   var->m_exposed = exposed;
                 };
 
                 showEditorRow(&editorVolume->ParamVisualiseProbe());
                 showEditorRow(&editorVolume->ParamVisualiseProbeStatus());
                 showEditorRow(&editorVolume->ParamVisualiseProbeSize());
+                showEditorRow(&editorVolume->ParamVisualiseDensity());
               }
             }
           }

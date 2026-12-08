@@ -10,15 +10,18 @@
 /**
  * @file LightProbeVolumeComponent.h
  *
- * Owns one baked probe volume and the textures the forward pass samples.
+ * Owns one baked probe brick pool and the two 3D textures the forward pass samples.
  *
  * The component is data and upload only: the bake itself lives in `Modules/LightProbeBake`, and
  * a component that has never been baked (no file, or a file that fails to load) contributes
  * nothing, so a scene without a bake renders exactly as it did before the feature existed.
+ *
+ * The probe path is a sparse brick pool and nothing else. The dense `.pgi` array the engine used
+ * to upload is retired; `ProbeBrickPool` is the only representation the GPU ever sees.
  */
 
 #include "Component.h"
-#include "ProbeVolume.h"
+#include "ProbeBrickPool.h"
 
 namespace ToolKit
 {
@@ -27,6 +30,14 @@ namespace ToolKit
   typedef std::vector<LightProbeVolumeComponentPtr> LightProbeVolumeComponentPtrArray;
 
   static VariantCategory LightProbeVolumeCategory {"Light Probe Volume", 91};
+
+  /**
+   * Parameters the volume (and the LightProbe entity mirroring it) no longer declares. A scene saved
+   * before they were removed still carries them, and deserialization keeps an unknown parameter as
+   * custom data, so they are dropped on load instead of showing up there.
+   * BakeVisibility: contact dimming by openness, replaced by the L1 term.
+   */
+  TK_API void DropRetiredProbeVolumeParams(ParameterBlock& block);
 
   class TK_API LightProbeVolumeComponent : public Component
   {
@@ -53,67 +64,98 @@ namespace ToolKit
     const BoundingBox& GetBoundingBox();
     void InvalidateSpatialCaches();
 
-    /** Reads `BakeFile` into m_data. Safe to call repeatedly; a missing file clears the bake. */
+    /** Reads `BakeFile` into m_bricks. Safe to call repeatedly; a missing file clears the bake. */
     bool LoadBake();
     void UnloadBake();
 
-    /** True when the component holds coefficient data that can be uploaded. */
-    bool IsBaked() const { return !m_data.coefficients.empty(); }
+    /**
+     * Sets the bake file from a finished bake and loads it once.
+     *
+     * The BakeFile callback normally skips a reload when the value already matches m_loadedBakeFile,
+     * which is what keeps an entity mirroring its parameters from re-reading a multi million probe
+     * bake on every slider tick. A re-bake writes a new file at the same path, so that guard would
+     * swallow the reload and the editor kept showing the previous bake until the scene was reopened;
+     * this path sets the value with the guard suppressed and loads the file exactly once.
+     */
+    void ApplyBakeFile(const String& file);
+
+    /** True when the component holds a brick pool with at least one slotted brick. */
+    bool IsBaked() const { return m_baked; }
 
     /**
-     * Creates or refreshes the shader texture from the L1 subset of the bake.
-     * Has to run on the render thread, because it creates GPU textures.
+     * Creates or refreshes the pool and indirection 3D textures from the loaded brick pool.
+     * Has to run on the render thread, because it creates GPU textures. The pool is uploaded
+     * before the indirection table: a frame that reads the table must already have the bricks it
+     * names.
      * @return False when there is nothing to upload.
      */
     bool EnsureShaderTextures();
 
-    const ProbeVolumeData& GetProbeData() const { return m_data; }
-
-    /** The slice stacked coefficient array, or null before EnsureShaderTextures. */
-    DataTexturePtr GetShaderTexture() const;
+    const ProbeBrickPool& GetBrickPool() const { return m_bricks; }
 
     /**
-     * Probe grid a bake would produce for the current box and spacing, capped per axis only.
+     * The box the loaded bake was traced in, and the transform that box is in (the bake's own, the
+     * identity for a box traced in world space). The probes are read through this box, never
+     * through Size and PositionOffset: those say what the next bake covers and can drift from the
+     * file - a box edited or fitted after the bake, a bake that grew Size and was cancelled - and
+     * mapping the grid through them slid every probe toward the box centre.
+     * @return False when no bake with a valid box is loaded.
+     */
+    bool GetBakedBox(Vec3& boxMin, Vec3& boxMax, Mat4& transform) const;
+
+    /**
+     * World bounds of what the volume lights: the baked box once a bake is loaded, the bounding box
+     * otherwise. Render jobs are assigned to a volume by this, so an object the bake covers gets
+     * its probes even when Size has since shrunk, and one outside it does not.
+     */
+    BoundingBox GetSampledBoundingBox();
+
+    /** The RGBA16F brick pool texture, or null before EnsureShaderTextures. */
+    DataTexturePtr GetPoolTexture() const { return m_poolTexture; }
+
+    /** The R32F brick indirection texture, or null before EnsureShaderTextures. */
+    DataTexturePtr GetIndirectionTexture() const { return m_indirectionTexture; }
+
+    /** The RGBA8 L1 texture, three slabs per slotted brick, or null before EnsureShaderTextures. */
+    DataTexturePtr GetL1Texture() const { return m_l1Texture; }
+
+    /**
+     * Probe grid a bake would produce: the box covered at exactly ProbeSpacing, rounded up to whole
+     * 8 probe bricks per axis (ProbeLatticeFor). ComputeBakeSize is the box that grid spans, which
+     * the bake grows Size to, so the spacing the shader interpolates is the one that was typed.
      *
-     * Whether it fits the chosen ProbeCapacity is a separate question, answered by ProbeGridFits:
-     * the bake refuses a grid that does not, instead of silently covering a smaller one.
+     * Whether a bake can hold it is a separate question, answered by ProbeGridFits: the bake refuses
+     * a grid that does not, instead of silently covering a coarser one.
      */
     UVec3 ComputeBakeResolution() const;
 
-    /** Largest texture side the selected ProbeCapacity allows, in texels. */
-    int ProbeCapacityTexels() const;
+    /** Box, in local units, the bake grid spans: ComputeBakeResolution times ProbeSpacing. */
+    Vec3 ComputeBakeSize() const;
 
-    /** True when the grid needs no more than the selected capacity on either texture side. */
+    /** MemoryBudget in bytes: the largest pool a bake of this volume may produce. */
+    size_t MemoryBudgetBytes() const;
+
+    /** True when the grid is within the probe count a bake can hold (MaxBakeProbes). */
     bool ProbeGridFits(const UVec3& resolution) const;
 
-    /** Grid a spacing produces: the box divided by it, rounded and clamped per axis. */
+    /** Grid a spacing produces over the current box, per ProbeLatticeFor. */
     UVec3 GridForSpacing(float spacing) const;
 
     /**
-     * Smallest spacing whose grid fits the selected capacity, or -1 when none does.
+     * Smallest spacing whose grid a bake can hold, or -1 when none does.
      *
-     * Bisected over GridForSpacing rather than estimated: the rounding and the per axis clamp make
-     * the grid a step function of the spacing, so an estimate recommends a value that still does
-     * not fit and the author ends up bisecting it by hand.
+     * Bisected over GridForSpacing rather than estimated: the ceiling and the round up to whole
+     * bricks make the grid a step function of the spacing, so an estimate recommends a value that
+     * still does not fit and the author ends up bisecting it by hand.
      */
     float SmallestFittingSpacing() const;
 
-    /**
-     * One line naming what does not fit and what to set instead.
-     *
-     * Either a larger capacity that would hold the grid, or - when no preset is large enough - the
-     * smallest ProbeSpacing that shrinks it into the selected one. Naming the number is the point:
-     * a warning that only says "over budget" leaves the author bisecting the spacing by hand.
-     */
+    /** One line naming what does not fit and the spacing that would. */
     String ProbeGridAdvice(const UVec3& resolution) const;
-
-    /** True when the uploaded texture carries the coverage layer; false means every probe has a
-     *  value and the shader treats the coverage as one. */
-    bool HasCoverageLayer() const { return m_coverageLayer; }
 
     /**
      * Bake file relative to the resource root, including the default it would be baked to.
-     * an empty BakeFile resolves to `LightProbes/<scene name>.pgi`, which is what the editor's
+     * An empty BakeFile resolves to `LightProbes/<scene name>.pbs`, which is what the editor's
      * Bake button writes and the pack step then finds.
      */
     String ResolveBakeFile();
@@ -148,6 +190,9 @@ namespace ToolKit
     void ParameterConstructor() override;
     void ParameterEventConstructor() override;
 
+    /** Drops the bake settings an older scene still carries, see RetiredProbeVolumeParams. */
+    XmlNode* DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent) override;
+
    private:
     void UpdateBoundingBoxCache();
 
@@ -166,34 +211,32 @@ namespace ToolKit
     /** Bake file, relative to the resource root. Empty means not baked. */
     TKDeclareParam(String, BakeFile);
 
-    /** Distance between neighbouring probes in world units; the probe grid follows from it. */
+    /**
+     * Distance between neighbouring probes, in the volume's local units (metres on an unscaled
+     * node). Kept exactly: a bake grows Size to a whole number of 8 probe bricks at this spacing
+     * rather than shrinking the spacing to fit the box.
+     */
     TKDeclareParam(float, ProbeSpacing);
 
     /**
-     * Radius, in cells, around the scene in which probes are traced.
+     * Distance from a surface, in world units, within which probes are traced and bricks are kept.
      *
      * Nothing samples a probe in open air directly: the shader interpolates for surfaces, and a
-     * surface sits within a cell diagonal of the probes it reads. So only the probes within this
-     * distance of some surface are traced; the rest are filled from their nearest traced neighbour
-     * and keep a zero in the validity mask, which is what keeps them out of the point view. Tracing
-     * every probe is what a bake spends its time on in an open scene. Zero traces every probe.
+     * surface reads the probes of the cell it is in. So only the probes this near some surface are
+     * traced; the rest are filled from their nearest traced neighbour, and a brick with none of them
+     * owns no pool memory. The bake never uses less than a cell diagonal, which is how far the
+     * probes a surface reads can be, so a small value is safe at any spacing. Zero traces every probe.
      */
-    TKDeclareParam(float, ProbeTraceRadius);
+    TKDeclareParam(float, ProbeTraceDistance);
 
     /**
-     * Largest texture side the target device allows, in texels.
+     * Largest brick pool a bake may produce, in megabytes.
      *
-     * The volume uploads as a 2D array of `res.x` by `res.y * res.z` texels, so a grid fits when
-     * both of those are within the device's largest texture side. Picking it by device class is
-     * what keeps a bake from being unusable on the machine it ships to: 2048 is the GL ES 3.0
-     * minimum, 4096 a typical phone, 8192 a high end one, 16384 a desktop GPU and 32768 the
-     * largest current desktop parts report.
-     *
-     * The bake does not scale a grid down to fit. A grid over this is refused, with the spacing
-     * that would fit, because a bake that quietly covers less than it says is what makes the
-     * lighting wrong in a way nobody can see from the settings.
+     * Checked before anything is traced, against exactly the bricks the pool will keep (those near a
+     * surface), so a bake over it is refused in seconds with the number it needs instead of running
+     * and producing a volume the target cannot hold.
      */
-    TKDeclareParam(MultiChoiceVariant, ProbeCapacity);
+    TKDeclareParam(float, MemoryBudget);
 
     /** Paths traced per probe. More is smoother and slower. */
     TKDeclareParam(int, BakeSamples);
@@ -201,21 +244,15 @@ namespace ToolKit
     /** Surface bounces per path. */
     TKDeclareParam(int, BakeBounces);
 
-    /** Sampling seed, so the same settings reproduce the same bake. */
-    TKDeclareParam(int, BakeSeed);
-
     /** Grid relaxation passes after tracing; 0 keeps the raw samples. */
     TKDeclareParam(int, BakeDenoise);
 
     /**
-     * How much a probe that sees less than its neighbours do dims what it holds, 0 to 1; 0 keeps the
-     * measurement.
-     *
-     * A contact term, not physics: the surface next to a probe is usually more enclosed than the
-     * probe is, and a grid this coarse can not tell. Relative to the neighbouring probes, so a room
-     * whose probes are all equally enclosed keeps the light its bake measured. See ProbeLeakParams.
+     * Finer levels the bake may add where the lattice reads a surface wrong, each a third of the
+     * spacing above it: 3 takes a 2.7 m spacing down to 0.1 m around detail. 0 bakes the lattice
+     * alone. Every level traces its candidate regions again, so it costs bake time.
      */
-    TKDeclareParam(float, BakeVisibility);
+    TKDeclareParam(int, RefineLevels);
 
     /** Fits Size and PositionOffset to the scene bounds. Also on the LightProbe entity. */
     TKDeclareParam(VariantCallback, FitToScene);
@@ -223,28 +260,15 @@ namespace ToolKit
     TKDeclareParam(float, Intensity);
     TKDeclareParam(float, AmbientOcclusionStrength);
 
-    /**
-     * Shifts the probe lookup along the surface normal before sampling, in cells.
-     *
-     * The trilinear filter reaches one cell past the sample point, so a surface next to a wall
-     * reads the probes on the far side of it. Moving the lookup into the side the pixel belongs to
-     * keeps that footprint on one side; a wall of thickness t over a spacing s leaks about
-     * max(0, 1 - t / s - scale) of the far side. Half a cell clears a wall half a cell thick, a
-     * paper thin one needs a full cell.
-     *
-     * The scale is in cells, so the same value costs centimetres on a fine volume and metres on a
-     * coarse one: keep a far field volume at half a cell. Zero reproduces the unshifted lookup.
-     */
-    TKDeclareParam(float, NormalOffset);
 
     bool m_spatialCachesInvalidated = true;
 
    private:
     BoundingBox m_boundingBoxCache;
-    ProbeVolumeData m_data;
+    ProbeBrickPool m_bricks;
 
     /**
-     * The BakeFile value the coefficients in m_data were read from.
+     * The BakeFile value the brick pool in m_bricks was read from.
      *
      * A parameter setter fires its callbacks whether or not the value changed, and a LightProbe
      * entity mirrors every one of its parameters into this component on any edit - so the BakeFile
@@ -253,12 +277,15 @@ namespace ToolKit
      */
     String m_loadedBakeFile;
 
-    /** Channel major L1 storage: array layer k holds component k of coefficients 0..3. */
-    DataTexturePtr m_shTexture;
-    bool m_texturesValid = false;
+    /** Set while ApplyBakeFile writes the new path, so the BakeFile callback does not load it. */
+    bool m_suppressBakeFileReload = false;
 
-    /** True when the uploaded texture has the fourth, coverage, layer; see HasCoverageLayer. */
-    bool m_coverageLayer = false;
+    /** Pool first, then the indirection that addresses it; see EnsureShaderTextures. */
+    DataTexturePtr m_poolTexture;
+    DataTexturePtr m_indirectionTexture;
+    DataTexturePtr m_l1Texture;
+    bool m_texturesValid = false;
+    bool m_baked         = false;
     bool m_initialized   = false;
   };
 

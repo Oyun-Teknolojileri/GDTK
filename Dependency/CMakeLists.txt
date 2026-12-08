@@ -32,6 +32,10 @@ if(ANDROID)
     set(ZSTD_BUILD_STATIC ON)
     set(ZSTD_BUILD_SHARED OFF)
     set(ZSTD_BUILD_PROGRAMS OFF)
+    # minizip-ng fetches zstd from its floating "release" branch. zstd 1.6.0 changed its CMake export
+    # sets and fails the generate step next to minizip, so the fetch is pinned to the last release
+    # that builds here.
+    set(ZSTD_TAG v1.5.7)
     set(BUILD_SHARED_LIBS OFF)
     set(MZ_ZLIB OFF)
     set(MZ_BZIP2 OFF)
@@ -83,6 +87,10 @@ if(EMSCRIPTEN)
     set(ZSTD_BUILD_STATIC ON)
     set(ZSTD_BUILD_SHARED OFF)
     set(ZSTD_BUILD_PROGRAMS OFF)
+    # minizip-ng fetches zstd from its floating "release" branch. zstd 1.6.0 changed its CMake export
+    # sets and fails the generate step next to minizip, so the fetch is pinned to the last release
+    # that builds here.
+    set(ZSTD_TAG v1.5.7)
     set(BUILD_SHARED_LIBS OFF)
     set(MZ_ZLIB OFF)
     set(MZ_BZIP2 OFF)

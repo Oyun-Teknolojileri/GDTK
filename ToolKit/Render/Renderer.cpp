@@ -16,6 +16,7 @@
 #include "ForwardSceneRenderPath.h"
 #include "Framebuffer.h"
 #include "GradientSky.h"
+#include "LightmapComponent.h"
 #include "Logger.h"
 #include "Material.h"
 #include "MathUtil.h"
@@ -42,6 +43,12 @@
 namespace ToolKit
 {
 
+  namespace
+  {
+    /** Share of the baked directional (L1) probe term the lookup applies: all of it. */
+    constexpr float FullProbeDirectional = 1.0f;
+  } // namespace
+
   Renderer::Renderer()
   {
     m_activePointLightIndices.fill(-1);
@@ -62,7 +69,8 @@ namespace ToolKit
   void Renderer::EndRenderFrame()
   {
     SetAmbientOcclusionTexture(nullptr);
-    m_sky = nullptr;
+    m_sky               = nullptr;
+    m_lightmapIntensity = 1.0f;
 
     for (const auto& pair : m_drawnFrameBufferStats)
     {
@@ -105,7 +113,7 @@ namespace ToolKit
     String renderer = m_backend->GetBackendRendererString();
     GetLogger()->Log(String("Graphics Card ") + renderer);
 
-    // The forward shader declares samplers up to slot 14 while GL ES 3.0 only guarantees 16 units,
+    // The forward shader declares samplers up to slot 16 while GL ES 3.0 only guarantees 16 per stage,
     // and the probe grid stacks its z slices into a texture that can outgrow the device's largest
     // 2D texture. Logging both makes the budget of the target visible on the device itself, which
     // is the only place the mobile numbers can be read. This goes through Log() rather than TK_LOG
@@ -434,6 +442,7 @@ namespace ToolKit
   }
 
   void Renderer::SetInstanceData(const TexturePtr& data) { m_instanceData = data; }
+
   void Renderer::RenderWithProgramFromMaterial(const RenderJobArray& jobs)
   {
     TK_PROFILE_FUNCTION();
@@ -542,8 +551,8 @@ namespace ToolKit
     // of one reads nothing. The image is copied with a draw instead - what the blit used to be for.
     for (int atc : attachments)
     {
-      using Attachment   = Framebuffer::Attachment;
-      Attachment atcEnum = (Attachment) ((int) Attachment::ColorAttachment0 + atc);
+      using Attachment      = Framebuffer::Attachment;
+      Attachment atcEnum    = (Attachment) ((int) Attachment::ColorAttachment0 + atc);
 
       RenderTargetPtr srcRt = source->GetColorAttachment(atcEnum);
       if (srcRt == nullptr)
@@ -951,8 +960,8 @@ namespace ToolKit
     SpotLightCache& spotCache   = m_globalGpuBuffers->spotLightBuffer;
     PointLightCache& pointCache = m_globalGpuBuffers->pointLighBuffer;
 
-    bool pointDirty = false;
-    bool spotDirty  = false;
+    bool pointDirty             = false;
+    bool spotDirty              = false;
 
     for (Light* light : lights)
     {
@@ -1098,7 +1107,7 @@ namespace ToolKit
     m_iblRotation          = Mat4(1.0f);
     m_secondaryIblRotation = Mat4(1.0f);
 
-    bool anyIbl = false;
+    bool anyIbl            = false;
 
     // --- Sky (global fallback) ---
     if (m_sky != nullptr)
@@ -1206,47 +1215,83 @@ namespace ToolKit
     m_drawCommand.SetProbeVolumeEnabled(false);
     m_drawCommand.SetProbeVolumeIntensity(0.0f);
     m_drawCommand.SetProbeVolumeAmbientOcclusion(1.0f);
-    m_drawCommand.SetProbeVolumeCoverage(false);
+    m_drawCommand.SetProbeVolumeDirectional(0.0f);
 
     LightProbeVolumeComponent* probeComp = job.ProbeVolume;
     if (probeComp != nullptr && probeComp->EnsureShaderTextures())
     {
-      const int slot     = m_currentProgram->GetTextureSlot("s_probeSH");
-      DataTexturePtr tex = probeComp->GetShaderTexture();
+      const int poolSlot            = m_currentProgram->GetTextureSlot("s_probePool");
+      const int indirectionSlot     = m_currentProgram->GetTextureSlot("s_probeIndirection");
+      const int l1Slot              = m_currentProgram->GetTextureSlot("s_probeL1");
+      DataTexturePtr poolTexture    = probeComp->GetPoolTexture();
+      DataTexturePtr indirectionTex = probeComp->GetIndirectionTexture();
+      DataTexturePtr l1Texture      = probeComp->GetL1Texture();
 
-      if (slot != -1 && tex != nullptr)
+      if (poolSlot != -1 && indirectionSlot != -1 && l1Slot != -1 && poolTexture != nullptr &&
+          indirectionTex != nullptr && l1Texture != nullptr)
       {
-        SetTexture((ubyte) slot, tex);
+        // Pool first, then the table that addresses it: a frame that reads the indirection with a
+        // new slot list must already have the bricks those slots name.
+        SetTexture((ubyte) poolSlot, poolTexture);
+        SetTexture((ubyte) l1Slot, l1Texture);
+        SetTexture((ubyte) indirectionSlot, indirectionTex);
 
-        const ProbeVolumeData& data = probeComp->GetProbeData();
-        const Vec3 half             = probeComp->GetSizeVal() * 0.5f;
+        const ProbeBrickPool& bricks = probeComp->GetBrickPool();
+        const Vec3 half              = probeComp->GetSizeVal() * 0.5f;
 
         if (!m_loggedProbeBinding)
         {
           m_loggedProbeBinding = true;
           GetLogger()->Log(LogType::Memo,
-                           "Light probe volume: bound %ux%ux%u probes to slot %d.",
-                           data.resolution.x,
-                           data.resolution.y,
-                           data.resolution.z,
-                           slot);
+                           "Light probe volume: bound %ux%ux%u probes as %zu bricks to slots %d and "
+                           "%d.",
+                           bricks.probeGrid.x,
+                           bricks.probeGrid.y,
+                           bricks.probeGrid.z,
+                           bricks.SlottedBrickCount(),
+                           poolSlot,
+                           indirectionSlot);
         }
 
         m_drawCommand.SetProbeVolumeEnabled(true);
         m_drawCommand.SetProbeVolumeIntensity(probeComp->GetIntensityVal());
         m_drawCommand.SetProbeVolumeAmbientOcclusion(probeComp->GetAmbientOcclusionStrengthVal());
-        m_drawCommand.SetProbeVolumeCoverage(probeComp->HasCoverageLayer());
-        m_drawCommand.SetProbeVolumeMin(probeComp->GetPositionOffsetVal() - half);
-        m_drawCommand.SetProbeVolumeMax(probeComp->GetPositionOffsetVal() + half);
-        m_drawCommand.SetProbeVolumeResolution(Vec3(data.resolution), probeComp->GetNormalOffsetVal());
+        // The baked L1 term is always applied in full: reading the DC term alone lights a wall
+        // with an average that half sees the wall itself, so there is nothing to tune here.
+        m_drawCommand.SetProbeVolumeDirectional(FullProbeDirectional);
+        m_drawCommand.SetProbeVolumeResolution(Vec3(bricks.probeGrid));
 
-        // The bakes were traced in world space, so the box is the only thing that needs the
-        // volume transform: the coefficients are already oriented.
-        if (const EntityPtr& owner = probeComp->OwnerEntity())
+        // The grid is read in the box it was traced in, the same mapping the CPU lookup
+        // (SampleProbeBrickPoolCPU) and the bake's own analysis use. Size and PositionOffset only
+        // describe the next bake; a volume with no usable baked box falls back to them.
+        Vec3 bakedMin, bakedMax;
+        Mat4 bakedTransform;
+        if (probeComp->GetBakedBox(bakedMin, bakedMax, bakedTransform))
         {
-          m_drawCommand.SetProbeVolumeInverseTransform(
-              glm::inverse(owner->m_node->GetTransform(TransformationSpace::TS_WORLD)));
+          m_drawCommand.SetProbeVolumeMin(bakedMin);
+          m_drawCommand.SetProbeVolumeMax(bakedMax);
+          m_drawCommand.SetProbeVolumeInverseTransform(glm::inverse(bakedTransform));
         }
+        else
+        {
+          m_drawCommand.SetProbeVolumeMin(probeComp->GetPositionOffsetVal() - half);
+          m_drawCommand.SetProbeVolumeMax(probeComp->GetPositionOffsetVal() + half);
+          if (const EntityPtr& owner = probeComp->OwnerEntity())
+          {
+            m_drawCommand.SetProbeVolumeInverseTransform(
+                glm::inverse(owner->m_node->GetTransform(TransformationSpace::TS_WORLD)));
+          }
+        }
+      }
+    }
+
+    // Lightmap atlas. Unbound slots get the default black texture, and the per draw block tells the
+    // shader not to read it.
+    if (job.Lightmap != nullptr && job.Lightmap->GetAtlasTexture() != nullptr)
+    {
+      if (int slot = m_currentProgram->GetTextureSlot("s_lightmap"); slot != -1)
+      {
+        SetTexture((ubyte) slot, job.Lightmap->GetAtlasTexture());
       }
     }
 
@@ -1341,10 +1386,19 @@ namespace ToolKit
     // Instance base for a batched draw. A non instanced draw leaves the flag at zero and the
     // shader takes the model matrix from this block.
     ubo.animBlendFactorAndPad = Vec4(job.animData.animationBlendFactor, 0.0f, 0.0f, 0.0f);
-    ubo.instanceParams        = IVec4((int) m_batchFirstInstance,
-                               m_batchInstanceCount > 0 ? 1 : 0,
-                               0,
-                               0);
+    ubo.instanceParams        = IVec4((int) m_batchFirstInstance, m_batchInstanceCount > 0 ? 1 : 0, 0, 0);
+
+    // A lightmapped job carries its rectangle in the atlas; SetDataTextures bound the atlas itself.
+    if (job.Lightmap != nullptr && job.Lightmap->GetAtlasTexture() != nullptr)
+    {
+      ubo.lightmapScaleOffset = job.Lightmap->GetScaleOffsetVal();
+      ubo.lightmapParams      = Vec4(1.0f, job.Lightmap->GetIntensityVal() * m_lightmapIntensity, 0.0f, 0.0f);
+    }
+    else
+    {
+      ubo.lightmapScaleOffset = Vec4(1.0f, 1.0f, 0.0f, 0.0f);
+      ubo.lightmapParams      = Vec4(0.0f);
+    }
 
     m_globalGpuBuffers->perDrawBuffer.Invalidate();
     m_globalGpuBuffers->perDrawBuffer.Map();
@@ -1376,8 +1430,9 @@ namespace ToolKit
       return nullptr;
     }
 
+    const bool is3D    = viewType == ShaderResource::ViewType::Tex3D;
     const bool isArray = viewType == ShaderResource::ViewType::Tex2DArray;
-    TexturePtr& target = isArray ? m_defaultTexArray : m_defaultTex2D;
+    TexturePtr& target = is3D ? m_defaultTex3D : (isArray ? m_defaultTexArray : m_defaultTex2D);
     if (target == nullptr)
     {
       // Black opaque is what a sampler reads with nothing bound; matching that value keeps the
@@ -1385,7 +1440,8 @@ namespace ToolKit
       uint8 pixel[4] = {0, 0, 0, 255};
 
       TextureSettings settings;
-      settings.Target         = isArray ? GraphicTypes::Target2DArray : GraphicTypes::Target2D;
+      settings.Target =
+          is3D ? GraphicTypes::Target3D : (isArray ? GraphicTypes::Target2DArray : GraphicTypes::Target2D);
       settings.WarpS          = GraphicTypes::UVClampToEdge;
       settings.WarpT          = GraphicTypes::UVClampToEdge;
       settings.WarpR          = GraphicTypes::UVClampToEdge;
@@ -1395,9 +1451,10 @@ namespace ToolKit
       settings.Format         = GraphicTypes::FormatRGBA;
       settings.Type           = GraphicTypes::TypeUnsignedByte;
       settings.Layers         = isArray ? 1 : 0;
+      settings.Depth          = is3D ? 1 : 0;
 
-      DataTexturePtr tex = MakeNewPtr<DataTexture>();
-      tex->NativeConstruct(1, 1, settings, isArray ? "DefaultBlackArray" : "DefaultBlack");
+      DataTexturePtr tex      = MakeNewPtr<DataTexture>();
+      tex->NativeConstruct(1, 1, settings, is3D ? "DefaultBlack3D" : (isArray ? "DefaultBlackArray" : "DefaultBlack"));
       tex->Init(pixel);
       target = tex;
     }
@@ -1420,7 +1477,7 @@ namespace ToolKit
 
         // Name the program and its declared samplers: the slot alone says nothing about which
         // shader is over budget, and on a device this is the only clue the log carries.
-        String program = "unknown";
+        String program              = "unknown";
         if (m_currentProgram != nullptr && m_currentProgram->m_shaders.size() > 1 &&
             m_currentProgram->m_shaders[1] != nullptr)
         {
@@ -1512,24 +1569,27 @@ namespace ToolKit
     // a filter footprint far smaller than one output texel. That is what produced the mottled
     // ("cloudy") irradiance, and it also made every fetch pull a high resolution texel instead of a
     // cache resident mip. See Hdri::GenerateIrradianceCaches.
-    TextureSettings set = {GraphicTypes::TargetCubeMap,
-                           GraphicTypes::UVClampToEdge,
-                           GraphicTypes::UVClampToEdge,
-                           GraphicTypes::UVClampToEdge,
-                           GraphicTypes::SampleLinear,
-                           GraphicTypes::SampleLinear,
-                           GraphicTypes::FormatRGBA16F,
-                           GraphicTypes::FormatRGBA,
-                           GraphicTypes::TypeFloat,
-                           MsaaSampleCount::x0,
-                           0,
-                           true};
+    TextureSettings set = {
+        GraphicTypes::TargetCubeMap,
+        GraphicTypes::UVClampToEdge,
+        GraphicTypes::UVClampToEdge,
+        GraphicTypes::UVClampToEdge,
+        GraphicTypes::SampleLinear,
+        GraphicTypes::SampleLinear,
+        GraphicTypes::FormatRGBA16F,
+        GraphicTypes::FormatRGBA,
+        GraphicTypes::TypeFloat,
+        MsaaSampleCount::x0,
+        0,   // Layers
+        0,   // Depth (3D only)
+        true // GenerateMipMap: the prefilter samples every level
+    };
 
     // Assigning minFilter inside the brace list above would land it on WarpS: both are GraphicTypes,
     // so the mistake compiles. It left MinFilter at its UVRepeat default, i.e. GL_REPEAT on GL, which
     // is not a filter mode at all -- that made the cubemap texture incomplete and every textureLod
     // against it undefined.
-    set.MinFilter = minFilter;
+    set.MinFilter             = minFilter;
 
     RenderTargetPtr cubeMapRt = MakeNewPtr<RenderTarget>(size, size, set, "EquirectToCubeMapRT");
     cubeMapRt->Init();
@@ -1896,7 +1956,7 @@ namespace ToolKit
         // in roughness (RoughnessToLod in ibl.shader), so a level's roughness is its linear share of the
         // chain. The two are one rule: a level placed on a different curve would read back as a roughness
         // the material does not have, and a surface of roughness 0.044 would blur as if it were 0.086.
-        const float levelRough = (float) mip / (float) (mipMaps - 1);
+        const float levelRough                = (float) mip / (float) (mipMaps - 1);
 
         m_preFilterEnvMapBuffer.m_data.params = Vec4((float) mipSize, levelRough, 0.0f, 0.0f);
         m_preFilterEnvMapBuffer.Invalidate();

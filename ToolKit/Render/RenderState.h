@@ -74,7 +74,8 @@ namespace ToolKit
   {
     None,
     Mesh,
-    SkinMesh
+    SkinMesh,
+    LightmapMesh //!< Vertex plus a second uv set at location 6, see LightmapMesh.
   };
 
   /**

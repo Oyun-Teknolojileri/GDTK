@@ -8,6 +8,7 @@
 #include "ForwardSceneRenderPath.h"
 
 #include "GradientSky.h"
+#include "LightmapSettings.h"
 #include "Material.h"
 #include "MathUtil.h"
 #include "Mesh.h"
@@ -165,6 +166,10 @@ namespace ToolKit
 
     // Draw sky pass
     renderer->m_sky = m_sky;
+
+    const Scene* scene = m_params.Scene.get();
+    renderer->m_lightmapIntensity =
+        scene != nullptr && scene->m_lightmapSettings != nullptr ? scene->m_lightmapSettings->GetIntensityVal() : 1.0f;
     if (m_drawSky)
     {
       m_passArray.push_back(m_skyPass);
@@ -1453,7 +1458,7 @@ namespace ToolKit
           TKMixHash(m_params.Scene->GetCacheVersion(), Material::GetAssignmentRevision());
       const bool rebuild = version != m_jobCacheVersion;
 
-      if (rebuild)
+      const auto rebuildAll = [&]()
       {
         TK_PROFILE_SCOPE("SetPassParams: rebuild jobs");
 
@@ -1511,6 +1516,11 @@ namespace ToolKit
             }
           }
         }
+      };
+
+      if (rebuild)
+      {
+        rebuildAll();
       }
       else
       {
@@ -1617,9 +1627,11 @@ namespace ToolKit
 
           if (layoutChanged)
           {
-            // Fall back to a full rebuild by invalidating the version and recursing through the
-            // next frame: simpler than duplicating the build here, and rare.
-            m_jobCacheVersion = ~0ull;
+            // Rebuild everything now, not on the next frame: the dirty entities' cached jobs may point
+            // at meshes that are gone - a lightmap bake applied to two dozen entities releases their
+            // lightmapped mesh copies at once - and this frame draws from the cache right after this.
+            // Deferring it drew freed meshes for one frame and crashed the editor.
+            rebuildAll();
           }
         }
       }

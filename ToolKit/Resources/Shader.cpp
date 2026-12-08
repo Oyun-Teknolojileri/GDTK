@@ -32,8 +32,8 @@ namespace ToolKit
     /** The characters a regular expression counted as \s, so the manual scans see the same lines. */
     bool IsShaderSpace(char character)
     {
-      return character == ' ' || character == '\t' || character == '\n' || character == '\r' ||
-             character == '\f' || character == '\v';
+      return character == ' ' || character == '\t' || character == '\n' || character == '\r' || character == '\f' ||
+             character == '\v';
     }
 
     /**
@@ -53,7 +53,7 @@ namespace ToolKit
      */
     StringView ParseIncludeMarker(StringView line, bool& isEnd)
     {
-      isEnd = false;
+      isEnd      = false;
 
       size_t pos = 0;
       while (pos < line.size() && IsShaderSpace(line[pos]))
@@ -417,12 +417,12 @@ namespace ToolKit
     m_currentDefineValues[defineIndx].define  = defineIndx;
     m_currentDefineValues[defineIndx].variant = variantIndx;
 
-    m_currentVariantKey = VariantKey();
+    m_currentVariantKey                       = VariantKey();
 
     // Point at the variant when it is already compiled. When it is not, the program that uses it is
     // what brings it in: it restores the binary from the program cache, or EnsureVariantCompiled
     // compiles this one variant.
-    const auto handle = m_shaderVariantMap.find(m_currentVariantKey);
+    const auto handle                         = m_shaderVariantMap.find(m_currentVariantKey);
     if (handle != m_shaderVariantMap.end())
     {
       m_gpuData = handle->second;
@@ -496,6 +496,8 @@ namespace ToolKit
             res.viewType = ShaderResource::ViewType::Tex2DArray;
           else if (vt == "cube")
             res.viewType = ShaderResource::ViewType::TexCube;
+          else if (vt == "3d")
+            res.viewType = ShaderResource::ViewType::Tex3D;
         }
 
         m_resources.push_back(res);
@@ -555,8 +557,9 @@ namespace ToolKit
 #ifdef TK_VULKAN
       m_source.insert(0, "#version 450 core\n");
 #else
-      m_source.insert(0, "#version 300 es\nprecision highp sampler2D;\nprecision highp sampler2DArray;\n"
-                         "precision highp samplerCube;\n");
+      m_source.insert(0,
+                      "#version 300 es\nprecision highp sampler2D;\nprecision highp sampler2DArray;\n"
+                      "precision highp samplerCube;\nprecision highp sampler3D;\n");
 #endif
     }
 

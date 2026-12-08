@@ -59,7 +59,7 @@ namespace ToolKit
 
     // --- Probe volume (8 Vec4) ---
 
-    /** x: enabled, y: intensity, z: ambient occlusion strength, w: has a coverage layer */
+    /** x: enabled, y: intensity, z: ambient occlusion strength, w: reserved */
     Vec4 probeParams;
     Vec4 probeMin; /**< xyz: volume min (local space) */
     Vec4 probeMax; /**< xyz: volume max (local space) */
@@ -122,26 +122,18 @@ namespace ToolKit
 
     void SetProbeVolumeAmbientOcclusion(float strength) { probeParams.z = strength; }
 
-    /**
-     * True when the volume's texture carries the coverage layer.
-     *
-     * A volume with no walled off probe is uploaded as three layers instead of four and the shader
-     * reads the coverage as one; see probeGI.shader and LightProbeVolumeComponent::HasCoverageLayer.
-     */
-    void SetProbeVolumeCoverage(bool hasCoverage) { probeParams.w = hasCoverage ? 1.0f : 0.0f; }
+    /** How much of the probe pool's L1 term the lookup applies; 0 reads the DC term alone. */
+    void SetProbeVolumeDirectional(float strength) { probeParams.w = strength; }
 
     void SetProbeVolumeMin(const Vec3& minVal) { probeMin = Vec4(minVal, 0.0f); }
 
     void SetProbeVolumeMax(const Vec3& maxVal) { probeMax = Vec4(maxVal, 0.0f); }
 
     /**
-     * Probe count per axis. The free w carries the normal offset of the lookup, in cells, see
-     * LightProbeVolumeComponent::NormalOffset.
+     * Probe count per axis. The w channel is reserved and written as zero: it used to carry the
+     * lookup's normal offset, a knob the per tap side test replaced.
      */
-    void SetProbeVolumeResolution(const Vec3& resolution, float normalOffset = 0.0f)
-    {
-      probeRes = Vec4(resolution, normalOffset);
-    }
+    void SetProbeVolumeResolution(const Vec3& resolution) { probeRes = Vec4(resolution, 0.0f); }
 
     void SetProbeVolumeInverseTransform(const Mat4& m)
     {
@@ -235,6 +227,12 @@ namespace ToolKit
         The vertex shader then reads the model matrix of instance i from the instance
         texture at (firstInstance + gl_InstanceID) instead of from this block. */
     IVec4 instanceParams;
+
+    /** xy scale, zw offset from the mesh's lightmap square into the atlas. See LightmapComponent. */
+    Vec4 lightmapScaleOffset;
+
+    /** x: 1 when the draw is lightmapped, y: intensity, zw: unused. */
+    Vec4 lightmapParams;
   };
 
   typedef GpuBufferBase<PerDrawUboLayout> PerDrawUboBuffer;
@@ -444,8 +442,8 @@ namespace ToolKit
      *  carries a mip chain. */
     CubeMapPtr GenerateCubemapFrom2DTexture(TexturePtr texture,
                                             uint size,
-                                            float exposure                     = 1.0f,
-                                            GraphicTypes minfilter              = GraphicTypes::SampleLinearMipmapLinear);
+                                            float exposure         = 1.0f,
+                                            GraphicTypes minfilter = GraphicTypes::SampleLinearMipmapLinear);
 
     /**
      * Projects a cubemap to an 2d texture using equirectengular projection.
@@ -611,7 +609,17 @@ namespace ToolKit
     CameraPtr m_uiCamera      = nullptr;
     SkyBasePtr m_sky          = nullptr;
 
+    /** The scene's LightmapSettings::Intensity for the frame; scales every lightmapped draw. */
+    float m_lightmapIntensity = 1.0f;
+
     ShadingMode m_shadingMode = ShadingMode::None;
+
+    /**
+     * Paints the forward pass with the probe lattice level each pixel reads instead of shading it
+     * (a light probe volume's VisualiseDensity). Compiled in as its own shader variant, so it costs
+     * nothing while false. The editor sets it for the frames it renders and clears it after.
+     */
+    bool m_probeGIDensity     = false;
 
     /** Global gpu buffers for renderer. */
     GlobalGpuBuffers* m_globalGpuBuffers;
@@ -650,6 +658,7 @@ namespace ToolKit
     /** 1x1 black textures bound to a sampler slot a draw leaves empty; see GetDefaultTexture. */
     TexturePtr m_defaultTex2D     = nullptr;
     TexturePtr m_defaultTexArray  = nullptr;
+    TexturePtr m_defaultTex3D     = nullptr;
 
     /** Extra textures bound by Render(job) *after* BindPipeline so they survive the Vulkan
      * descriptor wipe in VulkanBackend::BindPipeline. Key is the shader-side sampler name
@@ -659,11 +668,11 @@ namespace ToolKit
     std::unordered_map<String, TexturePtr> m_postPipelineTextures;
 
     /** Instance table bound for a batched draw; see RenderBatch. */
-    TexturePtr m_instanceData      = nullptr;
+    TexturePtr m_instanceData = nullptr;
 
     /** .x = first instance of the current batch; 0 count means "not instanced". */
-    uint m_batchFirstInstance      = 0;
-    uint m_batchInstanceCount      = 1;
+    uint m_batchFirstInstance = 0;
+    uint m_batchInstanceCount = 1;
 
     /** One shot log that says the probe binding path ran, so a silent no-op is visible. */
     bool m_loggedProbeBinding = false;

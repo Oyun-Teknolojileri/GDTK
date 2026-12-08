@@ -9,6 +9,7 @@
 
 #include "Audio.h"
 #include "Image.h"
+#include "LightmapComponent.h"
 #include "Logger.h"
 #include "Material.h"
 #include "Mesh.h"
@@ -487,8 +488,8 @@ namespace ToolKit
     // Layers
     GetAllPaths(LayerPath(""));
 
-    // Light probe bakes. A .pgi is not a Resource: a component names it in a string parameter and
-    // ProbeVolume.cpp loads it, so none of the managers above reports it. Without this walk a
+    // Light probe bakes. A .pbs is not a Resource: a component names it in a string parameter and
+    // ProbeBrickPool.cpp loads it, so none of the managers above reports it. Without this walk a
     // published build keeps its scenes and silently loses its global illumination, because the
     // file they reference never enters the pak.
     for (auto& sceneEntry : GetSceneManager()->m_storage)
@@ -501,6 +502,22 @@ namespace ToolKit
 
       for (const EntityPtr& ntt : scene->GetEntities())
       {
+        // Lightmaps: same story, a .lmp named by the entities' LightmapComponent.
+        if (LightmapComponentPtr lightmap = ntt->GetComponent<LightmapComponent>())
+        {
+          if (!lightmap->GetBakeFileVal().empty())
+          {
+            String lightmapPath = lightmap->GetBakeFileVal();
+            if (!std::filesystem::path(lightmapPath).is_absolute())
+            {
+              lightmapPath = ConcatPaths({ResourcePath(), lightmapPath});
+            }
+
+            NormalizePathInplace(lightmapPath);
+            m_allPaths.insert(lightmapPath);
+          }
+        }
+
         LightProbeVolumeComponentPtr probe = ntt->GetComponent<LightProbeVolumeComponent>();
         if (probe == nullptr || probe->GetBakeFileVal().empty())
         {
@@ -570,9 +587,8 @@ namespace ToolKit
         // Only hand the window result over when this file was a compression candidate; nullptr means
         // "decide for yourself", and an empty vector means "tried and failed", which must not be
         // retried with a second multi second encode.
-        const std::vector<ubyte>* encoded = ShouldCompressForPack(paths[index])
-                                                ? &encodedWindow[index - begin]
-                                                : nullptr;
+        const std::vector<ubyte>* encoded =
+            ShouldCompressForPack(paths[index]) ? &encodedWindow[index - begin] : nullptr;
 
         if (!AddFileToZip(zFile, paths[index].c_str(), encoded))
         {
@@ -650,7 +666,7 @@ namespace ToolKit
       originalBytes = GetFileSize(filename);
 
       m_packStats.Encoded++;
-      m_packStats.InputBytes += originalBytes;
+      m_packStats.InputBytes  += originalBytes;
       m_packStats.OutputBytes += dataLength;
 
       TK_LOG("Packed compressed: %s (%llu -> %zu bytes)", filenameStr.c_str(), originalBytes, dataLength);
@@ -685,17 +701,8 @@ namespace ToolKit
     }
 
     // Compression level is -1 which is default, use 0 for no compression, 1 for best speed.
-    const int ret = zipOpenNewFileInZip64(zfile,
-                                          filenameStr.c_str(),
-                                          NULL,
-                                          NULL,
-                                          0,
-                                          NULL,
-                                          0,
-                                          NULL,
-                                          MZ_COMPRESS_METHOD_ZSTD,
-                                          -1,
-                                          0);
+    const int ret =
+        zipOpenNewFileInZip64(zfile, filenameStr.c_str(), NULL, NULL, 0, NULL, 0, NULL, MZ_COMPRESS_METHOD_ZSTD, -1, 0);
 
     if (ret != ZIP_OK)
     {
@@ -716,7 +723,7 @@ namespace ToolKit
 
   void FileManager::SetPackCompressionOptions(const TextureCompressionOptions& options)
   {
-    m_packCompression     = options;
+    m_packCompression        = options;
     m_compressTexturesInPack = true;
   }
 
@@ -781,9 +788,7 @@ namespace ToolKit
       add(material->GetMetallicRoughnessTextureVal());
     }
 
-    TK_LOG("Packing: %zu data texture path(s) known from %zu material(s).",
-           m_packDataTextures.size(),
-           materialCount);
+    TK_LOG("Packing: %zu data texture path(s) known from %zu material(s).", m_packDataTextures.size(), materialCount);
   }
 
   uint64 FileManager::GetFileSize(const String& filename)

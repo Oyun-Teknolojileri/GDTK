@@ -7,15 +7,24 @@
 
 #include "WorldSettingsWindow.h"
 
+#include "App.h"
 #include "CustomDataView.h"
+#include "EditorScene.h"
 #include "EditorTypes.h"
 #include "UI.h"
+
 #include <EngineSettings.h>
+#include <LightmapSettings.h>
 
 namespace ToolKit
 {
   namespace Editor
   {
+    namespace
+    {
+      /** Empty space under the last section, in pixels. */
+      constexpr float BottomPadding = 20.0f;
+    } // namespace
 
     TKDefineClass(WorldSettingsWindow, Window);
 
@@ -352,10 +361,118 @@ namespace ToolKit
         }
       }
 
+      if (ShowSection("Lightmap"))
+      {
+        // Its own ID scope: the parameter widgets take the parameter name as their label, and the
+        // lightmap "Intensity" collided with the SSR one in this window.
+        ImGui::PushID("Lightmap");
+        ShowLightmapSection();
+        ImGui::PopID();
+      }
+
         ImGui::EndChild();
       }
 
       ImGui::End();
+    }
+
+    void WorldSettingsWindow::ShowLightmapSection()
+    {
+      EditorScenePtr scene = GetApp()->GetCurrentScene();
+      if (scene == nullptr || scene->m_lightmapSettings == nullptr)
+      {
+        ImGui::TextDisabled("No scene.");
+        return;
+      }
+
+      // The scene's own bake settings, saved with the scene. What each entity got from the last bake
+      // stays on its LightmapComponent.
+      LightmapSettingsPtr settings = scene->m_lightmapSettings;
+      LightmapBaker& baker         = GetApp()->m_lightmapBaker;
+      const bool baking            = baker.IsBaking();
+
+      // An empty BakeFile means Lightmaps/<scene>.lmp. Once the scene has a file, the field is filled with
+      // that path, so it shows where the bake goes instead of an empty box.
+      if (settings->GetBakeFileVal().empty() && !scene->GetFile().empty())
+      {
+        settings->SetBakeFileVal(settings->ResolveBakeFile(scene.get()));
+      }
+
+      ImGui::BeginDisabled(baking);
+      CustomDataView::ShowVariant(&settings->ParamTexelsPerUnit(), nullptr);
+      CustomDataView::ShowVariant(&settings->ParamAtlasSize(), nullptr);
+      CustomDataView::ShowVariant(&settings->ParamMaxAtlases(), nullptr);
+      CustomDataView::ShowVariant(&settings->ParamBakeSamples(), nullptr);
+      CustomDataView::ShowVariant(&settings->ParamBakeBounces(), nullptr);
+      CustomDataView::ShowVariant(&settings->ParamBakeDenoise(), nullptr);
+      CustomDataView::ShowVariant(&settings->ParamBakeFile(), nullptr);
+      UI::AddTooltipToLastItem("Relative to Resources. Empty writes Lightmaps/<scene>.lmp.");
+      ImGui::EndDisabled();
+
+      // Live: it scales the baked light every frame, so it stays editable during a bake too.
+      CustomDataView::ShowVariant(&settings->ParamIntensity(), nullptr);
+
+      ImGui::BeginDisabled(baking);
+      CustomDataView::ShowVariant(&settings->ParamBakeOnGpu(), nullptr);
+      ImGui::EndDisabled();
+
+      // The same controls as the probe volume's bake: a bar while it runs, centred buttons around it.
+      if (baking)
+      {
+        ImGui::ProgressBar(baker.GetProgress(), ImVec2(-1.0f, 0.0f), nullptr);
+        ImGui::TextWrapped("%s", baker.GetStatus().c_str());
+
+        if (UI::BeginCenteredTextButton("Cancel", "CancelLightmapBake"))
+        {
+          baker.RequestCancel();
+        }
+        UI::EndCenteredTextButton();
+      }
+      else
+      {
+        // Bake and Clear side by side, the pair centred in the section.
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const float bakeWidth   = ImGui::CalcTextSize("Bake").x + style.FramePadding.x * 2.0f;
+        const float clearWidth  = ImGui::CalcTextSize("Clear").x + style.FramePadding.x * 2.0f;
+        const float pairWidth   = bakeWidth + style.ItemSpacing.x + clearWidth;
+        const float available   = ImGui::GetContentRegionAvail().x;
+        if (available > pairWidth)
+        {
+          ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available - pairWidth) * 0.5f);
+        }
+
+        if (ImGui::Button("Bake##StartLightmapBake"))
+        {
+          baker.RequestBake(scene);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Clear##ClearLightmapBake"))
+        {
+          ImGui::OpenPopup("Clear Lightmaps##lightmap");
+        }
+        UI::AddTooltipToLastItem("Unlinks every entity from its lightmap and deletes the bake file.");
+
+        if (ImGui::BeginPopupModal("Clear Lightmaps##lightmap", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+          ImGui::TextUnformatted("Unlink every entity from its lightmap and delete the bake file?");
+          if (ImGui::Button("OK##confirm"))
+          {
+            baker.ClearBake(scene);
+            ImGui::CloseCurrentPopup();
+          }
+          ImGui::SameLine();
+          if (ImGui::Button("Cancel##confirm"))
+          {
+            ImGui::CloseCurrentPopup();
+          }
+          ImGui::EndPopup();
+        }
+
+        ImGui::TextWrapped("%s", baker.GetStatus().c_str());
+      }
+
+      // The section is the last of the window; without the gap its last line sits on the bottom edge.
+      ImGui::Dummy(ImVec2(0.0f, BottomPadding));
     }
 
   } // namespace Editor

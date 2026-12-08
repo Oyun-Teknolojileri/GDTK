@@ -9,15 +9,16 @@
 
 #include <Entity.h>
 #include <LightProbe.h>
+#include <ProbeRefine.h>
 #include <Scene.h>
 #include <Threads.h>
 #include <ToolKit.h>
 
-#include <DebugNew.h>
-
 #include <cstdarg>
 #include <cstdio>
 #include <filesystem>
+
+#include <DebugNew.h>
 
 namespace ToolKit
 {
@@ -50,6 +51,7 @@ namespace ToolKit
       {
         m_bakeThread.join();
       }
+      m_gpuContext = nullptr;
     }
 
     ComponentPtr EditorLightProbeVolumeComponent::Copy(EntityPtr ntt) { return Super::Copy(ntt); }
@@ -58,8 +60,7 @@ namespace ToolKit
     {
       Super::ParameterConstructor();
 
-      std::weak_ptr<EditorLightProbeVolumeComponent> weakSelf =
-          Self<EditorLightProbeVolumeComponent>();
+      std::weak_ptr<EditorLightProbeVolumeComponent> weakSelf = Self<EditorLightProbeVolumeComponent>();
 
       Bake_Define(
           [weakSelf]() -> void
@@ -76,11 +77,7 @@ namespace ToolKit
 
       // The volume's own parameter group stays hidden, so EntityView draws these two by hand
       // inside the entity's Light Probe block.
-      VisualiseProbe_Define(false,
-                            LightProbeVolumeCategory.Name,
-                            LightProbeVolumeCategory.Priority,
-                            false,
-                            true);
+      VisualiseProbe_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
 
       VisualiseProbeSize_Define(0.05f,
                                 LightProbeVolumeCategory.Name,
@@ -89,11 +86,9 @@ namespace ToolKit
                                 true,
                                 {false, true, 0.001f, 10.0f, 0.01f});
 
-      VisualiseProbeStatus_Define(false,
-                                  LightProbeVolumeCategory.Name,
-                                  LightProbeVolumeCategory.Priority,
-                                  false,
-                                  true);
+      VisualiseProbeStatus_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
+
+      VisualiseDensity_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
     }
 
     void EditorLightProbeVolumeComponent::RequestBake()
@@ -115,15 +110,11 @@ namespace ToolKit
         return;
       }
 
-      // The bake traces world space radiance, so it gets the world box. A rotated node is the one
-      // case this does not represent exactly: the grid is traced axis aligned around the world
-      // bounds while the shader maps it back through the node's inverse transform.
-      const BoundingBox box  = GetBoundingBox();
       const UVec3 resolution = ComputeBakeResolution();
 
-      // A grid over the selected capacity is refused rather than scaled down: a bake that covers a
-      // coarser grid than the settings say is wrong in a way the author cannot see. The advice line
-      // names the capacity or the spacing that would fit, so nothing has to be bisected by hand.
+      // A grid a bake cannot hold is refused rather than scaled down: a bake that covers a coarser
+      // grid than the settings say is wrong in a way the author cannot see. The advice line names
+      // the spacing that would fit, so nothing has to be bisected by hand.
       if (!ProbeGridFits(resolution))
       {
         const String advice = ProbeGridAdvice(resolution);
@@ -134,28 +125,63 @@ namespace ToolKit
         return;
       }
 
+      // The spacing is kept as typed and the box grows to the grid it gives, around its own centre.
+      // The shader spreads the grid over Size, so this is what makes the probes it interpolates sit
+      // exactly ProbeSpacing apart. A box that already is that size is left as it is.
+      const Vec3 bakeSize = ComputeBakeSize();
+      if (glm::any(glm::greaterThan(glm::abs(bakeSize - GetSizeVal()), Vec3(1.0e-4f))))
+      {
+        TK_LOG("Light probe volume: grew Size from %.2f %.2f %.2f to %.2f %.2f %.2f, %ux%ux%u probes at "
+               "%.2f spacing.",
+               GetSizeVal().x,
+               GetSizeVal().y,
+               GetSizeVal().z,
+               bakeSize.x,
+               bakeSize.y,
+               bakeSize.z,
+               resolution.x,
+               resolution.y,
+               resolution.z,
+               GetProbeSpacingVal());
+        SetSizeVal(bakeSize);
+      }
+
+      // The bake traces world space radiance, so it gets the world box. A rotated node is the one
+      // case this does not represent exactly: the grid is traced axis aligned around the world
+      // bounds while the shader maps it back through the node's inverse transform.
+      const BoundingBox box       = GetBoundingBox();
+
       const String relativeFile   = ResolveBakeFile();
       const bool absoluteBakeFile = std::filesystem::path(relativeFile).is_absolute();
-      const String absoluteFile =
-          absoluteBakeFile ? relativeFile : ConcatPaths({ResourcePath(), relativeFile});
+      const String absoluteFile   = absoluteBakeFile ? relativeFile : ConcatPaths({ResourcePath(), relativeFile});
 
       LightProbeBake::BakeRequest request;
-      request.scene      = scene.get();
-      request.boxMin     = Vec3(box.min);
-      request.boxMax     = Vec3(box.max);
-      request.resolution = resolution;
-      request.samples    = GetBakeSamplesVal();
-      request.bounces    = GetBakeBouncesVal();
-      request.seed       = (uint) glm::max(GetBakeSeedVal(), 0);
+      request.scene             = scene.get();
+      request.boxMin            = Vec3(box.min);
+      request.boxMax            = Vec3(box.max);
+      request.resolution        = resolution;
+      request.samples           = GetBakeSamplesVal();
+      request.bounces           = GetBakeBouncesVal();
       request.denoiseIterations = glm::max(GetBakeDenoiseVal(), 0);
-      request.leak.visibilityStrength = glm::clamp(GetBakeVisibilityVal(), 0.0f, 1.0f);
-      request.traceRadius      = glm::max(GetProbeTraceRadiusVal(), 0.0f);
+      request.traceDistance     = glm::max(GetProbeTraceDistanceVal(), 0.0f);
+      request.memoryBudgetBytes = MemoryBudgetBytes();
 
       // L1: the runtime reads four coefficients, and a quadratic bake measured no visible
       // difference on top of them for a 2.25x larger file.
-      request.quality    = ProbeVolumeQuality::L1;
-      request.cancel     = &m_cancel;
-      request.onProgress = [this](float progress) -> void { m_progress = progress; };
+      request.quality           = ProbeVolumeQuality::L1;
+      request.cancel            = &m_cancel;
+      // The bar shows the step in flight and the status names it, so a bake with levels does not
+      // sit at a full bar while the levels trace: step 1 is the lattice, each level is a scan and a
+      // verification, and the last step writes the pool.
+      const int refineSteps     = glm::clamp(GetRefineLevelsVal(), 0, (int) ProbeBrickPool::MaxLevels);
+      const int totalSteps      = refineSteps > 0 ? 2 + 2 * refineSteps : 1;
+      const float spacing       = GetProbeSpacingVal();
+      request.onProgress        = [this, totalSteps, spacing](float progress) -> void
+      {
+        m_progress = progress;
+        std::lock_guard<std::mutex> lock(m_statusMutex);
+        m_status = Format("Step 1 of %d: lattice at %.2f m, %.0f%%", totalSteps, spacing, 100.0f * progress);
+      };
 
       // The snapshot is taken here, on the frame thread: BuildBakeScene reads engine objects, and
       // doing that from the bake thread raced the frame loop - the coefficients came back as NaN,
@@ -173,28 +199,131 @@ namespace ToolKit
       {
         std::lock_guard<std::mutex> lock(m_statusMutex);
         m_status = Format("Baking %ux%ux%u probes, %d samples, %d bounces...",
-                                resolution.x,
-                                resolution.y,
-                                resolution.z,
-                                request.samples,
-                                request.bounces);
+                          resolution.x,
+                          resolution.y,
+                          resolution.z,
+                          request.samples,
+                          request.bounces);
       }
 
-      m_progress = 0.0f;
-      m_cancel   = false;
-      m_baking   = true;
+      const int refineLevels = glm::clamp(GetRefineLevelsVal(), 0, (int) ProbeBrickPool::MaxLevels);
+
+      // The paths trace on the GPU when a Vulkan device or a GL 4.3 context can be had. The context
+      // is made here on the frame thread, which owns SDL's windows, and Create leaves the editor's own
+      // context current, so the worker's traces can make a GL one current for themselves.
+      m_gpuContext = nullptr;
+      {
+        auto context = std::make_unique<LightProbeBake::GpuBakeContext>();
+        String gpuError;
+        if (context->Create(gpuError))
+        {
+          m_gpuContext = std::move(context);
+          request.gpu  = m_gpuContext.get();
+        }
+        else
+        {
+          TK_WRN("Probe bake: %s Tracing on the CPU.", gpuError.c_str());
+        }
+      }
+
+      m_progress             = 0.0f;
+      m_cancel               = false;
+      m_baking               = true;
 
       // Joined by Update on the main thread, or by the destructor when the component dies first.
-      m_bakeThread = std::thread(
-          [this, snapshot, request, absoluteFile, resolution]() -> void
+      m_bakeThread           = std::thread(
+          [this, snapshot, request, absoluteFile, resolution, refineLevels]() -> void
           {
             LightProbeBake::BakeResult result;
-            const bool baked = LightProbeBake::TraceBakeScene(*snapshot, request, result);
+            bool baked         = LightProbeBake::TraceBakeScene(*snapshot, request, result);
+
+            // The levels: the regions the lattice reads wrong are traced again at a third of the
+            // spacing, level by level, with the bake's own samples, and kept as finer bricks.
+            size_t levelBricks = 0;
+            bool budgetCut     = false;
+
+            // MemoryBudget bounds the whole pool, the levels included: the base took its share
+            // when the trace checked it, and the levels get what is left. Nothing left means no
+            // level is traced at all - the base alone already fills the budget.
+            size_t levelBudget = 0;
+            if (request.memoryBudgetBytes > 0)
+            {
+              const size_t fitting = ProbeBrickPoolBricksWithin(request.memoryBudgetBytes);
+              levelBudget          = fitting > result.slottedBricks ? fitting - result.slottedBricks : 0;
+              budgetCut            = refineLevels > 0 && levelBudget == 0;
+            }
+
+            if (baked && refineLevels > 0 && !budgetCut && !m_cancel.load())
+            {
+              m_progress = 0.0f;
+
+              LightProbeBake::ProbeRefineParams refine;
+              refine.levels         = refineLevels;
+              refine.maxAddedBricks = levelBudget;
+              refine.split          = (int) ProbeBrickPool::LevelSplit;
+              refine.cancel         = &m_cancel;
+              const int steps       = 2 + 2 * refineLevels;
+              refine.onProgress     = [this, steps](const LightProbeBake::ProbeRefineProgress& progress) -> void
+              {
+                m_progress = progress.progress;
+
+                String step;
+                switch (progress.stage)
+                {
+                  case LightProbeBake::ProbeRefineStage::Scan:
+                    step = Format("Step %d of %d: level %d of %d at %.2f m, scanning %zu of %zu bricks, %.0f%%",
+                                  2 * progress.level,
+                                  steps,
+                                  progress.level,
+                                  progress.levels,
+                                  progress.spacing,
+                                  progress.done,
+                                  progress.total,
+                                  100.0f * progress.progress);
+                    break;
+                  case LightProbeBake::ProbeRefineStage::Verify:
+                    step = Format("Step %d of %d: level %d of %d at %.2f m, tracing region %zu of %zu, %.0f%%",
+                                  2 * progress.level + 1,
+                                  steps,
+                                  progress.level,
+                                  progress.levels,
+                                  progress.spacing,
+                                  glm::min(progress.done + 1, progress.total),
+                                  progress.total,
+                                  100.0f * progress.progress);
+                    break;
+                  case LightProbeBake::ProbeRefineStage::Write:
+                    step =
+                        Format("Step %d of %d: writing %zu level bricks into the pool", steps, steps, progress.total);
+                    break;
+                }
+
+                std::lock_guard<std::mutex> lock(m_statusMutex);
+                m_status = step;
+              };
+
+              ProbeBrickPool refined;
+              refine.output = &refined;
+
+              LightProbeBake::ProbeRefineReport report;
+              String refineError;
+              if (LightProbeBake::AnalyzeProbeRefinement(*snapshot, request, result, refine, report, refineError))
+              {
+                result.bricks = std::move(refined);
+                levelBricks   = report.addedBricks;
+                budgetCut     = report.budgetReached;
+              }
+              else
+              {
+                baked        = false;
+                result.error = refineError;
+              }
+            }
 
             bool saved = false;
             if (baked)
             {
-              saved = SaveProbeVolume(absoluteFile, result.data);
+              saved = SaveProbeBrickPool(absoluteFile, result.bricks);
             }
 
             std::lock_guard<std::mutex> lock(m_statusMutex);
@@ -213,19 +342,29 @@ namespace ToolKit
             }
             else
             {
-              m_status = Format("Baked %ux%ux%u probes in %.1f s (%u traced, %u filled).",
-                                      resolution.x,
-                                      resolution.y,
-                                      resolution.z,
-                                      result.seconds,
-                                      result.validProbes,
-                                      result.filledProbes);
+              m_status = Format("Baked %ux%ux%u probes in %.1f s (%u traced, %u filled, %u of %zu "
+                                "bricks slotted, %zu level bricks, %.1f of %.1f MB).",
+                                resolution.x,
+                                resolution.y,
+                                resolution.z,
+                                result.seconds,
+                                result.validProbes,
+                                result.filledProbes,
+                                result.slottedBricks,
+                                result.bricks.BrickCount(),
+                                levelBricks,
+                                (double) result.bricks.PoolBytes() / (1024.0 * 1024.0),
+                                (double) request.memoryBudgetBytes / (1024.0 * 1024.0));
+
+              if (budgetCut)
+              {
+                m_status += " The levels stopped at MemoryBudget; raise it to keep more of them.";
+              }
             }
 
             m_bakeSucceeded = baked && saved;
             m_baking        = false;
           });
-
     }
 
     void EditorLightProbeVolumeComponent::RequestCancelBake()
@@ -268,24 +407,18 @@ namespace ToolKit
       }
 
       m_bakeThread.join();
+      m_gpuContext = nullptr;
 
       if (!m_bakeSucceeded)
       {
         return;
       }
 
-      // Setting the path is what a hand authored volume does, and it runs the component's own
-      // reload path. A re-bake of the same file does not change the value, and the setter would
-      // not fire, so the load is called directly in that case - once, either way.
-      const String bakeFile = ResolveBakeFile();
-      if (GetBakeFileVal() != bakeFile)
-      {
-        SetBakeFileVal(bakeFile);
-      }
-      else
-      {
-        LoadBake();
-      }
+      // A finished bake is a new file on disk even when the path did not change. The BakeFile
+      // callback's path guard exists for the entity mirror traffic, so go through the path that
+      // suppresses it and loads the file exactly once; otherwise a re-bake of the same file kept
+      // the previous bake on screen until the scene was reopened.
+      ApplyBakeFile(ResolveBakeFile());
     }
 
   } // namespace Editor

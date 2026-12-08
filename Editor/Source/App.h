@@ -10,6 +10,7 @@
 #include "DynamicMenu.h"
 #include "EditorRenderer.h"
 #include "EditorTypes.h"
+#include "LightmapBaker.h"
 #include "SimulationWindow.h"
 #include "Thumbnail.h"
 #include "Workspace.h"
@@ -316,7 +317,14 @@ namespace ToolKit
       float m_rotateDelta = 15.0f;
       float m_scaleDelta  = 0.5f;
 
+      /**
+       * Bakes the current scene's lightmaps from its LightmapSettings. Ticked by Frame, shut down in
+       * Destroy while the engine is still alive.
+       */
+      LightmapBaker m_lightmapBaker;
+
      private:
+
       // Internal states.
       bool m_onQuit      = false;
       float m_deltaTime  = 0.0f;

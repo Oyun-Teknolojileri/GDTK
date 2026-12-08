@@ -160,6 +160,7 @@ namespace ToolKit
   typedef std::vector<ShaderPtr> ShaderPtrArray;
   typedef std::shared_ptr<class GpuProgram> GpuProgramPtr;
   typedef std::shared_ptr<class SkinMesh> SkinMeshPtr;
+  typedef std::shared_ptr<class LightmapMesh> LightmapMeshPtr;
   typedef std::shared_ptr<class Scene> ScenePtr;
   typedef std::weak_ptr<class Scene> SceneWeakPtr;
   typedef std::vector<MeshPtr> MeshPtrArray;
@@ -385,7 +386,8 @@ namespace ToolKit
     TypeHalfFloat,
     Target2D,
     TargetCubeMap,
-    Target2DArray
+    Target2DArray,
+    Target3D
   };
 
   /** MSAA sample count. Values represent actual sample counts used by the GPU. */

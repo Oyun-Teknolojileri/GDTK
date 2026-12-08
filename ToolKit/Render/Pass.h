@@ -141,6 +141,7 @@ namespace ToolKit
     EnvironmentComponent* EnvironmentVolume          = nullptr; //!< EnvironmentVolume effecting this entity, if any.
     EnvironmentComponent* SecondaryEnvironmentVolume = nullptr; //!< Secondary env volume for IBL blending.
     LightProbeVolumeComponent* ProbeVolume           = nullptr; //!< Baked probe volume containing this entity.
+    class LightmapComponent* Lightmap                = nullptr; //!< Baked lightmap, when Mesh is its lightmapped copy.
     bool ShadowCaster                                = true;    //!< Account in shadow map construction.
     bool frustumCulled                               = false;   //!< States that the job is culled by a camera.
     bool requireCullFlip = false; //!< Negative determinant in transform requires cull side flip.

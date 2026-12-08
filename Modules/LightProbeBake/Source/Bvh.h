@@ -43,32 +43,51 @@ namespace ToolKit
                     float tMax,
                     const std::vector<ubyte>* passing = nullptr) const;
 
+      /**
+       * True when some triangle comes within `distance` of `point`, by the true point to triangle
+       * distance. Every triangle counts, glass included: the question is whether a surface is near,
+       * not whether light gets through. Ray probes along a few directions answer it only for a
+       * surface they happen to cross - a lamp head sitting diagonally between the lattice lines is
+       * missed by all six axes.
+       */
+      bool AnyWithin(const Vec3& point, float distance) const;
+
+      /**
+       * Appends to `out` the index of every triangle whose bounds overlap the box. Conservative: a
+       * triangle whose bounds touch the box without the triangle itself reaching into it is listed
+       * too, and the caller rejects what it samples outside.
+       */
+      void TrianglesInBox(const Vec3& boxMin, const Vec3& boxMax, std::vector<uint>& out) const;
+
       const std::vector<Triangle>& Triangles() const { return m_triangles; }
 
       bool Empty() const { return m_triangles.empty(); }
 
       const Vec3& BoundsMin() const { return m_boundsMin; }
+
       const Vec3& BoundsMax() const { return m_boundsMax; }
 
-     private:
       struct Node
       {
-        Vec3 bmin        = Vec3(0.0f);
-        Vec3 bmax        = Vec3(0.0f);
-        /** Interior: index of the right child (left is nodeIndex + 1). Leaf: first triangle. */
-        uint first     = 0;
+        Vec3 bmin  = Vec3(0.0f);
+        Vec3 bmax  = Vec3(0.0f);
+        /** Interior: index of the right child (left is nodeIndex + 1). Leaf: first entry in Indices(). */
+        uint first = 0;
         /** Zero for an interior node. */
-        uint count     = 0;
+        uint count = 0;
       };
 
+      /** The flattened tree, depth first, root at 0. Read by the GPU tracer to mirror the traversal. */
+      const std::vector<Node>& Nodes() const { return m_nodes; }
+
+      /** Triangle index per leaf slot: a leaf covers Indices()[first, first + count). */
+      const std::vector<uint>& Indices() const { return m_indices; }
+
+     private:
       uint BuildNode(uint begin, uint end, int depth);
 
-      bool IntersectTriangle(uint triangle,
-                             const Vec3& origin,
-                             const Vec3& direction,
-                             float& t,
-                             float& u,
-                             float& v) const;
+      bool IntersectTriangle(uint triangle, const Vec3& origin, const Vec3& direction, float& t, float& u, float& v)
+          const;
 
       std::vector<Triangle> m_triangles;
 

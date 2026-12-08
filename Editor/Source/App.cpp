@@ -225,6 +225,9 @@ namespace ToolKit
 
     void App::Destroy()
     {
+      // The bake's job and GPU context have to go while the engine and SDL are alive.
+      m_lightmapBaker.Shutdown();
+
       // UI.
       DeleteWindows();
 
@@ -259,6 +262,9 @@ namespace ToolKit
     void App::Frame(float deltaTime)
     {
       m_deltaTime = deltaTime;
+
+      // A finished lightmap bake is applied to the scene here, on the frame thread.
+      m_lightmapBaker.Update();
 
       // Update Mods.
       ModManager::GetInstance()->Update(deltaTime);

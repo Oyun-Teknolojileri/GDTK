@@ -38,7 +38,8 @@ namespace
                               const void* pixels,
                               VkDeviceSize byteCount,
                               uint32_t layer,
-                              uint32_t mip)
+                              uint32_t mip,
+                              uint32_t depth = 1)
   {
     using namespace ToolKit;
     if (!pixels || byteCount == 0 || !vt || vt->image == VK_NULL_HANDLE)
@@ -58,7 +59,7 @@ namespace
     uint32_t h                    = std::max(1u, vt->extent.height >> mip);
 
     ctx->EnqueueGpuWork(
-        [staging, vt, srcLayout, layer, mip, w, h](VkCommandBuffer cb)
+        [staging, vt, srcLayout, layer, mip, w, h, depth](VkCommandBuffer cb)
         {
           VkImageMemoryBarrier toTransfer {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
           toTransfer.oldLayout                       = srcLayout;
@@ -89,7 +90,7 @@ namespace
           region.imageSubresource.mipLevel       = mip;
           region.imageSubresource.baseArrayLayer = layer;
           region.imageSubresource.layerCount     = 1;
-          region.imageExtent                     = {w, h, 1};
+          region.imageExtent                     = {w, h, depth};
           vkCmdCopyBufferToImage(cb, staging.handle, vt->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
           VkImageMemoryBarrier toRead = toTransfer;
@@ -161,6 +162,10 @@ namespace ToolKit
     if (m_dummy2DArrayTexture)
     {
       m_dummy2DArrayTexture.reset();
+    }
+    if (m_dummy3DTexture)
+    {
+      m_dummy3DTexture.reset();
     }
     DrainAllDeleters();
     if (m_timestampPool != VK_NULL_HANDLE && m_context && m_context->GetDevice() != VK_NULL_HANDLE)
@@ -413,6 +418,63 @@ namespace ToolKit
         });
     m_dummy2DArrayTexture->currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     UploadTexelData(m_context.get(), m_dummy2DArrayTexture.get(), &whitePixels, 4, 0, 0);
+
+    // 3D dummy, for a declared sampler3D whose slot is left unbound.
+    m_dummy3DTexture                = std::make_shared<VulkanTexture>();
+    m_dummy3DTexture->context       = m_context.get();
+    m_dummy3DTexture->format        = vkFormat;
+    m_dummy3DTexture->aspect        = VK_IMAGE_ASPECT_COLOR_BIT;
+    m_dummy3DTexture->extent        = {1, 1};
+    m_dummy3DTexture->depth         = 1;
+    m_dummy3DTexture->arrayLayers   = 1;
+    m_dummy3DTexture->mipLevels     = 1;
+    m_dummy3DTexture->isCubemap     = false;
+    m_dummy3DTexture->currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_dummy3DTexture->samples       = VK_SAMPLE_COUNT_1_BIT;
+
+    ci.imageType                    = VK_IMAGE_TYPE_3D;
+    ci.extent                       = {1, 1, 1};
+    vmaCreateImage(m_context->GetAllocator(),
+                   &ci,
+                   &aci,
+                   &m_dummy3DTexture->image,
+                   &m_dummy3DTexture->allocation,
+                   nullptr);
+
+    vci.image                       = m_dummy3DTexture->image;
+    vci.viewType                    = VK_IMAGE_VIEW_TYPE_3D;
+    vci.subresourceRange.layerCount = 1;
+    vkCreateImageView(m_context->GetDevice(), &vci, nullptr, &m_dummy3DTexture->view);
+
+    vkCreateSampler(m_context->GetDevice(), &sci, nullptr, &m_dummy3DTexture->sampler);
+
+    m_context->EnqueueGpuWork(
+        [img = m_dummy3DTexture->image](VkCommandBuffer cb)
+        {
+          VkImageMemoryBarrier b {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+          b.oldLayout                   = VK_IMAGE_LAYOUT_UNDEFINED;
+          b.newLayout                   = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+          b.srcQueueFamilyIndex         = VK_QUEUE_FAMILY_IGNORED;
+          b.dstQueueFamilyIndex         = VK_QUEUE_FAMILY_IGNORED;
+          b.image                       = img;
+          b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+          b.subresourceRange.levelCount = 1;
+          b.subresourceRange.layerCount = 1;
+          b.srcAccessMask               = 0;
+          b.dstAccessMask               = VK_ACCESS_SHADER_READ_BIT;
+          vkCmdPipelineBarrier(cb,
+                               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                               0,
+                               0,
+                               nullptr,
+                               0,
+                               nullptr,
+                               1,
+                               &b);
+        });
+    m_dummy3DTexture->currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    UploadTexelData(m_context.get(), m_dummy3DTexture.get(), &whitePixels, 4, 0, 0);
   }
 
   void VulkanBackend::InitBackend(const BackendInitParams& params)
@@ -1403,23 +1465,42 @@ namespace ToolKit
 
   // Fills the vertex-input portion of @p out for ToolKit's VertexLayout.
   // Locations: 0=pos(vec3) 1=norm(vec3) 2=tex(vec2) 3=tan(vec4) [SkinMesh: +4=bones, 5=weights]
+  // 6=lightmap uv (vec2): real for a LightmapMesh, a dummy for the other layouts.
   static void FillVertexInput(VertexLayout layout, VulkanPipelineDesc& out)
   {
+    if (layout == VertexLayout::LightmapMesh)
+    {
+      out.vertexStride   = sizeof(LightmapVertex);
+      out.attributeCount = 7;
+      out.attributes[0]  = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint) 0};
+      out.attributes[1]  = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint) 12};
+      out.attributes[2]  = {2, 0, VK_FORMAT_R32G32_SFLOAT, (uint) 24};
+      out.attributes[3]  = {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint) 32};
+      // Skinning locations, never read for this layout; see the hack note below.
+      out.attributes[4]  = {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
+      out.attributes[5]  = {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
+      out.attributes[6]  = {6, 0, VK_FORMAT_R32G32_SFLOAT, (uint) 48};
+      return;
+    }
+
     if (layout == VertexLayout::SkinMesh)
     {
       out.vertexStride   = sizeof(SkinVertex);
-      out.attributeCount = 6;
+      out.attributeCount = 7;
       out.attributes[0]  = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
       out.attributes[1]  = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12};
       out.attributes[2]  = {2, 0, VK_FORMAT_R32G32_SFLOAT, 24};
       out.attributes[3]  = {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32};
       out.attributes[4]  = {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 48};
       out.attributes[5]  = {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 64};
+      // The default vertex shader declares the lightmap uv for every draw; a mesh without one
+      // feeds it from the texture coordinates and the per draw block leaves the lightmap off.
+      out.attributes[6]  = {6, 0, VK_FORMAT_R32G32_SFLOAT, 24};
     }
     else // VertexLayout::Mesh (default) and VertexLayout::None fall back to plain Vertex.
     {
       out.vertexStride   = sizeof(Vertex);
-      out.attributeCount = 6;
+      out.attributeCount = 7;
       out.attributes[0]  = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
       out.attributes[1]  = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12};
       out.attributes[2]  = {2, 0, VK_FORMAT_R32G32_SFLOAT, 24};
@@ -1432,6 +1513,7 @@ namespace ToolKit
       // pointing safely at offset 0 (pos) to bypass the validation error.
       out.attributes[4]  = {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
       out.attributes[5]  = {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
+      out.attributes[6]  = {6, 0, VK_FORMAT_R32G32_SFLOAT, 24};
     }
   }
 
@@ -2132,6 +2214,8 @@ namespace ToolKit
 
     uint32_t arrayLayers            = 1;
     bool isCubemap                  = false;
+    bool is3D                       = false;
+    uint32_t depth                  = 1;
     VkImageViewType viewType        = VK_IMAGE_VIEW_TYPE_2D;
     VkImageCreateFlags imageFlags   = 0;
 
@@ -2150,6 +2234,11 @@ namespace ToolKit
       case GraphicTypes::Target2DArray:
         arrayLayers = (uint32_t) std::max(1, settings.Layers);
         viewType    = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        break;
+      case GraphicTypes::Target3D:
+        depth    = (uint32_t) std::max(1, settings.Depth);
+        viewType = VK_IMAGE_VIEW_TYPE_3D;
+        is3D     = true;
         break;
       default:
         TK_ERR("VulkanBackend::CreateTexture - unsupported target (%d)", (int) settings.Target);
@@ -2185,6 +2274,7 @@ namespace ToolKit
       data->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
 
     data->extent                           = {(uint32_t) tex->m_width, (uint32_t) tex->m_height};
+    data->depth                            = depth;
     data->arrayLayers                      = arrayLayers;
     const bool wantsMipChain               = !isDepth && settings.GenerateMipMap;
     data->mipLevels                        = wantsMipChain ? (uint32_t) tex->CalculateMipmapLevels() : 1u;
@@ -2194,6 +2284,10 @@ namespace ToolKit
     // MsaaSampleCount enum integer values match VK_SAMPLE_COUNT_*_BIT.
     VkSampleCountFlagBits requestedSamples = (VkSampleCountFlagBits) (uint32_t) settings.msaaCount;
     if (requestedSamples == 0)
+    {
+      requestedSamples = VK_SAMPLE_COUNT_1_BIT;
+    }
+    if (is3D && requestedSamples != VK_SAMPLE_COUNT_1_BIT)
     {
       requestedSamples = VK_SAMPLE_COUNT_1_BIT;
     }
@@ -2253,9 +2347,9 @@ namespace ToolKit
 
     VkImageCreateInfo imageInfo       = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     imageInfo.flags                   = imageFlags;
-    imageInfo.imageType               = VK_IMAGE_TYPE_2D;
+    imageInfo.imageType               = is3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     imageInfo.format                  = vkFormat;
-    imageInfo.extent                  = {data->extent.width, data->extent.height, 1};
+    imageInfo.extent                  = {(uint32_t) tex->m_width, (uint32_t) tex->m_height, depth};
     imageInfo.mipLevels               = data->mipLevels;
     imageInfo.arrayLayers             = data->arrayLayers;
     imageInfo.samples                 = data->samples;
@@ -2355,14 +2449,22 @@ namespace ToolKit
       const int bpp            = BytesOfFormat(tex->Settings().InternalFormat);
       const VkDeviceSize bytes = (VkDeviceSize) tex->m_width * tex->m_height * bpp;
 
-      // An array hands one contiguous block, layer 0 first; each layer is its own copy region.
-      const uint layers = tex->Settings().Target == GraphicTypes::Target2DArray
-                              ? (uint) std::max(1, tex->Settings().Layers)
-                              : 1u;
-      for (uint layer = 0; layer < layers; ++layer)
+      if (is3D)
       {
-        const ubyte* layerPixels = (const ubyte*) pixels + (size_t) layer * (size_t) bytes;
-        UploadTexelData(m_context.get(), data.get(), layerPixels, bytes, layer, 0);
+        // A 3D texture hands one contiguous volume, z slice major.
+        const VkDeviceSize volumeBytes = bytes * (VkDeviceSize) depth;
+        UploadTexelData(m_context.get(), data.get(), pixels, volumeBytes, 0, 0, depth);
+      }
+      else
+      {
+        // An array hands one contiguous block, layer 0 first; each layer is its own copy region.
+        const uint layers =
+            tex->Settings().Target == GraphicTypes::Target2DArray ? (uint) std::max(1, tex->Settings().Layers) : 1u;
+        for (uint layer = 0; layer < layers; ++layer)
+        {
+          const ubyte* layerPixels = (const ubyte*) pixels + (size_t) layer * (size_t) bytes;
+          UploadTexelData(m_context.get(), data.get(), layerPixels, bytes, layer, 0);
+        }
       }
     }
     else if (hasCubemapData)
@@ -2967,7 +3069,8 @@ namespace ToolKit
           const VulkanTexture* dummy = (res.viewType == ShaderResource::ViewType::TexCube) ? m_dummyCubeTexture.get()
                                        : (res.viewType == ShaderResource::ViewType::Tex2DArray)
                                            ? m_dummy2DArrayTexture.get()
-                                           : m_dummyTexture.get();
+                                       : (res.viewType == ShaderResource::ViewType::Tex3D) ? m_dummy3DTexture.get()
+                                                                                           : m_dummyTexture.get();
           r.view                     = dummy->view;
           r.sampler                  = dummy->sampler;
         }

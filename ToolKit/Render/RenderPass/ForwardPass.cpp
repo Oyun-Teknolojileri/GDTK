@@ -26,7 +26,7 @@ namespace ToolKit
     // The master switch wins over the filter setting: with nothing casting a shadow the whole
     // sampling path is dead code, and it is not free dead code - it is twelve of this shader's
     // twenty eight texture fetches and twenty of its eighty spill bytes on the reference phone.
-    m_shadowPCF = shadows->GetCastShadowVal() ? shadows->GetShadowPCFVal().GetValue<int>() : 0;
+    m_shadowPCF               = shadows->GetCastShadowVal() ? shadows->GetShadowPCFVal().GetValue<int>() : 0;
 
     m_programConfigMat        = GetMaterialManager()->GetCopyOfDefaultMaterial();
 
@@ -141,7 +141,7 @@ namespace ToolKit
     ShaderPtr frag     = m_programConfigMat->GetFragmentShaderVal();
     ShaderPtr vert     = m_programConfigMat->GetVertexShaderVal();
 
-    perObjectProgram = renderer->GetGpuProgramManager()->CreateProgram(vert, frag);
+    perObjectProgram   = renderer->GetGpuProgramManager()->CreateProgram(vert, frag);
 
     // The instanced variant differs only in the vertex shader define: the define is flipped on the shared
     // shader, the program is created (and cached under that state), and the define is put back so every
@@ -294,13 +294,18 @@ namespace ToolKit
       {
         return false;
       }
-      if (a.EnvironmentVolume != b.EnvironmentVolume ||
-          a.SecondaryEnvironmentVolume != b.SecondaryEnvironmentVolume ||
+      if (a.EnvironmentVolume != b.EnvironmentVolume || a.SecondaryEnvironmentVolume != b.SecondaryEnvironmentVolume ||
           a.ProbeVolume != b.ProbeVolume)
       {
         return false;
       }
       if (a.Material->IsShaderMaterial() || a.Mesh->IsSkinned())
+      {
+        return false;
+      }
+      // A lightmapped job reads its own rectangle of the atlas from the per draw block, which an
+      // instanced draw shares between all of its instances.
+      if (a.Lightmap != nullptr || b.Lightmap != nullptr)
       {
         return false;
       }
@@ -320,20 +325,20 @@ namespace ToolKit
   } // namespace
 
   void ForwardRenderPass::RenderOpaqueBatches(RenderData* renderData,
-                                               RenderJobItr begin,
-                                               RenderJobItr end,
-                                               GpuProgramPtr defaultGpuProgram)
+                                              RenderJobItr begin,
+                                              RenderJobItr end,
+                                              GpuProgramPtr defaultGpuProgram)
   {
     TK_PROFILE_FUNCTION();
 
-    Renderer* renderer    = GetRenderer();
+    Renderer* renderer   = GetRenderer();
     RenderJobArray& jobs = renderData->jobs;
     const int first      = int(begin - jobs.begin());
     const int last       = int(end - jobs.begin());
 
     // Runs of consecutive jobs that can share a draw. The jobs are sorted by material, so these
     // runs are long for the usual case of many objects of one type.
-    const bool mayBatch = GetEngineSettings().m_graphics->GetInstancedBatchingVal();
+    const bool mayBatch  = GetEngineSettings().m_graphics->GetInstancedBatchingVal();
 
     // Every draw the range produces, in the order the jobs are in. Batching is allowed to make a run of
     // them cheaper, never to move them: the order decides which surface wins where two of them meet at the
@@ -390,8 +395,8 @@ namespace ToolKit
 
         for (int k = 0; k < draw.count; k++)
         {
-          const Mat4& m     = jobs[draw.begin + k].WorldTransform;
-          const Mat4 normal = glm::transpose(glm::inverse(m));
+          const Mat4& m       = jobs[draw.begin + k].WorldTransform;
+          const Mat4 normal   = glm::transpose(glm::inverse(m));
           const uint instance = draw.firstInstance + (uint) k;
           float* out          = m_instanceData.data() + size_t(instance) * InstanceTexelsPerItem * 4;
 
@@ -419,7 +424,7 @@ namespace ToolKit
         settings.Format         = GraphicTypes::FormatRGBA;
         settings.Type           = GraphicTypes::TypeFloat;
 
-        m_instanceTable = MakeNewPtr<DataTexture>(InstanceTexWidth, rows, settings, "ForwardInstanceTable");
+        m_instanceTable         = MakeNewPtr<DataTexture>(InstanceTexWidth, rows, settings, "ForwardInstanceTable");
         m_instanceTable->Init(m_instanceData.data());
       }
       else
@@ -428,9 +433,7 @@ namespace ToolKit
       }
 
       renderer->SetInstanceData(m_instanceTable);
-
     }
-
 
     // The range is drawn in the order it is in, one draw per entry: a shared draw through the instanced
     // program and the table, a lone job through the per object one. Switching program instead of order is
@@ -469,12 +472,11 @@ namespace ToolKit
 
     // Same rule as the constructor, and it has to be re-derived every frame because the master
     // switch can turn the path off after the filter was already compiled in.
-    int shadowPCF = shadows->GetCastShadowVal() ? shadows->GetShadowPCFVal().GetValue<int>() : 0;
+    int shadowPCF                   = shadows->GetCastShadowVal() ? shadows->GetShadowPCFVal().GetValue<int>() : 0;
     if (shadowPCF != m_shadowPCF)
     {
       m_shadowPCF = shadowPCF;
       frag->SetDefine("ShadowPCF", std::to_string(m_shadowPCF));
-
     }
     const int cascadeBlend = shadows->GetCascadeBlendVal() ? 1 : 0;
     if (cascadeBlend != m_cascadeBlend)
@@ -490,7 +492,14 @@ namespace ToolKit
       frag->SetDefine("CastShadow", std::to_string(m_castShadow));
     }
 
-    Renderer* renderer = GetRenderer();
+    Renderer* renderer     = GetRenderer();
+
+    const int probeGIDensity = renderer->m_probeGIDensity ? 1 : 0;
+    if (probeGIDensity != m_probeGIDensity)
+    {
+      m_probeGIDensity = probeGIDensity;
+      frag->SetDefine("ProbeGIDensity", std::to_string(m_probeGIDensity));
+    }
 
     switch (renderer->m_shadingMode)
     {

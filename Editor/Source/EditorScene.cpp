@@ -146,6 +146,13 @@ namespace ToolKit
           if (XmlNode* scene = editorScene->first_node(XmlSceneElement.c_str()))
           {
             DeSerialize(fileInfo, scene);
+
+            // The snapshot is the scene's whole content, so the scene is loaded again. UnInit before the
+            // snapshot cleared the flag and only Load sets it; left false, AddEntity took every later
+            // entity for part of a load and never linked a prefab added at runtime - after a game plugin
+            // reload the game's spawned prefabs came up empty. Set after DeSerialize, which links the
+            // snapshot's own prefabs itself and would link them twice with the flag already set.
+            m_loaded = true;
             Init(false);
           }
         }

@@ -211,6 +211,10 @@ namespace ToolKit
     assert(GetComponent(component->Class()) == nullptr && "Component has already been added.");
     component->OwnerEntity(Self<Entity>());
     m_components.push_back(component);
+
+    // Render jobs are cached per entity and built from its components; a component added to a live
+    // entity (a lightmap applied by a bake, a mesh added in the editor) has to rebuild them.
+    InvalidateSpatialCaches();
   }
 
   MeshComponentPtr Entity::GetMeshComponent() const { return GetComponent<MeshComponent>(); }
@@ -225,6 +229,9 @@ namespace ToolKit
       {
         ComponentPtr cmp = m_components[i];
         m_components.erase(m_components.begin() + i);
+
+        // A cached render job may point into the removed component (a lightmapped mesh does).
+        InvalidateSpatialCaches();
         return cmp;
       }
     }

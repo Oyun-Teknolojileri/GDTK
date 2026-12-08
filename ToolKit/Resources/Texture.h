@@ -28,6 +28,7 @@ namespace ToolKit
     GraphicTypes Type           = GraphicTypes::TypeFloat;
     MsaaSampleCount msaaCount   = MsaaSampleCount::x0; //!< MSAA Render target is created if this is grater than x0.
     int Layers                  = 0;     //!< Number of layers that this texture have if this is a texture array.
+    int Depth                   = 0;     //!< Number of slices when Target is Target3D.
     bool GenerateMipMap         = false; //!< Generates mipmaps for the texture automatically.
     bool SwizzleAlphaToOne      = false; //!< Sets the alpha channel to 1.0 when sampled from the texture.
 
@@ -41,7 +42,8 @@ namespace ToolKit
       return Target == other.Target && WarpS == other.WarpS && WarpT == other.WarpT && WarpR == other.WarpR &&
              MinFilter == other.MinFilter && MagFilter == other.MagFilter && InternalFormat == other.InternalFormat &&
              Format == other.Format && Type == other.Type && msaaCount == other.msaaCount && Layers == other.Layers &&
-             GenerateMipMap == other.GenerateMipMap && SwizzleAlphaToOne == other.SwizzleAlphaToOne;
+             Depth == other.Depth && GenerateMipMap == other.GenerateMipMap &&
+             SwizzleAlphaToOne == other.SwizzleAlphaToOne;
     }
 
     bool operator!=(const TextureSettings& other) const { return !(*this == other); }
@@ -112,10 +114,10 @@ namespace ToolKit
 
    public:
     GpuResourceDataPtr m_gpuData;
-    int m_width       = 0;
-    int m_height      = 0;
-    uint8* m_image    = nullptr;
-    float* m_imagef   = nullptr;
+    int m_width                         = 0;
+    int m_height                        = 0;
+    uint8* m_image                      = nullptr;
+    float* m_imagef                     = nullptr;
 
     /** Block format of m_compressedLevels. None means the pixels live in m_image. */
     CompressedFormat m_compressedFormat = CompressedFormat::None;

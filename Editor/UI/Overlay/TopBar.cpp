@@ -17,8 +17,8 @@
 #include <Drawable.h>
 #include <GradientSky.h>
 #include <LightProbe.h>
-#include <ReflectionProbe.h>
 #include <Mesh.h>
+#include <ReflectionProbe.h>
 #include <Surface.h>
 
 namespace ToolKit

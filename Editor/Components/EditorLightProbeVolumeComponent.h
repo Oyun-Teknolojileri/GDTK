@@ -18,11 +18,12 @@
  * thread live here and the editor registers this subclass over the engine type.
  */
 
+#include <GpuPathTracer.h>
+#include <LightProbeBake.h>
 #include <LightProbeVolumeComponent.h>
 
-#include <LightProbeBake.h>
-
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -70,14 +71,21 @@ namespace ToolKit
       std::thread m_bakeThread;
       mutable std::mutex m_statusMutex;
 
+      /**
+       * GL 4.3 context the worker traces the probe paths on. Created and destroyed on the frame
+       * thread, because windows belong to it; each trace makes it current on the worker around
+       * itself. Without one the bake traces on the CPU.
+       */
+      std::unique_ptr<LightProbeBake::GpuBakeContext> m_gpuContext;
+
       std::atomic<bool> m_baking {false};
       std::atomic<bool> m_cancel {false};
       std::atomic<float> m_progress {0.0f};
 
       // Written by the worker, read on the main thread once m_baking turns false.
-      bool m_bakeSucceeded   = false;
-      String m_bakeFile      = "";
-      String m_status        = "Not baked.";
+      bool m_bakeSucceeded = false;
+      String m_bakeFile    = "";
+      String m_status      = "Not baked.";
 
      public:
       TKDeclareParam(VariantCallback, Bake);
@@ -103,6 +111,15 @@ namespace ToolKit
        * makes the view useful for judging the light rather than the grid.
        */
       TKDeclareParam(bool, VisualiseProbeStatus);
+
+      /**
+       * Paints the scene with the probe lattice level each pixel reads instead of lighting it: blue
+       * the base spacing, green, yellow and red each a third of the one before, grey where the
+       * volume gives no GI. Shows where the bake made the lattice dense. Applies to the whole
+       * viewport while any volume has it on, and is a shader variant of its own, so it costs
+       * nothing while off.
+       */
+      TKDeclareParam(bool, VisualiseDensity);
     };
 
     typedef std::shared_ptr<EditorLightProbeVolumeComponent> EditorLightProbeVolumeComponentPtr;

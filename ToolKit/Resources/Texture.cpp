@@ -22,10 +22,10 @@
 #include "Stats.h"
 #include "ToolKit.h"
 
+#include <glm/gtc/packing.hpp>
+
 #include <cstdlib>
 #include <cstring>
-
-#include <glm/gtc/packing.hpp>
 
 #include "DebugNew.h"
 
@@ -75,18 +75,21 @@ namespace ToolKit
 
   Texture::Texture()
   {
-    m_settings = {GraphicTypes::Target2D,
-                  GraphicTypes::UVRepeat,
-                  GraphicTypes::UVRepeat,
-                  GraphicTypes::UVRepeat,
-                  GraphicTypes::SampleLinearMipmapLinear,
-                  GraphicTypes::SampleLinear,
-                  GraphicTypes::FormatSRGB8_A8,
-                  GraphicTypes::FormatRGBA,
-                  GraphicTypes::TypeUnsignedByte,
-                  MsaaSampleCount::x0,
-                  -1,
-                  true};
+    m_settings = {
+        GraphicTypes::Target2D,
+        GraphicTypes::UVRepeat,
+        GraphicTypes::UVRepeat,
+        GraphicTypes::UVRepeat,
+        GraphicTypes::SampleLinearMipmapLinear,
+        GraphicTypes::SampleLinear,
+        GraphicTypes::FormatSRGB8_A8,
+        GraphicTypes::FormatRGBA,
+        GraphicTypes::TypeUnsignedByte,
+        MsaaSampleCount::x0,
+        -1,  // Layers
+        0,   // Depth (3D only)
+        true // GenerateMipMap
+    };
   }
 
   Texture::Texture(const String& file) : Texture() { SetFile(file); }
@@ -161,9 +164,9 @@ namespace ToolKit
       return;
     }
 
-    m_width       = info.Width;
-    m_height      = info.Height;
-    m_numChannels = info.HasAlpha ? 4 : 3;
+    m_width                 = info.Width;
+    m_height                = info.Height;
+    m_numChannels           = info.HasAlpha ? 4 : 3;
 
     // The backend answers with what it can upload. An empty list means plain RGBA8, which is what
     // the null backend of the tools answers, and Vulkan until it grows a compressed upload path.
@@ -280,6 +283,11 @@ namespace ToolKit
     {
       assert(m_settings.Layers > 0 && "Layer count must be greater than 0");
       Stats::RemoveVRAMUsageInBytes(gpuBytes * m_settings.Layers);
+    }
+    else if (m_settings.Target == GraphicTypes::Target3D)
+    {
+      assert(m_settings.Depth > 0 && "Depth must be greater than 0");
+      Stats::RemoveVRAMUsageInBytes(gpuBytes * m_settings.Depth);
     }
     else if (m_settings.Target == GraphicTypes::TargetCubeMap)
     {
@@ -463,7 +471,7 @@ namespace ToolKit
     m_image = static_cast<uint8*>(data);
     backend->CreateTexture(this);
     backend->ApplyTextureSettings(this);
-    m_image = nullptr; // DataTexture doesn't own the data
+    m_image         = nullptr; // DataTexture doesn't own the data
 
     // DataTexture doesn't own the data after this; the GPU does. Array targets account for every
     // layer, matching what Texture::UnInit subtracts for the same texture.
@@ -471,6 +479,10 @@ namespace ToolKit
     if (m_settings.Target == GraphicTypes::Target2DArray && m_settings.Layers > 0)
     {
       gpuBytes *= (uint64) m_settings.Layers;
+    }
+    else if (m_settings.Target == GraphicTypes::Target3D && m_settings.Depth > 0)
+    {
+      gpuBytes *= (uint64) m_settings.Depth;
     }
     Stats::AddVRAMUsageInBytes(gpuBytes);
 
@@ -503,6 +515,10 @@ namespace ToolKit
     if (m_settings.Target == GraphicTypes::Target2DArray && m_settings.Layers > 0)
     {
       gpuBytes *= (uint64) m_settings.Layers;
+    }
+    else if (m_settings.Target == GraphicTypes::Target3D && m_settings.Depth > 0)
+    {
+      gpuBytes *= (uint64) m_settings.Depth;
     }
     Stats::RemoveVRAMUsageInBytes(gpuBytes);
 
@@ -956,8 +972,8 @@ namespace ToolKit
     GenerateSpecularEnvCache(renderer);
 
     // Generate diffuse irradience cubemap images
-    int size         = glm::max(64, m_width / 32); // Smaller size for diffuse.
-    m_diffuseEnvMap  = renderer->GenerateDiffuseEnvMap(m_cubemap, size);
+    int size        = glm::max(64, m_width / 32); // Smaller size for diffuse.
+    m_diffuseEnvMap = renderer->GenerateDiffuseEnvMap(m_cubemap, size);
   }
 
   String Hdri::GenerateBakedEnvironmentFileBaseName()
@@ -1083,6 +1099,12 @@ namespace ToolKit
       assert(m_settings.Layers > 0 && "Layer count must be at least 1");
       backend->ApplyTextureSettings(this);
       Stats::AddVRAMUsageInBytes(pixelCount * BytesOfFormat(m_settings.InternalFormat) * m_settings.Layers);
+    }
+    else if (m_settings.Target == GraphicTypes::Target3D)
+    {
+      assert(m_settings.Depth > 0 && "Depth must be at least 1");
+      backend->ApplyTextureSettings(this);
+      Stats::AddVRAMUsageInBytes(pixelCount * BytesOfFormat(m_settings.InternalFormat) * m_settings.Depth);
     }
 
     m_initiated = true;

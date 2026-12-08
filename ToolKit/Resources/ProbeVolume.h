@@ -10,23 +10,20 @@
 /**
  * @file ProbeVolume.h
  *
- * Baked diffuse irradiance for a grid of light probes, and the file format it travels in.
+ * Dense grid of baked diffuse irradiance the baker produces, and the validity helpers that decide
+ * which probes carry a measurement.
  *
- * The data is consumed by the renderer (`s_probeSH`: one array layer per colour channel plus a
- * coverage layer, so a blocked probe can be dropped instead of read as black) and produced by
- * `Modules/LightProbeBake`. Both sides link this header, which is why the format lives in the
- * engine and not in the module.
+ * The runtime no longer samples this grid directly: `ProbeBrickPool` packs it into the sparse
+ * brick pool the forward pass reads, and that is the only probe path in the engine. The dense
+ * struct survives as the baker's working set, where a neighbourhood (fill, denoise, the six axis
+ * visibility rays) is much cheaper to walk on a regular grid than on a brick list.
  *
- * The grid is dense at runtime and sparse in the file. A probe is either traced or filled from its
- * nearest traced neighbour, so a filled probe carries a copy of that neighbour's coefficients: the
- * file leaves them out and `LoadProbeVolume` puts them back with `FillUntracedProbes`. A bake that
- * traced 780 of 2048 probes used to write 98 KB of coefficients; the traced ones are 37 KB, and
- * the grid that comes back is the same one, bit for bit.
- *
- * A copy only travels where the light can: the bake casts one ray to the neighbour it would copy
- * and, when a wall stands in between, records the probe as blocked and leaves it at zero. Handing a
- * probe inside a wall the sky-lit value from the other side of a face is what made walls glow from
- * the inside out.
+ * The grid is dense while it is baked and sparse in what a brick pays for: a probe is either
+ * traced or filled from its nearest traced neighbour, so a filled probe carries a copy of that
+ * neighbour's coefficients. A copy only travels where the light can: the bake casts one ray to the
+ * neighbour it would copy and, when a wall stands in between, records the probe as blocked and
+ * leaves it at zero. Handing a probe inside a wall the sky-lit value from the other side of a face
+ * is what made walls glow from the inside out.
  */
 
 #include "Types.h"
@@ -37,13 +34,13 @@ namespace ToolKit
   /**
    * Number of spherical harmonic coefficients stored per probe.
    *
-   * The value is also the number of coefficients the baker projects, so it is the enum's
-   * payload and not a separate flag.
+   * The brick pool uploads the first (DC) coefficient only; the enum still sizes the bake's rows,
+   * because the fill and the denoise pass work on all of them.
    */
   enum class ProbeVolumeQuality : uint8
   {
-    L1 = 4, //!< Y00, Y1-1, Y10, Y11. One RGBA16F texture at runtime.
-    L2 = 9  //!< The full quadratic set. Three RGBA16F textures at runtime.
+    L1 = 4, //!< Y00, Y1-1, Y10, Y11.
+    L2 = 9  //!< The full quadratic set.
   };
 
   /**
@@ -55,28 +52,15 @@ namespace ToolKit
    */
   struct TK_API ProbeVolumeData
   {
-    /**
-     * Bump when the binary layout below changes.
-     *
-     * 3 is the only layout this build reads: the traced coefficient rows, a bit per probe saying
-     * which probes those rows belong to, and a second mask saying which of the skipped probes the
-     * bake could not reach. An older file is refused with a message instead of migrated - a volume
-     * is cheap to bake again, and carrying retired readers through every change to the fill was the
-     * more expensive of the two.
-     */
-    static constexpr uint CurrentVersion = 3;
-
-    uint version = CurrentVersion;
-
-    /** Probes along x, y and z. Each axis has to be at least one. */
-    UVec3 resolution = UVec3(1);
+    /** Probes along x, y and z. Each axis has to be a whole number of 8 probe bricks. */
+    UVec3 resolution           = UVec3(1);
 
     /** World transform of the volume box. Rotation and scale are allowed. */
-    Mat4 transform = Mat4(1.0f);
+    Mat4 transform             = Mat4(1.0f);
 
     /** The box in the volume's local space. */
-    Vec3 boxMin = Vec3(0.0f);
-    Vec3 boxMax = Vec3(0.0f);
+    Vec3 boxMin                = Vec3(0.0f);
+    Vec3 boxMax                = Vec3(0.0f);
 
     ProbeVolumeQuality quality = ProbeVolumeQuality::L2;
 
@@ -85,9 +69,8 @@ namespace ToolKit
      * floats. Coefficients are already multiplied by the cosine convolution for their band
      * and divided by pi.
      *
-     * The renderer samples this densely, so a probe the bake did not trace carries the
-     * coefficients of its nearest traced neighbour and the array is always full. The file stores
-     * the traced rows only; see `valid`.
+     * The brick pool packs this densely while it is built, so a probe the bake did not trace
+     * carries the coefficients of its nearest traced neighbour and the array is always full.
      */
     std::vector<float> coefficients;
 
@@ -97,8 +80,8 @@ namespace ToolKit
      * coefficients, so the grid interpolates, and the mask is the record of which probes were
      * actually sampled.
      *
-     * This is also what the file stores of it, and what the editor's point view reads to leave the
-     * filled probes out of the drawing.
+     * A brick needs at least one traced probe to earn a pool slot; the rest of its probes can be
+     * filled. This is the mask the brick pool's sparsity is decided from.
      */
     std::vector<uint8> valid;
 
@@ -113,10 +96,23 @@ namespace ToolKit
      * the bake casts one ray to the neighbour it would copy and, when geometry stands between them,
      * records that here and leaves the probe alone.
      *
-     * Empty when the volume was not checked - a version 1 or 2 file, or a grid whose bake did not
-     * run the test. Every untraced probe is then filled, which is what those bakes meant.
+     * Empty when the volume was not checked. Every untraced probe is then filled, which is what a
+     * bake that did not run the test meant.
      */
     std::vector<uint8> blocked;
+
+    /**
+     * One entry per probe, non zero where the probe stands within the bake's trace distance of a
+     * surface - whether it was then traced, or dropped for being inside the geometry it is near.
+     *
+     * This is what decides the brick pool's sparsity: a brick with a surface probe is one a surface
+     * samples, so it earns a slot, and a brick with none is open air the pool leaves out. The bake
+     * knows it before it traces anything, which is what lets it hold a memory budget up front.
+     *
+     * Empty when the bake did not record it; the pool then falls back to the traced and blocked
+     * masks.
+     */
+    std::vector<uint8> surface;
 
     uint CoefficientCount() const { return (uint) quality; }
 
@@ -127,14 +123,14 @@ namespace ToolKit
      */
     size_t AllocatedBytes() const
     {
-      return coefficients.size() * sizeof(float) + valid.size() + blocked.size();
+      return coefficients.size() * sizeof(float) + valid.size() + blocked.size() + surface.size();
     }
 
     /**
      * Probes the mask marks as traced.
      *
      * A volume that carries no mask marks every probe traced, which is what a caller that never
-     * ran a sparse bake means and what the writer does with the mask it is given.
+     * ran a sparse bake means.
      */
     size_t TracedCount() const
     {
@@ -154,24 +150,15 @@ namespace ToolKit
 
       return traced;
     }
-
-    /** Bytes of one validity mask in the file: one bit per probe. The file carries two. */
-    size_t MaskBytes() const { return (ProbeCount() + 7) / 8; }
-
-    /** Bytes the file spends on this grid: the two masks and the traced coefficient rows. */
-    size_t StoredBytes() const
-    {
-      return 2 * MaskBytes() + TracedCount() * (size_t) CoefficientCount() * 3 * sizeof(float);
-    }
   };
 
   /** How a fill went: probes it could place, and why the rest stayed zero. */
   struct TK_API ProbeVolumeFill
   {
     /** Probes that took the coefficients of a traced neighbour. */
-    uint filled = 0;
+    uint filled     = 0;
     /** Probes left at zero because the shortest way to a traced probe crosses geometry. */
-    uint blocked = 0;
+    uint blocked    = 0;
     /** Probes left at zero because the grid holds no traced probe at all. */
     uint unfillable = 0;
   };
@@ -185,7 +172,7 @@ namespace ToolKit
    *
    * A traced probe maps to itself. The walk takes six steps out of every probe, so the distance is
    * the grid's own Manhattan distance and the first probe to reach a cell wins - which makes the map
-   * deterministic and the same on a bake and on a load of its file.
+   * deterministic across bakes of the same scene.
    *
    * This replaced a per probe search that expanded shell by shell around each filled probe: on a
    * `lightroom` bake at 0.1 m spacing, 193254 filled probes cost 7.5 seconds of the 8.8 the whole
@@ -202,10 +189,10 @@ namespace ToolKit
    * from every traced neighbour keeps its zeros: copying the sky-lit air from the far side of a
    * face is what made a wall glow from the inside out.
    *
-   * A filled probe keeps its zero in the mask, which is what makes the pass idempotent and lets the
-   * loader rebuild a file the writer left sparse. Every probe is an independent copy of a traced
-   * one, so the grid this produces does not depend on the order the probes are visited in - a bake
-   * and a load of the same file agree exactly.
+   * A filled probe keeps its zero in the mask, which makes the pass idempotent: the bake runs it
+   * once before packing the brick pool, and running it again changes nothing. Every probe is an
+   * independent copy of a traced one, so the grid this produces does not depend on the order the
+   * probes are visited in.
    *
    * @param data Grid to fill in place. Its coefficients and mask have to be dense and consistent;
    *             a volume that does not match those is left untouched.
@@ -213,23 +200,6 @@ namespace ToolKit
    *                own reasons does not pay for the walk twice. Null builds one here.
    * @return How many probes were filled and how many were left zero, by reason.
    */
-  TK_API ProbeVolumeFill FillUntracedProbes(ProbeVolumeData& data,
-                                            const std::vector<uint>* nearest = nullptr);
-
-  /**
-   * Writes the volume to `path` in the `.pgi` binary format.
-   *
-   * The coefficients of the probes the mask marks as filled are not written: they are a copy of a
-   * neighbour, and `LoadProbeVolume` puts them back.
-   *
-   * @return False when the file can not be opened or the data is inconsistent.
-   */
-  TK_API bool SaveProbeVolume(const String& path, const ProbeVolumeData& data);
-
-  /**
-   * Reads a volume written by SaveProbeVolume and fills the probes the file left out.
-   * @return False on a missing file, a bad magic or a version this build does not know.
-   */
-  TK_API bool LoadProbeVolume(const String& path, ProbeVolumeData& data);
+  TK_API ProbeVolumeFill FillUntracedProbes(ProbeVolumeData& data, const std::vector<uint>* nearest = nullptr);
 
 } // namespace ToolKit

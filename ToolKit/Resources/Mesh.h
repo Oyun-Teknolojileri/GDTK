@@ -399,6 +399,43 @@ namespace ToolKit
     BoundingBox m_bindPoseAABB;                   //!< The AABB of the mesh in its bind pose.
   };
 
+  /**
+   * @class LightmapVertex
+   * @brief A Vertex with the second uv set a baked lightmap is addressed with.
+   */
+  class LightmapVertex : public Vertex
+  {
+   public:
+    Vec2 lightmapUV; //!< Position in the mesh's own lightmap square, [0, 1] on both axes.
+  };
+
+  /**
+   * @class LightmapMesh
+   * @brief A mesh drawn with a lightmap: the source mesh's vertices re-split along the lightmap seams.
+   *
+   * Built at load time from a source mesh and the unwrap the lightmap bake stored for it (see
+   * LightmapData.h), never serialized. The base class' vertex array is kept filled with the same
+   * vertices without the second uv set, so everything that reads positions on the CPU (bounds,
+   * picking, the bake itself) works on a LightmapMesh exactly as on the source mesh; only the GPU
+   * upload takes the wider vertices.
+   */
+  class TK_API LightmapMesh : public Mesh
+  {
+   public:
+    TKDeclareClass(LightmapMesh, Mesh);
+
+    LightmapMesh();
+    virtual ~LightmapMesh();
+
+    int GetVertexSize() const override;
+    const void* GetClientVertexData() const override;
+    size_t GetClientVertexCount() const override;
+    void ClearClientVertexData() override;
+
+   public:
+    std::vector<LightmapVertex> m_lightmapVertices; //!< The vertices the GPU draws.
+  };
+
   class TK_API MeshManager : public ResourceManager
   {
    public:
