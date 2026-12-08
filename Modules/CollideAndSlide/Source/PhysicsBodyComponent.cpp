@@ -30,6 +30,12 @@ namespace ToolKit
     constexpr float DefaultCapsuleHeight = 1.8f;
 
     constexpr float DefaultCapsuleRadius = 0.35f;
+
+    /** Drag range and step of the radius and height in the editor, in world units. The lower end of the
+        radius stays above zero because a zero radius shape is not testable. */
+    constexpr float MinDragRadius        = 0.001f;
+    constexpr float MaxDragExtent        = 1000.0f;
+    constexpr float DragExtentStep       = 0.01f;
   } // namespace
 
   PhysicsBodyComponent::PhysicsBodyComponent() {}
@@ -216,8 +222,18 @@ namespace ToolKit
     Shape_Define(shape, PhysicsBodyCompCategory.Name, PhysicsBodyCompCategory.Priority, true, true);
 
     Size_Define(DefaultBodySize, PhysicsBodyCompCategory.Name, PhysicsBodyCompCategory.Priority, true, true);
-    Radius_Define(DefaultCapsuleRadius, PhysicsBodyCompCategory.Name, PhysicsBodyCompCategory.Priority, true, true);
-    Height_Define(DefaultCapsuleHeight, PhysicsBodyCompCategory.Name, PhysicsBodyCompCategory.Priority, true, true);
+    Radius_Define(DefaultCapsuleRadius,
+                  PhysicsBodyCompCategory.Name,
+                  PhysicsBodyCompCategory.Priority,
+                  true,
+                  true,
+                  {false, true, MinDragRadius, MaxDragExtent, DragExtentStep});
+    Height_Define(DefaultCapsuleHeight,
+                  PhysicsBodyCompCategory.Name,
+                  PhysicsBodyCompCategory.Priority,
+                  true,
+                  true,
+                  {false, true, 0.0f, MaxDragExtent, DragExtentStep});
     PositionOffset_Define(ZERO, PhysicsBodyCompCategory.Name, PhysicsBodyCompCategory.Priority, true, true);
     Enabled_Define(true, PhysicsBodyCompCategory.Name, PhysicsBodyCompCategory.Priority, true, true);
   }
