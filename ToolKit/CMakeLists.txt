@@ -6,8 +6,8 @@
 #   ToolKit/UI/                     ImGui / 2D UI (Canvas, Dpad, UIManager, ...)
 #   ToolKit/Entities/               Game objects (Camera, Entity, Light, ...)
 #   ToolKit/Components/             Components (Mesh, Skeleton, Material, ...)
-#   --                              Collide and slide comes from Modules/CollideAndSlide,
-#                                   which is compiled into this library (see below).
+#   --                              Modules add their runtime sources through Module.cmake
+#                                   (collide and slide, the RenderDoc capture core; see below).
 #   ToolKit/Render/                 Renderer core (Pass, Renderer, RenderSystem, ...)
 #   ToolKit/Render/RenderPass/      Per-frame render passes
 #   ToolKit/Render/PostProcessPass/ Post-process passes
@@ -19,16 +19,14 @@ file(GLOB_RECURSE TOOLKIT_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp
 )
 
-# Collide and slide lives under Modules/ next to the other modules, but it is compiled INTO the
-# engine rather than built as a separate library: every game links TK::ToolKit and no extra
-# target, the editor gets the PhysicsBodyComponent through the engine's object factory, and the
-# Web / Android builds link the engine as one unit anyway. Modules/CollideAndSlide/README.md
-# describes the module layout.
-set(COLLIDE_AND_SLIDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../Modules/CollideAndSlide)
-file(GLOB_RECURSE COLLIDE_AND_SLIDE_SOURCES
-  ${COLLIDE_AND_SLIDE_DIR}/Source/*.cpp
-)
-list(APPEND TOOLKIT_SOURCES ${COLLIDE_AND_SLIDE_SOURCES})
+# Modules compiled INTO the engine rather than built as libraries of their own: every game links
+# TK::ToolKit and no extra target, and the Web / Android builds link the engine as one unit anyway.
+# Each module declares its runtime sources in its Module.cmake; the root CMakeLists collected them
+# (CMake/ToolKitModules.cmake).
+if(NOT DEFINED TK_MODULES_NAMES)
+  message(FATAL_ERROR "ToolKit/CMakeLists.txt is added by the root CMakeLists, which collects the modules.")
+endif()
+list(APPEND TOOLKIT_SOURCES ${TK_MODULES_ENGINE_SOURCES})
 
 # GLOB_RECURSE picks up the Vulkan backend too, but that backend needs
 # the system <vulkan/vulkan.h> headers (only present when the Vulkan
@@ -87,7 +85,7 @@ endforeach()
 
 # Same for the module sources compiled into the engine.
 target_include_directories(ToolKit PUBLIC
-  ${COLLIDE_AND_SLIDE_DIR}/Source
+  ${TK_MODULES_ENGINE_INCLUDE_DIRS}
 )
 
 if(TK_VULKAN)

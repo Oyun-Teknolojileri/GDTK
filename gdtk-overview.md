@@ -36,16 +36,19 @@ GDTK/
 │   ├── Packer/                  # Release / publish CLI (.tk bundle, platform packages)
 │   └── Launcher/                # Project browser / entry point (ImGui-based GUI)
 ├── Modules/
-│   ├── Workspace/               # Project workspace management (static library)
-│   ├── RenderDoc/               # Editor glue for the capture core (static library)
-│   │   ├── Source/              # Editor capture directory, commands, menu entries
+│   ├── Workspace/               # Project workspace management (static library, host tools only)
+│   ├── RenderDoc/               # Frame capture
+│   │   ├── Source/              # Capture core, compiled INTO the engine (any host)
+│   │   ├── Editor/              # Editor glue (static library): capture directory, commands, menu entries
+│   │   ├── ThirdParty/          # renderdoc_app.h (MIT), private to the capture core
 │   │   └── Scripts/             # Report tooling: .rdc -> json / markdown / PNGs
 │   ├── LightProbeBake/          # Path traced diffuse GI bake: probes (CPU) and lightmaps (GPU or CPU)
 │   │   ├── Source/              # Snapshot, triangle BVH, path tracer, SH projection, lightmap bake, GPU tracer (Vulkan / GL 4.3)
 │   │   ├── ThirdParty/xatlas/   # Lightmap uv unwrap (MIT, vendored unmodified, built with XA_MULTITHREADED=0)
 │   │   └── Tools/               # ProbeBake.exe, headless bake of one scene to one .pbs or .lmp
 │   ├── CollideAndSlide/         # Convex collision and kinematic movement (compiled INTO the engine)
-│   │   └── Source/              # Hull, shapes, GJK / EPA, solver, body component, character controller
+│   │   ├── Source/              # Hull, shapes, GJK / EPA, solver, body component, character controller
+│   │   └── Editor/              # Editor half (Editor.exe): debug lines, ShowPhysicsBodies, Add Component entry
 ├── Templates/
 │   ├── Plugin/                  # Plugin template
 │   └── Game/                    # Game template (Codes/Editor/: editor half, plugin build only)
@@ -54,11 +57,47 @@ GDTK/
 ├── Config/                      # Default engine config files
 ├── Bin<Config>/                 # Self-contained output: binaries + shared deps
 │                                # (per config: BinDebug/, BinRelease/)
+├── CMake/                       # ToolKitEngine / ToolKitEditor (consumer helpers), ToolKitModules (module collection)
 ├── CMakeLists.txt               # Top-level CMake
 ├── BuildScripts/                # Cross-platform build scripts
 ├── PerfAnalysis/                # Device measurement snapshots (report + scripts + run logs)
 └── .clang-format                # Project formatting rules
 ```
+
+### 2.1 Modules
+
+A module is a folder `Modules/<Name>/` with a `Module.cmake`, a `README.md`, and the
+subfolders it needs:
+
+| Folder | Holds | Built into |
+|---|---|---|
+| `Source/` | the runtime half, or the library's sources | the engine (every platform, games too), or the module's own target |
+| `Editor/` | the editor half, registering through `Editor/Source/EditorApi.h` | `Editor.exe`, or the module's own target |
+| `ThirdParty/` | vendored code only the module uses | wherever the module includes it |
+| `Tools/`, `Scripts/`, `Shaders/` | module specific extras | the module's own CMakeLists |
+
+`Module.cmake` builds nothing: it declares lists that `CMake/ToolKitModules.cmake`
+(`tk_collect_modules`) gathers from every module, so no central file names a module:
+
+| Variable | Read by |
+|---|---|
+| `TK_MODULE_ENGINE_SOURCES` | `ToolKit/CMakeLists.txt`: compiled into the engine library |
+| `TK_MODULE_ENGINE_INCLUDE_DIRS` | the engine (PUBLIC), `GDTK_INCLUDE_DIRS`, `CMake/ToolKitEngine.cmake` (games) |
+| `TK_MODULE_EDITOR_SOURCES` | `Editor/CMakeLists.txt`: compiled into `Editor.exe` |
+| `TK_MODULE_HOST_INCLUDE_DIRS` | `GDTK_INCLUDE_DIRS` (editor, tools), `CMake/ToolKitEditor.cmake` (editor plugins) |
+| `TK_MODULE_TARGET` | the root CMakeLists: `add_subdirectory` of the module's own `CMakeLists.txt`, desktop builds only |
+
+An editor half is compiled into `Editor.exe` rather than into a static library because
+it registers from a static initializer, and a linker drops an archive member nothing
+references. A module target is host-only by contract; Web and Android build only the
+engine, so anything a game needs goes into `TK_MODULE_ENGINE_SOURCES`.
+
+| Module | Engine | Editor.exe | Own target |
+|---|---|---|---|
+| CollideAndSlide | `Source/` | `Editor/` | - |
+| RenderDoc | `Source/` (capture core) | - | `Editor/` glue, static lib |
+| Workspace | - | - | static lib (Editor, Launcher, Packer, Import) |
+| LightProbeBake | - | - | static lib (Editor) + ProbeBake tool |
 
 ---
 
@@ -1774,8 +1813,8 @@ Per-scene: `m_postProcessSettings` (overrides engine's settings).
 
 Kinematic collision without a rigid body simulation: convex shapes, a GJK / EPA kernel and the
 classic collide and slide solver. The sources live under `Modules/` but are compiled **into the
-engine library** (`ToolKit/CMakeLists.txt` globs them and adds `Source/` to the public include
-path), so a game that links `TK::ToolKit` has the whole module and the editor gets the component
+engine library** (its `Module.cmake` declares `Source/` as engine sources and a public include
+dir, see 2.1), so a game that links `TK::ToolKit` has the whole module and the editor gets the component
 through the object factory.
 
 | Piece | File | Role |
@@ -2248,15 +2287,18 @@ Frame capture is split in two on purpose, because two hosts need it and they
 cannot share one implementation any other way:
 
 ```
-ToolKit/Source/RenderDocCapture.h/.cpp   the capture machinery: bind the injected
-                                         RenderDoc, drive the frame, write the .rdc
-                                         and its JSON sidecar, serve the request file
-Dependency/utilities/renderdoc_app.h     RenderDoc's in-application API header (MIT)
-
 Modules/RenderDoc/
-  Source/RenderDocModule.h/.cpp          editor glue: capture directory, sidecar
-                                         context, the four calls main.cpp makes
-  Source/RenderDocCommands.h/.cpp        CaptureFrame / CaptureStatus / CaptureOpen
+  Source/RenderDocCapture.h/.cpp         the capture machinery, compiled INTO the
+                                         engine (like Modules/CollideAndSlide/Source):
+                                         bind the injected RenderDoc, drive the frame,
+                                         write the .rdc and its JSON sidecar, serve
+                                         the request file
+  Editor/RenderDocModule.h/.cpp          editor glue (static lib in Editor.exe):
+                                         capture directory, sidecar context, the
+                                         four calls main.cpp makes
+  Editor/RenderDocCommands.h/.cpp        CaptureFrame / CaptureStatus / CaptureOpen
+  ThirdParty/renderdoc_app.h             RenderDoc's in-application API header (MIT),
+                                         private to the capture core
   Scripts/                              the python report tooling
 ```
 
@@ -2978,10 +3020,11 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Undoable editor actions (incl. key edits) | `Editor/Source/Action.h` |
 | Dope sheet editor (view + window) | `Editor/UI/View/DopeSheetView.h` |
 | Editor renderer | `Editor/Render/EditorRenderer.h` |
-| RenderDoc capture core (engine, any host) | `ToolKit/Source/RenderDocCapture.h` |
-| RenderDoc editor glue (commands, menu, capture directory) | `Modules/RenderDoc/Source/RenderDocModule.h` |
-| RenderDoc in-application API header (vendored) | `Dependency/utilities/renderdoc_app.h` |
+| RenderDoc capture core (compiled into the engine, any host) | `Modules/RenderDoc/Source/RenderDocCapture.h` |
+| RenderDoc editor glue (commands, menu, capture directory) | `Modules/RenderDoc/Editor/RenderDocModule.h` |
+| RenderDoc in-application API header (vendored) | `Modules/RenderDoc/ThirdParty/renderdoc_app.h` |
 | Editor API for modules and games (console commands, console output, Modules menu, Add menus, debug draw, owners) | `Editor/Source/EditorApi.h` |
+| Module contract (what a `Module.cmake` declares) | `CMake/ToolKitModules.cmake` |
 | Editor half of a game (plugin build only) | `Templates/Game/Codes/Editor/GameEditor.h` |
 | Frame capture request hook (game code) | `ToolKit/Source/FrameCapture.h` |
 | Capture and its report tool (capture -> .rdc -> json / markdown / PNGs) | `Modules/RenderDoc/README.md` |

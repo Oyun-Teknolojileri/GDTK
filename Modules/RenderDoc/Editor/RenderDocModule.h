@@ -10,7 +10,8 @@
 /**
  * @file RenderDocModule.h Editor glue for the engine capture core.
  *
- * The capture machinery itself is ToolKit/Source/RenderDocCapture.h: it binds
+ * The capture machinery itself is Modules/RenderDoc/Source/RenderDocCapture.h,
+ * compiled into the engine: it binds
  * RenderDoc, drives the frame, writes the capture and serves the request file,
  * and both the editor and a game link it. What is left for this module is the
  * editor half:

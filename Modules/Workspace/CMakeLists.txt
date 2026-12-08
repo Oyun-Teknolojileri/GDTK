@@ -1,11 +1,11 @@
 # Workspace -- small static library that holds project-management helpers
-# shared by the Editor and the Launcher. Compiled into both executables.
+# shared by the host executables: Editor, Launcher, Packer and Import.
 #
-# Source layout: Workspace/Source/ holds every workspace .cpp / .h,
-# matching the legacy Workspace.vcxproj.filters "Source" grouping.
+# Module layout (README.md): Source/ holds every workspace .cpp / .h.
+# Module.cmake declares the target and the include dir to the rest of the build.
 
 file(GLOB_RECURSE WORKSPACE_SOURCES
-  ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/Source/*.cpp
 )
 
 add_library(Workspace STATIC

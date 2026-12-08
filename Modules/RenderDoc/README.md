@@ -12,16 +12,22 @@ that can only run commands.
 ## 1. How the module is put together
 
 ```
-ToolKit/Source/RenderDocCapture.{h,cpp}   the capture core: binds the injected RenderDoc, drives
-                                          the frame, writes the .rdc and its sidecar, serves the
-                                          request file. Any host that links the engine gets it.
 ToolKit/Source/FrameCapture.{h,cpp}       engine hook: RequestFrameCapture() -> host handler
-Dependency/utilities/renderdoc_app.h      RenderDoc's in-application API header (MIT)
 
 Modules/RenderDoc/
-  Source/RenderDocModule.{h,cpp}          editor glue: capture directory, sidecar context, the
-                                          four calls Editor/Source/main.cpp makes
-  Source/RenderDocCommands.{h,cpp}        console commands and Modules menu entries
+  Module.cmake                            declares the pieces below to the build
+                                          (CMake/ToolKitModules.cmake)
+  CMakeLists.txt                          the editor glue's static library
+  Source/RenderDocCapture.{h,cpp}         the capture core, compiled INTO the engine: binds the
+                                          injected RenderDoc, drives the frame, writes the .rdc
+                                          and its sidecar, serves the request file. Any host
+                                          that links the engine gets it.
+  Editor/RenderDocModule.{h,cpp}          editor glue (static library linked into Editor.exe):
+                                          capture directory, sidecar context, the four calls
+                                          Editor/Source/main.cpp makes
+  Editor/RenderDocCommands.{h,cpp}        console commands and Modules menu entries
+  ThirdParty/renderdoc_app.h              RenderDoc's in-application API header (MIT), used by
+                                          the capture core only
   Scripts/rdc_report.py                   report driver (plain python 3)
   Scripts/rdc_analyze.py                  the analyzer, runs inside qrenderdoc's interpreter
   Scripts/rdckit/                         capture.py (model), report.py (markdown), util.py
@@ -317,7 +323,7 @@ every eight frames; deleted before it is acted on, so a rejected request does no
 | `CaptureStatus` | Capture Status | API version, library path, capture dir, count, last file, last error |
 | `CaptureOpen` | Open Last Capture | opens the last `.rdc` in the RenderDoc UI |
 
-### Engine API (`ToolKit/Source/RenderDocCapture.h`)
+### Engine API (`Modules/RenderDoc/Source/RenderDocCapture.h`)
 
 ```cpp
 bool Init(const CaptureRootFn& rootFn, const CaptureContextFn& contextFn = nullptr);

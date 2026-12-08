@@ -216,6 +216,12 @@ function(tk_add_imported name lib_path)
   )
 endfunction()
 
+# Modules: every Modules/<Name>/Module.cmake declares what it adds to the engine, the editor and the
+# include paths (CMake/ToolKitModules.cmake). Collected once here; ToolKit/ and Editor/ read the
+# lists from this scope.
+include(${CMAKE_CURRENT_SOURCE_DIR}/CMake/ToolKitModules.cmake)
+tk_collect_modules(${CMAKE_CURRENT_SOURCE_DIR})
+
 # Common include path bundle used by every target.
 #
 # ToolKit's sources now live in subfolders (Source, Resources, UI,
@@ -235,8 +241,10 @@ set(GDTK_INCLUDE_DIRS
   ${CMAKE_CURRENT_SOURCE_DIR}/ToolKit/Render/PostProcessPass
   ${CMAKE_CURRENT_SOURCE_DIR}/ToolKit/Render/OpenGL
   ${CMAKE_CURRENT_SOURCE_DIR}/ToolKit/Common
-  ${CMAKE_CURRENT_SOURCE_DIR}/Modules/Workspace
-  ${CMAKE_CURRENT_SOURCE_DIR}/Modules/Workspace/Source
+  # Module headers (Module.cmake): engine headers of the modules compiled into the engine, and
+  # the headers of the host-only module libraries.
+  ${TK_MODULES_ENGINE_INCLUDE_DIRS}
+  ${TK_MODULES_HOST_INCLUDE_DIRS}
   ${CMAKE_CURRENT_SOURCE_DIR}/Editor
   ${CMAKE_CURRENT_SOURCE_DIR}/Editor/Source
   ${CMAKE_CURRENT_SOURCE_DIR}/Editor/Mods
@@ -357,14 +365,13 @@ add_subdirectory(ToolKit   ${GDTK_INTERMEDIATE_DIR}/build-ToolKit)
 # the command line tools are host executables that do not compile for
 # emscripten (they need assimp, imgui and a real window).
 if(NOT EMSCRIPTEN AND NOT ANDROID)
-  add_subdirectory(Modules/Workspace ${GDTK_INTERMEDIATE_DIR}/build-Workspace)
-  # RenderDoc capture module: the editor links it and calls it through the few
-  # entry points in RenderDocModule.h.
-  add_subdirectory(Modules/RenderDoc ${GDTK_INTERMEDIATE_DIR}/build-RenderDoc)
-  # Light probe bake module: the CPU path tracer behind the diffuse GI bake, plus
-  # the ProbeBake command line front end. Editor and Packer link the library;
-  # a game and the web build never see it.
-  add_subdirectory(Modules/LightProbeBake ${GDTK_INTERMEDIATE_DIR}/build-LightProbeBake)
+  # Module libraries (Module.cmake with TK_MODULE_TARGET ON): Workspace (Editor, Launcher), the
+  # RenderDoc editor glue (Editor), LightProbeBake plus its ProbeBake tool (Editor). Host-only by
+  # contract, so they live inside this desktop-only block.
+  foreach(_tk_module_dir ${TK_MODULES_TARGET_DIRS})
+    get_filename_component(_tk_module_name ${_tk_module_dir} NAME)
+    add_subdirectory(${_tk_module_dir} ${GDTK_INTERMEDIATE_DIR}/build-${_tk_module_name})
+  endforeach()
   add_subdirectory(Editor    ${GDTK_INTERMEDIATE_DIR}/build-Editor)
   add_subdirectory(Utils/Launcher ${GDTK_INTERMEDIATE_DIR}/build-Launcher)
   add_subdirectory(Utils/Import   ${GDTK_INTERMEDIATE_DIR}/build-Import)

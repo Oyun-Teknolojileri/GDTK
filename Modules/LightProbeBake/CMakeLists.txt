@@ -4,7 +4,7 @@
 # compute context of its own (Source/GpuPathTracer.*, loaded through SDL, independent of the
 # engine's GL 3.3 / GLES loader) and falls back to the CPU tracer when no such context exists.
 #
-# A STATIC library linked into Editor and Packer, never into a game and never into the web
+# A STATIC library linked into the Editor and the ProbeBake tool, never into a game and never into the web
 # build: a shipped game only samples the baked coefficients, and the wasm should not carry a
 # ray tracer.
 #

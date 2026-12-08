@@ -46,12 +46,12 @@ foreach(_editor_subdir
     list(APPEND _TK_EDITOR_INCLUDE_DIRS "${TOOLKIT_DIR}/Editor/${_editor_subdir}")
 endforeach()
 
-# Editor headers also reference the Workspace module (e.g. App.h includes
-# Workspace.h). Add its include directories so the precompiled header
-# (stdafx.h) resolves these when TK_EDITOR is defined.
-list(APPEND _TK_EDITOR_INCLUDE_DIRS
-    "${TOOLKIT_DIR}/Modules/Workspace"
-    "${TOOLKIT_DIR}/Modules/Workspace/Source")
+# Headers of the host-only module libraries (TK_MODULE_HOST_INCLUDE_DIRS in each Module.cmake):
+# editor headers include Workspace.h (App.h does), so the precompiled header (stdafx.h) needs them
+# when TK_EDITOR is defined, and a plugin may call a module's exported API (RenderDocModule.h).
+include("${TOOLKIT_DIR}/CMake/ToolKitModules.cmake")
+tk_collect_modules("${TOOLKIT_DIR}")
+list(APPEND _TK_EDITOR_INCLUDE_DIRS ${TK_MODULES_HOST_INCLUDE_DIRS})
 
 # --------------------------------------------------------------------------- #
 # Editor import target for editor-plugin consumers.

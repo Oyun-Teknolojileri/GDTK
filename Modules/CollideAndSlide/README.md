@@ -6,17 +6,19 @@ that walks on it.
 
 The sources are compiled **into the engine library**, not into a library of their own: a game links
 `TK::ToolKit` and gets the whole module, the editor gets `PhysicsBodyComponent` through the object
-factory, and the Web / Android builds link the engine as one unit anyway. `ToolKit/CMakeLists.txt`
-pulls the sources in and adds `Source/` to the public include path.
+factory, and the Web / Android builds link the engine as one unit anyway. `Module.cmake` declares
+`Source/` as engine sources and as a public engine include dir (`CMake/ToolKitModules.cmake`), and the
+engine build picks them up from there.
 
-The editor half lives in `Editor/` and is compiled into `Editor.exe` (`Editor/CMakeLists.txt` globs the
-folder). It plugs in only through `Editor/Source/EditorApi.h`, from a static initializer, so no editor
+The editor half lives in `Editor/` and is compiled into `Editor.exe` (`Module.cmake` declares it as
+editor sources). It plugs in only through `Editor/Source/EditorApi.h`, from a static initializer, so no editor
 source names the module: the `ShowPhysicsBodies` console command, the collision shape debug lines
 (`RegisterDebugDrawFn`) and the *Add Component -> Physics -> Physics Body Component* entry
 (`RegisterComponentMenuItem`).
 
 ```
 Modules/CollideAndSlide/
+  Module.cmake                  Engine sources, engine include dir, editor sources
   Source/
     ConvexHull.h/.cpp           Convex hull of a point cloud or a mesh
     ConvexShape.h/.cpp          Box, sphere, capsule and hull as support mappings

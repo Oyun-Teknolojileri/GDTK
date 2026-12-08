@@ -1,14 +1,16 @@
 # RenderDoc -- editor glue for the engine capture core, a static library the
 # Editor links.
 #
-# Source layout: RenderDoc/Source/ holds the module .cpp / .h, RenderDoc/Scripts/
-# holds the python report tooling (not part of the build - the glob below only
-# takes *.cpp).
+# Module layout:
+#   Source/      the capture core (RenderDocCapture.{h,cpp}). Compiled INTO the
+#                engine by ToolKit/CMakeLists.txt, not here: binding RenderDoc,
+#                driving the frame, writing the .rdc and serving the request file
+#                is what a game needs too, and a game links only ToolKit.
+#   Editor/      this target, the editor glue.
+#   ThirdParty/  renderdoc_app.h, used by the capture core only.
+#   Scripts/     the python report tooling, not part of the build.
 #
-# What is NOT here any more: the capture machinery. Binding RenderDoc, driving the
-# frame, writing the .rdc and serving the request file live in
-# ToolKit/Source/RenderDocCapture.{h,cpp}, because a game needs the same thing and
-# a game links only ToolKit. This module is the editor half: where captures go
+# This target is the editor half: where captures go
 # (<workspace>/<project>/Captures), what the sidecar records, and the console
 # commands plus Modules menu entries it contributes through the editor API
 # (Editor/Source/EditorApi.h).
@@ -20,18 +22,20 @@
 # TK_RENDERDOC_DLL_EXPORT for its own translation units for the same reason it
 # sets TK_WORKSPACE_DLL_EXPORT (see Editor/CMakeLists.txt).
 
+# Editor/ only: Source/ is already in the engine, globbing it here would define
+# the capture core twice.
 file(GLOB_RECURSE RENDERDOC_SOURCES
-  ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/Editor/*.cpp
 )
 
 add_library(RenderDoc STATIC
   ${RENDERDOC_SOURCES}
 )
 
-# Source/ holds RenderDocModule.h, the contract with the editor. The module
+# Editor/ holds RenderDocModule.h, the contract with the editor. The module
 # .cpp files are the only other consumers of their own headers.
 target_include_directories(RenderDoc PUBLIC
-  ${CMAKE_CURRENT_SOURCE_DIR}/Source
+  ${CMAKE_CURRENT_SOURCE_DIR}/Editor
   ${GDTK_INCLUDE_DIRS}
 )
 

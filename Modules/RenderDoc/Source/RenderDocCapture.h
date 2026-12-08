@@ -12,7 +12,7 @@
  * links the engine.
  *
  * This is the capture machinery, not a UI: bind the library RenderDoc injected
- * into the process (Dependency/utilities/renderdoc_app.h,
+ * into the process (Modules/RenderDoc/ThirdParty/renderdoc_app.h,
  * https://renderdoc.org/docs/in_application_api.html), open a capture before a
  * frame and close it after the present, write the .rdc and a JSON sidecar, and
  * accept requests from game code, a console, a menu or a request file.

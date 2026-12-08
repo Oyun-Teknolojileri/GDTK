@@ -97,13 +97,14 @@ endforeach()
 # --------------------------------------------------------------------------- #
 file(GLOB_RECURSE _TK_HEADERS "${TOOLKIT_DIR}/ToolKit/*.h")
 
-# A module that is compiled into the engine exposes its headers to games the same way the engine
-# does. Collide and slide is one of them: a game includes CharacterController.h and
-# PhysicsBodyComponent.h straight from TK::ToolKit.
-file(GLOB_RECURSE _TK_MODULE_HEADERS "${TOOLKIT_DIR}/Modules/CollideAndSlide/Source/*.h")
-list(APPEND _TK_HEADERS ${_TK_MODULE_HEADERS})
-
 set(_TK_ENGINE_INCLUDE_DIRS "${TOOLKIT_DIR}" "${TOOLKIT_DIR}/ToolKit")
+
+# A module that is compiled into the engine exposes its headers to games the same way the engine
+# does (CharacterController.h, PhysicsBodyComponent.h, RenderDocCapture.h). Each module declares
+# them in its Module.cmake.
+include("${TOOLKIT_DIR}/CMake/ToolKitModules.cmake")
+tk_collect_modules("${TOOLKIT_DIR}")
+list(APPEND _TK_ENGINE_INCLUDE_DIRS ${TK_MODULES_ENGINE_INCLUDE_DIRS})
 foreach(_h ${_TK_HEADERS})
     get_filename_component(_d "${_h}" DIRECTORY)
     list(APPEND _TK_ENGINE_INCLUDE_DIRS "${_d}")

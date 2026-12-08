@@ -17,7 +17,8 @@
   #define __linux__
 #endif
 
-#include "utilities/renderdoc_app.h"
+// The module keeps its third party header next to it (Modules/RenderDoc/ThirdParty), private to this file.
+#include "../ThirdParty/renderdoc_app.h"
 
 #if defined(TK_RENDERDOC_BORROWED_LINUX)
   #undef __linux__
