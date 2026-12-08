@@ -56,7 +56,7 @@ const int PROBE_BRICK_BORDER = 1;
 // How far the lookup moves along the geometric normal before it samples, in cells of the level that
 // covers the surface: ProbeNormalOffset in ProbeBrickPool.h. The filter then reads the probes in
 // front of the surface instead of the ones behind it.
-const float PROBE_NORMAL_OFFSET = 0.5;
+const float PROBE_NORMAL_OFFSET = 0.0;
 
 // The level a pixel read, for the ProbeGIDensity view: -1 when it read nothing. Only that variant
 // writes it, so every other build carries no trace of the view.
