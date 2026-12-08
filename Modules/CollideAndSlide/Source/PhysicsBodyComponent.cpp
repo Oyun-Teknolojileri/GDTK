@@ -111,6 +111,29 @@ namespace ToolKit
     return m_shape;
   }
 
+  TriangleBvhPtr PhysicsBodyComponent::GetCollisionMesh() const
+  {
+    if (GetShapeVal().GetEnum<PhysicsShapeType>() != PhysicsShapeType::Mesh)
+    {
+      return nullptr;
+    }
+
+    EntityPtr owner = OwnerEntity();
+    if (owner == nullptr)
+    {
+      return nullptr;
+    }
+
+    MeshComponent* meshComp = owner->GetComponentFast<MeshComponent>();
+    if (meshComp == nullptr || meshComp->GetMeshVal() == nullptr)
+    {
+      return nullptr;
+    }
+
+    // The mesh builds the tree once and caches it, so this is a lookup after the first call.
+    return meshComp->GetMeshVal()->GetTriangleBvh();
+  }
+
   Mat4 PhysicsBodyComponent::GetWorldTransform() const
   {
     EntityPtr owner = OwnerEntity();
@@ -176,6 +199,9 @@ namespace ToolKit
         return ConvexShape::MakeHull(points);
       }
 
+      // A mesh collider is tested by its triangles (GetCollisionMesh). Its convex shape is the bounds
+      // box: what the debug draw outlines, and what collides when the mesh has no client side triangles.
+      case PhysicsShapeType::Mesh:
       case PhysicsShapeType::Bounds:
       default:
         break;
@@ -216,7 +242,8 @@ namespace ToolKit
          CreateMultiChoiceParameter("Box", (int) PhysicsShapeType::Box),
          CreateMultiChoiceParameter("Sphere", (int) PhysicsShapeType::Sphere),
          CreateMultiChoiceParameter("Capsule", (int) PhysicsShapeType::Capsule),
-         CreateMultiChoiceParameter("Mesh Hull", (int) PhysicsShapeType::MeshHull)},
+         CreateMultiChoiceParameter("Mesh Hull", (int) PhysicsShapeType::MeshHull),
+         CreateMultiChoiceParameter("Mesh", (int) PhysicsShapeType::Mesh)},
         0
     };
     Shape_Define(shape, PhysicsBodyCompCategory.Name, PhysicsBodyCompCategory.Priority, true, true);

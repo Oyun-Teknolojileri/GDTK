@@ -152,6 +152,7 @@ namespace ToolKit
   typedef std::shared_ptr<class Framebuffer> FramebufferPtr;
   typedef std::vector<FramebufferPtr> FramebufferPtrArray;
   typedef std::shared_ptr<class SpriteSheet> SpriteSheetPtr;
+  typedef std::shared_ptr<const class TriangleBvh> TriangleBvhPtr;
   typedef std::shared_ptr<class Mesh> MeshPtr;
   typedef std::shared_ptr<class Skeleton> SkeletonPtr;
   typedef std::shared_ptr<class SkeletonComponent> SkeletonComponentPtr;

@@ -49,6 +49,21 @@ namespace ToolKit
      */
     constexpr float ContactBlockEpsilon   = 1e-4f;
 
+    /**
+     * How far, in sweep tolerances, a near contact with a triangle is backed off along the motion
+     * to read its normal. Far enough that GJK's axis is no longer noise, near enough that the
+     * closest feature of the triangle stays the one the mover is about to touch.
+     */
+    constexpr float TriangleBackoff       = 4.0f;
+
+    /**
+     * Shortest displacement a sweep still tests. Deliberately far below any sweep tolerance: a move
+     * shorter than the tolerance can still carry the mover into a surface it already nearly touches,
+     * which is what a grounded body with a little downward speed does every frame. Skipping such a
+     * move let it sink in unchecked, and the depenetration that pushed it back out made it bob.
+     */
+    constexpr float MinSweepDistance      = 1e-6f;
+
     /** A vertex of the Minkowski difference of the two shapes. */
     struct SimplexVertex
     {
@@ -837,7 +852,7 @@ namespace ToolKit
     ConvexCastResult result;
 
     const float sweepDistance = glm::length(displacement);
-    if (!a.IsValid() || !b.IsValid() || sweepDistance <= tolerance)
+    if (!a.IsValid() || !b.IsValid() || sweepDistance <= MinSweepDistance)
     {
       return result;
     }
@@ -891,18 +906,37 @@ namespace ToolKit
         // and their difference carries them all. Nudging the mover a hair into the target makes
         // the penetration query answer with a direction that is accurate, which is what keeps a
         // resting body from climbing its own floor.
-        Vec3 contactNormal         = -distance.normal;
+        Vec3 contactNormal = -distance.normal;
 
-        // Push the mover towards the target along the noisy separating axis: the sign of that
-        // axis is reliable even when its length is not, and the small overlap it creates makes
-        // EPA answer with a clean direction.
-        ConvexShapeInstance nudged = moved;
-        nudged.transform           = glm::translate(Mat4(1.0f), distance.normal * (2.0f * tolerance)) * moved.transform;
-
-        const ConvexPenetrationResult penetration = ConvexPenetration(nudged, b);
-        if (penetration.hit && glm::length(penetration.normal) > 0.5f)
+        if (b.shape->GetType() == ConvexShapeType::Triangle)
         {
-          contactNormal = penetration.normal;
+          // A triangle has no inside, so nudging the mover into it makes EPA answer with the
+          // shortest way out, which near an edge is sideways past it. That reads as motion along
+          // the surface and lets the mover sink through the face. Backing off against the motion
+          // opens a real gap instead, and with one the GJK axis is accurate: it is the axis this
+          // contact closes, the face normal on a face and the edge normal on an edge.
+          ConvexShapeInstance backed = moved;
+          backed.transform = glm::translate(Mat4(1.0f), -direction * (TriangleBackoff * tolerance)) * moved.transform;
+
+          const ConvexDistanceResult backedDistance = ConvexDistance(backed, b);
+          if (!backedDistance.intersect && backedDistance.distance > tolerance)
+          {
+            contactNormal = -backedDistance.normal;
+          }
+        }
+        else
+        {
+          // Push the mover towards the target along the noisy separating axis: the sign of that
+          // axis is reliable even when its length is not, and the small overlap it creates makes
+          // EPA answer with a clean direction.
+          ConvexShapeInstance nudged = moved;
+          nudged.transform = glm::translate(Mat4(1.0f), distance.normal * (2.0f * tolerance)) * moved.transform;
+
+          const ConvexPenetrationResult penetration = ConvexPenetration(nudged, b);
+          if (penetration.hit && glm::length(penetration.normal) > 0.5f)
+          {
+            contactNormal = penetration.normal;
+          }
         }
 
         if (iteration == 0 && glm::dot(direction, contactNormal) >= -ContactBlockEpsilon)

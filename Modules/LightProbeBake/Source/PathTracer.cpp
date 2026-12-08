@@ -141,7 +141,7 @@ namespace ToolKit
           break;
         }
 
-        const std::vector<Triangle>& triangles = scene->bvh.Triangles();
+        const std::vector<Triangle>& triangles = scene->triangles;
         const Triangle& tri                    = triangles[hit.triangle];
         const SurfaceMaterial& material        = scene->materials[glm::min(tri.material,
                                                                      (uint) scene->materials.size() - 1)];

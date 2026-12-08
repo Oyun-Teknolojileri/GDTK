@@ -610,7 +610,7 @@ namespace ToolKit
 
         const int samples                      = glm::max(request.samples, 1);
         const size_t progressStep              = glm::max<size_t>(work.size() / 200, 64);
-        const std::vector<Triangle>& triangles = scene.bvh.Triangles();
+        const std::vector<Triangle>& triangles = scene.triangles;
 
         using poolstl::iota_iter;
         std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
@@ -1626,7 +1626,7 @@ namespace ToolKit
       TK_LOG("Lightmap bake: tracing %zu texels over %zu triangles (%zu BVH nodes), %zu lights, %d samples and %d "
              "bounces on %s.",
              totalTexels,
-             job.scene.bvh.Triangles().size(),
+             job.scene.triangles.size(),
              job.scene.bvh.Nodes().size(),
              job.scene.lights.size(),
              request.samples,

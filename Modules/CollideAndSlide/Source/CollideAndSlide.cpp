@@ -12,6 +12,7 @@
 #include "MathUtil.h"
 #include "PhysicsBodyComponent.h"
 #include "Scene.h"
+#include "TriangleBvh.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,6 +24,9 @@ namespace ToolKit
 
   namespace
   {
+    /** Shortest displacement that is swept. See MinSweepDistance in ConvexCollision.cpp for why it is not the skin. */
+    constexpr float MinSweepDistance = 1e-6f;
+
     /** Earliest contact of one collider sweep. */
     struct SweepHit
     {
@@ -91,10 +95,10 @@ namespace ToolKit
       }
 
       BoundingBox bounds;
-      if (collider.shape != nullptr)
+      if (collider.Shape() != nullptr)
       {
         ConvexShapeInstance instance;
-        instance.shape     = collider.shape;
+        instance.shape     = collider.Shape();
         instance.transform = collider.transform;
         bounds             = instance.GetWorldBounds();
       }
@@ -112,7 +116,7 @@ namespace ToolKit
     {
       SweepHit hit;
 
-      if (glm::length(displacement) <= tolerance)
+      if (glm::length(displacement) <= MinSweepDistance)
       {
         return hit;
       }
@@ -125,7 +129,7 @@ namespace ToolKit
 
       for (const Collider& collider : colliders)
       {
-        if (collider.shape == nullptr)
+        if (collider.Shape() == nullptr)
         {
           continue;
         }
@@ -136,7 +140,7 @@ namespace ToolKit
         }
 
         ConvexShapeInstance target;
-        target.shape                = collider.shape;
+        target.shape                = collider.Shape();
         target.transform            = collider.transform;
 
         const ConvexCastResult cast = ConvexSweep(mover, displacement, target, tolerance);
@@ -158,6 +162,56 @@ namespace ToolKit
       }
 
       return hit;
+    }
+
+    /**
+     * Adds a collider per triangle of a mesh body that the world space query bounds reach.
+     *
+     * The tree is in the entity's local space, so the query box is taken there instead of moving
+     * every triangle to world space: the box is pulled back through the inverse world transform and
+     * the tree answers with the triangles whose local bounds overlap it. Pulling an axis aligned box
+     * through a rotation grows it, which only adds candidates; each one is then checked against the
+     * query in world space before it is kept.
+     */
+    void GatherMeshColliders(const TriangleBvh& bvh,
+                             const Mat4& world,
+                             Entity* entity,
+                             const BoundingBox& bounds,
+                             ColliderArray& colliders)
+    {
+      BoundingBox localQuery = bounds;
+      TransformAABB(localQuery, glm::inverse(world));
+
+      UIntArray triangles;
+      bvh.TrianglesInBox(localQuery.min, localQuery.max, triangles);
+      if (triangles.empty())
+      {
+        return;
+      }
+
+      const BvhTriangleArray& source = bvh.Triangles();
+      colliders.reserve(colliders.size() + triangles.size());
+      for (uint index : triangles)
+      {
+        const BvhTriangle& tri = source[index];
+
+        BoundingBox worldBounds;
+        worldBounds.UpdateBoundary(Vec3(world * Vec4(tri.p0, 1.0f)));
+        worldBounds.UpdateBoundary(Vec3(world * Vec4(tri.p1, 1.0f)));
+        worldBounds.UpdateBoundary(Vec3(world * Vec4(tri.p2, 1.0f)));
+        if (BoxBoxIntersection(bounds, worldBounds) == IntersectResult::Outside)
+        {
+          continue;
+        }
+
+        Collider collider;
+        collider.triangle    = ConvexShape::MakeTriangle(tri.p0, tri.p1, tri.p2);
+        collider.hasTriangle = true;
+        collider.transform   = world;
+        collider.entity      = entity;
+        collider.bounds      = worldBounds;
+        colliders.push_back(collider);
+      }
     }
 
     /**
@@ -307,6 +361,14 @@ namespace ToolKit
         continue;
       }
 
+      // A mesh collider is its triangles; its convex shape is only the fallback for a mesh that
+      // has none on the CPU.
+      if (const TriangleBvhPtr mesh = body->GetCollisionMesh())
+      {
+        GatherMeshColliders(*mesh, body->GetWorldTransform(), entity, bounds, colliders);
+        continue;
+      }
+
       const ConvexShapePtr shape = body->GetCollisionShape();
       if (shape == nullptr || !shape->IsValid())
       {
@@ -352,7 +414,7 @@ namespace ToolKit
 
       for (const Collider& collider : colliders)
       {
-        if (collider.shape == nullptr)
+        if (collider.Shape() == nullptr)
         {
           continue;
         }
@@ -363,7 +425,7 @@ namespace ToolKit
         }
 
         ConvexShapeInstance target;
-        target.shape                              = collider.shape;
+        target.shape                              = collider.Shape();
         target.transform                          = collider.transform;
 
         const ConvexPenetrationResult penetration = ConvexPenetration(mover, target);
@@ -414,7 +476,7 @@ namespace ToolKit
 
     for (const Collider& collider : colliders)
     {
-      if (collider.shape == nullptr)
+      if (collider.Shape() == nullptr)
       {
         continue;
       }
@@ -425,7 +487,7 @@ namespace ToolKit
       }
 
       ConvexShapeInstance target;
-      target.shape                        = collider.shape;
+      target.shape                        = collider.Shape();
       target.transform                    = collider.transform;
 
       // A resting mover is touching its support, so both the touching and the overlapping case
@@ -501,12 +563,24 @@ namespace ToolKit
     }
 
     // Broad phase once for the whole move. The bounds cover the mover at both ends of the
-    // displacement and the ground probe, so no collider is missed on the way.
-    const BoundingBox start  = GetShapeBounds(*move.shape, move.orientation, move.position);
-    const BoundingBox end    = GetShapeBounds(*move.shape, move.orientation, move.position + move.displacement);
-    BoundingBox swept        = BoundingBox::Union(start, end);
-    swept.min               -= Vec3(settings.skinWidth + settings.groundProbeDistance);
-    swept.max               += Vec3(settings.skinWidth + settings.groundProbeDistance);
+    // displacement, the ground probe and the step up, so no collider is missed on the way. The step
+    // reach matters for mesh colliders: a whole body is gathered as soon as its bounds touch, but a
+    // mesh only hands over the triangles inside, and the step rises by the step offset and probes
+    // forward by half the mover's footprint (TryStepUp), past what the displacement alone covers.
+    const BoundingBox start = GetShapeBounds(*move.shape, move.orientation, move.position);
+    const BoundingBox end   = GetShapeBounds(*move.shape, move.orientation, move.position + move.displacement);
+    BoundingBox swept       = BoundingBox::Union(start, end);
+
+    const float skin        = glm::max(settings.skinWidth, 1e-4f);
+    float reach             = settings.skinWidth + settings.groundProbeDistance;
+    if (settings.stepOffset > 0.0f)
+    {
+      const float footprint = glm::max(start.GetWidth(), start.GetDepth()) * 0.5f + 2.0f * skin;
+      reach                 = glm::max(reach, settings.stepOffset + 3.0f * skin + footprint);
+    }
+
+    swept.min -= Vec3(reach);
+    swept.max += Vec3(reach);
 
     ColliderArray colliders;
     GatherColliders(scene, swept, ignoreIds, colliders);

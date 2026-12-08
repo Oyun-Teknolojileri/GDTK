@@ -43,7 +43,7 @@ GDTK/
 │   │   ├── ThirdParty/          # renderdoc_app.h (MIT), private to the capture core
 │   │   └── Scripts/             # Report tooling: .rdc -> json / markdown / PNGs
 │   ├── LightProbeBake/          # Path traced diffuse GI bake: probes (CPU) and lightmaps (GPU or CPU)
-│   │   ├── Source/              # Snapshot, triangle BVH, path tracer, SH projection, lightmap bake, GPU tracer (Vulkan / GL 4.3)
+│   │   ├── Source/              # Snapshot, path tracer, SH projection, lightmap bake, GPU tracer (Vulkan / GL 4.3)
 │   │   ├── ThirdParty/xatlas/   # Lightmap uv unwrap (MIT, vendored unmodified, built with XA_MULTITHREADED=0)
 │   │   └── Tools/               # ProbeBake.exe, headless bake of one scene to one .pbs or .lmp
 │   ├── CollideAndSlide/         # Convex collision and kinematic movement (compiled INTO the engine)
@@ -1227,7 +1227,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   of every room from a neighbour. A probe farther out is filled from its nearest traced neighbour
   instead. The validity mask is the record of what was traced - a filled probe keeps a zero in it.
 
-  The pool's sparsity is decided by the `surface` mask: a pre-pass (`Bvh::AnyWithin`, the true point
+  The pool's sparsity is decided by the `surface` mask: a pre-pass (`TriangleBvh::AnyWithin`, the true point
   to triangle distance) marks the probes within the trace distance of a surface before anything is
   traced. It used six axis rays a probe, and a small object sitting diagonally between the lattice
   lines - a lamp head on a pole - was crossed by none of them, so its bricks were left out and it read
@@ -1267,7 +1267,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
 
   `ProbeValidity.h` finds the buried probes. `ProbeLeakParams` holds the thresholds (96 fibonacci
   rays, the back of a surface seen by more than 0.25 of them, a front face closer than 0.15 of a cell)
-  and `EvaluateProbeValidity` casts them through the same `Bvh` the tracer uses, walking past the
+  and `EvaluateProbeValidity` casts them through the same `TriangleBvh` the tracer uses, walking past the
   materials that pass light. It keeps the nearest front and back hit rather than only the verdict,
   because the next stage moves the probe through the surface it found. Probes far enough from every
   surface for `ProbeTraceDistance` to skip are classified first and cost no rays, and the enclosure
@@ -1372,7 +1372,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
 
   A blended material (`Material::IsTranslucent`: glass, water, an additive glow) does not block a
   path in the tracer - the ray carries on from the hit point and the surface still emits - and the
-  Bvh occlusion test walks past it through `BakeScene::materialsPassingLight`, so a glass facade
+  `TriangleBvh::Occluded` test walks past it through `BakeScene::materialsPassingLight`, so a glass facade
   stops being a wall. Transmittance is not modelled: a blended surface passes light whole.
 
   The runtime half is `LightProbeVolumeComponent` (`ToolKit/Components/`), which loads the `.pbs`
@@ -1800,6 +1800,21 @@ Base component. Each `Component` belongs to an `Entity`. Parameter system (`TKDe
 
 `Resource` subclass. Holds `m_entities` (EntityPtrArray) + BVH (`AABBTree m_aabbTree`).
 
+The scene's `AABBTree` is a dynamic entity tree (one leaf per entity, incremental insert with
+rotations, fattened boxes). Triangle level queries use `TriangleBvh` (`ToolKit/Source/TriangleBvh.h`)
+instead: a static tree built once, top down with a binned SAH, over a fixed triangle set and stored
+flat (32 byte nodes, a leaf of at most 2 triangles). The two stack like a ray tracer's top and bottom
+level structures - the scene tree finds the entities, a triangle tree finds their triangles. Each
+`BvhTriangle` carries a caller defined `group` (a material, a sub mesh) that `Occluded` can skip
+through a per group byte mask; triangles keep their input index, so a caller stores extra per
+triangle data in a parallel array. The light probe / lightmap baker keeps the shading data
+(`BakeScene::triangles`) next to the tree (`bvh`) and `BakeScene::SetTriangles` builds both.
+`Mesh::GetTriangleBvh()` builds one per mesh resource on first use (all sub meshes, the group is the
+sub mesh index in `GetAllMeshes()`, line and point meshes skipped) and caches it until
+`Mesh::InvalidateTriangleBvh` - which `ApplyTransform`, `CalculateAABB`, `UnInit` and loading call -
+so a mesh that is only drawn never pays for one. CollideAndSlide's mesh colliders read it (7.5).
+Measured on a 389 k triangle, 750 mesh scene: about 105 ms to build every tree (Release), 31 MB.
+
 Key operations:
 - Add/remove entities (with deep flag for hierarchy)
 - Picking: `PickObject(Ray, ignoreList, extraList)` returns `PickData{pickPos, entity}`; also a frustum version returning `PickDataArray`.
@@ -1828,7 +1843,7 @@ through the object factory.
 
 | Piece | File | Role |
 |---|---|---|
-| `ConvexShape` | `ConvexShape.h` | Box, sphere, capsule, hull as support mappings; `MakeHullFromMesh` builds the hull of a mesh, `MakeBoxFromBounds` the box of an entity |
+| `ConvexShape` | `ConvexShape.h` | Box, sphere, capsule, hull, triangle as support mappings; `MakeHullFromMesh` builds the hull of a mesh, `MakeBoxFromBounds` the box of an entity, `MakeTriangle` a mesh collider element by value |
 | `ConvexCollision` | `ConvexCollision.h` | `ConvexDistance` (GJK), `ConvexPenetration` (EPA), `ConvexSweep` (conservative advancement) |
 | `CollideAndSlide` | `CollideAndSlide.h` | Broad phase over `Scene::m_aabbTree`, depenetration, and the sweep + slide loop |
 | `PhysicsBodyComponent` | `PhysicsBodyComponent.h` | Static / kinematic body marker, its cached shape and the shape's world space debug outline (`AppendDebugLines`) |
@@ -1839,7 +1854,15 @@ Rules that make it behave:
 - **A body is an entity plus the component.** `Motion = Static` marks an obstacle, `Motion =
   Kinematic` marks something code moves. `Shape = Bounds` is the default and wraps the entity's own
   bounding box, so a level needs no per object sizing; `Mesh Hull` builds the convex hull of the
-  mesh instead.
+  mesh instead, and `Mesh` collides with the mesh triangles (concave parts included).
+- **A mesh collider is a triangle query, not a shape.** `PhysicsShapeType::Mesh` reads
+  `Mesh::GetTriangleBvh()` (the `TriangleBvh` of 7.4, built on first use, owned by the mesh and
+  shared by every entity drawing it, dropped by `Mesh::InvalidateTriangleBvh` on vertex edits).
+  `GatherColliders` pulls the swept bounds into the entity's local space, asks the tree for the
+  triangles inside and appends one `Collider` per triangle with the triangle stored inline
+  (`Collider::Shape()`), so nothing is allocated per triangle. The `Move` gather also covers the step
+  up's reach, because a mesh only hands over the triangles inside the query box. A mesh without
+  client side triangles falls back to `Bounds`.
 - **The editor draws what the solver tests.** A selected body shows its collision shape as lines
   (`ConvexShape::GetWireframe`, placed by the body's world transform): green static, orange kinematic,
   grey disabled. The console command `ShowPhysicsBodies 1` draws every body in the scene. All of it is the
@@ -1854,7 +1877,12 @@ Rules that make it behave:
   frame. Without it a grounded body can not walk in any direction.
 - **Contact normals near tangency come from EPA.** The GJK normal of a pair that barely touches is
   noise; the sweep nudges the mover a hair into the target and asks the penetration query instead,
-  which is what keeps a resting body from climbing its own floor.
+  which is what keeps a resting body from climbing its own floor. A triangle is the exception: it
+  has no inside, EPA answers with a sideways exit past an edge, and the mover sinks through the face.
+  Against a triangle the sweep backs off along the motion and reads the GJK axis of a real gap.
+- **Short moves are swept too.** A move shorter than the sweep tolerance used to be skipped, which
+  let a grounded body with a little downward speed sink into the surface and bob on the depenetration
+  push. Only a near zero displacement skips the sweep now.
 - **A steep surface never carries the mover up.** For a contact steeper than `maxSlopeAngle` the
   upward part of the slide is removed, so a wall is a wall; climbing is the step offset's job.
 - **A step is a placement, not speed.** `CollideAndSlideResult::stepped` tells a controller to keep
@@ -3046,6 +3074,7 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Frame capture request hook (game code) | `ToolKit/Source/FrameCapture.h` |
 | Capture and its report tool (capture -> .rdc -> json / markdown / PNGs) | `Modules/RenderDoc/README.md` |
 | Baked probe data (dense bake grid + `.pbs` brick pool format) | `ToolKit/Resources/ProbeVolume.h`, `ToolKit/Resources/ProbeBrickPool.h` |
+| Static triangle BVH (binned SAH; baker, triangle queries) | `ToolKit/Source/TriangleBvh.h` |
 | Probe bake entry point (snapshot, BVH, path tracer) | `Modules/LightProbeBake/Source/LightProbeBake.h` |
 | Lightmap bake (unwrap, pack, trace, filter, apply) | `Modules/LightProbeBake/Source/LightmapBake.h` |
 | GPU (Vulkan / GL 4.3 compute) bake tracer and its context | `Modules/LightProbeBake/Source/GpuPathTracer.h` |

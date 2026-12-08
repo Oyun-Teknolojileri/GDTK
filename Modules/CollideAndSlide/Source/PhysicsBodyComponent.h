@@ -12,9 +12,9 @@
  *
  * The component turns an entity into a collision body of the collide and slide module: it says
  * whether the entity is a static obstacle or a kinematic body that something else moves, and it
- * owns the convex shape the solver tests against. The shape is derived from the entity bounds or
- * from the convex hull of its mesh, so a level is marked for collision by adding the component
- * and nothing else.
+ * owns the shape the solver tests against. The shape is derived from the entity bounds, from the
+ * convex hull of its mesh or from the mesh triangles themselves, so a level is marked for collision
+ * by adding the component and nothing else.
  */
 
 #include "Component.h"
@@ -42,7 +42,14 @@ namespace ToolKit
     Box,        //!< Box centered on PositionOffset with Size as its full extents.
     Sphere,     //!< Sphere at PositionOffset with Radius.
     Capsule,    //!< Capsule along the local Y axis, Radius and Height.
-    MeshHull    //!< Convex hull of the owner's mesh vertices.
+    MeshHull,   //!< Convex hull of the owner's mesh vertices.
+    /**
+     * The owner's mesh triangles, concave parts included. Queried through the mesh's TriangleBvh, so
+     * only the triangles a move reaches are tested. An obstacle shape: it is what a level, a stair or
+     * an arch should be, never the shape of a mover. Size, Radius, Height and PositionOffset do not
+     * apply. Without client side triangles the body falls back to Bounds.
+     */
+    Mesh
   };
 
   /**
@@ -80,6 +87,13 @@ namespace ToolKit
      * @return The shape, or null when the body has nothing to collide with.
      */
     ConvexShapePtr GetCollisionShape() const;
+
+    /**
+     * The triangle tree of the owner's mesh when the shape type is Mesh, in the owner's local space.
+     * The tree is owned by the mesh and shared by every body that uses the same mesh.
+     * @return The tree, or null for any other shape type and for a mesh without client side triangles.
+     */
+    TriangleBvhPtr GetCollisionMesh() const;
 
     /** World transform of the shape, i.e. the owner entity's world transform. */
     Mat4 GetWorldTransform() const;

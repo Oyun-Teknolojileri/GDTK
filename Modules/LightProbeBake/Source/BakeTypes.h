@@ -15,10 +15,11 @@
  * being edited.
  */
 
+#include "TriangleBvh.h"
 #include "Types.h"
 
-#include <cmath>
 #include <cfloat>
+#include <cmath>
 #include <vector>
 
 namespace ToolKit
@@ -153,13 +154,8 @@ namespace ToolKit
       return glm::mix(middle, bottom, std::pow(-y, exponent));
     }
 
-    struct RayHit
-    {
-      float t          = FLT_MAX;
-      uint triangle  = 0;
-      float u          = 0.0f;
-      float v          = 0.0f;
-    };
+    /** Hits come from the engine's TriangleBvh, whose triangle index addresses BakeScene::triangles. */
+    typedef BvhRayHit RayHit;
 
     /**
      * PCG32. Seeded from the probe index, so the same scene bakes to the same bytes and two

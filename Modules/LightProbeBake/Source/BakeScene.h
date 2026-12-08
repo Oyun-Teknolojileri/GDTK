@@ -18,7 +18,7 @@
  */
 
 #include "BakeTypes.h"
-#include "Bvh.h"
+#include "TriangleBvh.h"
 
 #include <vector>
 
@@ -34,10 +34,15 @@ namespace ToolKit
       std::vector<SurfaceMaterial> materials;
       std::vector<SceneLight> lights;
       SkyModel sky;
-      Bvh bvh;
+      /**
+       * Every static triangle with its shading data. The tree keeps only positions and a material
+       * index per triangle; a hit's triangle index addresses this array.
+       */
+      std::vector<Triangle> triangles;
+      TriangleBvh bvh;
 
       /**
-       * One byte per material, non zero where light passes through. The Bvh knows a hit by its
+       * One byte per material, non zero where light passes through. The tree knows a hit by its
        * triangle and its material index, not by the material itself, so the flag is flattened
        * here once instead of being looked up per shadow ray.
        */
@@ -47,7 +52,10 @@ namespace ToolKit
       Vec3 boundsMin = Vec3(0.0f);
       Vec3 boundsMax = Vec3(0.0f);
 
-      bool Empty() const { return bvh.Empty(); }
+      bool Empty() const { return triangles.empty(); }
+
+      /** Takes the triangles and builds the tree over them, the material as each triangle's group. */
+      void SetTriangles(std::vector<Triangle>&& sceneTriangles);
     };
 
     /**

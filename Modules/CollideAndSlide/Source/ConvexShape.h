@@ -31,7 +31,8 @@ namespace ToolKit
     Box = 0, //!< Oriented box, half extents in local space.
     Sphere,  //!< Sphere around its center.
     Capsule, //!< Capsule along the local Y axis.
-    Hull     //!< Convex hull of a point cloud, usually a mesh.
+    Hull,    //!< Convex hull of a point cloud, usually a mesh.
+    Triangle //!< Single triangle, the element of a mesh collider. Flat: it has no volume.
   };
 
   /**
@@ -74,6 +75,12 @@ namespace ToolKit
     /** Convex hull of a point cloud. Falls back to the cloud's bounding box when it is degenerate. */
     static ConvexShapePtr MakeHull(const Vec3Array& points);
 
+    /**
+     * Triangle. Returned by value rather than shared: a mesh collider makes one per triangle a query
+     * reaches, and a value keeps that free of allocations.
+     */
+    static ConvexShape MakeTriangle(const Vec3& p0, const Vec3& p1, const Vec3& p2);
+
     /** Convex hull of a mesh, in mesh local space. Uses the mesh bounding box when it has no CPU vertices. */
     static ConvexShapePtr MakeHullFromMesh(const Mesh* mesh);
 
@@ -112,6 +119,9 @@ namespace ToolKit
     /** Hull vertices for a hull shape. */
     const Vec3Array& GetHullPoints() const { return m_hullPoints; }
 
+    /** Corners of a triangle shape. */
+    const Vec3* GetTrianglePoints() const { return m_triangle; }
+
     /**
      * Line segments that outline the shape, for debug drawing.
      *
@@ -134,6 +144,7 @@ namespace ToolKit
     float m_radius         = 0.5f;
     float m_halfHeight     = 0.5f; //!< Half length of a capsule's center segment.
     Vec3Array m_hullPoints;
+    Vec3 m_triangle[3] = {Vec3(0.0f), Vec3(0.0f), Vec3(0.0f)}; //!< Corners of a triangle shape.
     BoundingBox m_bounds;
   };
 

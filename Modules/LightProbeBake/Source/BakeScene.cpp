@@ -277,6 +277,23 @@ namespace ToolKit
       }
     } // namespace
 
+    void BakeScene::SetTriangles(std::vector<Triangle>&& sceneTriangles)
+    {
+      // The tree only needs positions; the material rides along as the triangle's group, which is
+      // what lets a shadow ray look past glass (materialsPassingLight).
+      BvhTriangleArray bvhTriangles(sceneTriangles.size());
+      for (size_t i = 0; i < sceneTriangles.size(); ++i)
+      {
+        bvhTriangles[i].p0    = sceneTriangles[i].p0;
+        bvhTriangles[i].p1    = sceneTriangles[i].p1;
+        bvhTriangles[i].p2    = sceneTriangles[i].p2;
+        bvhTriangles[i].group = sceneTriangles[i].material;
+      }
+
+      bvh.Build(std::move(bvhTriangles));
+      triangles = std::move(sceneTriangles);
+    }
+
     bool IsBakeGeometry(Entity* entity)
     {
       return entity != nullptr && !entity->IsA<Camera>() && !entity->IsA<Light>();
@@ -503,11 +520,11 @@ namespace ToolKit
         return false;
       }
 
-      out.bvh.Build(std::move(triangles));
+      out.SetTriangles(std::move(triangles));
       out.boundsMin = out.bvh.BoundsMin();
       out.boundsMax = out.bvh.BoundsMax();
 
-      // Flattened once: a shadow ray asks the Bvh, which knows a material index and nothing else.
+      // Flattened once: a shadow ray asks the tree, which knows a material index and nothing else.
       out.materialsPassingLight.resize(out.materials.size(), 0);
       for (size_t i = 0; i < out.materials.size(); ++i)
       {

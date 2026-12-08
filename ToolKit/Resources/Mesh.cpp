@@ -21,6 +21,7 @@
 #include "Texture.h"
 #include "Threads.h"
 #include "ToolKit.h"
+#include "TriangleBvh.h"
 #include "Util.h"
 #include "utilities/base64.h"
 
@@ -105,6 +106,7 @@ namespace ToolKit
     }
 
     m_subMeshes.clear();
+    InvalidateTriangleBvh();
     m_initiated = false;
   }
 
@@ -198,6 +200,9 @@ namespace ToolKit
       }
     }
     m_boundingBox = aabb;
+
+    // Recomputing the bounds is what an edit of the client side vertices ends with.
+    InvalidateTriangleBvh();
   }
 
   void GetAllMeshHelper(const Mesh* mesh, MeshRawPtrArray& meshes)
@@ -317,6 +322,111 @@ namespace ToolKit
       float tw = v.tan.w;
       v.tan    = Vec4(Vec3(glm::normalize(its * Vec4(Vec3(v.tan), 0.0f))), tw);
     }
+
+    InvalidateTriangleBvh();
+  }
+
+  TriangleBvhPtr Mesh::GetTriangleBvh() const
+  {
+    std::lock_guard<std::mutex> lock(m_triangleBvhMutex);
+    if (m_triangleBvhBuilt)
+    {
+      return m_triangleBvh;
+    }
+
+    m_triangleBvhBuilt = true;
+
+    // The cached mesh list is read, not refreshed: refreshing it here would write a container the
+    // render thread may be walking. A mesh that was never initiated has no list yet and is its own.
+    MeshRawPtrArray meshes;
+    GetAllMeshes(meshes, false);
+    if (meshes.empty())
+    {
+      meshes.push_back(const_cast<Mesh*>(this));
+    }
+
+    // Squared length of the face normal below which a triangle has no surface to hit.
+    constexpr float degenerateArea = 1e-12f;
+
+    BvhTriangleArray triangles;
+    for (size_t meshIndex = 0; meshIndex < meshes.size(); ++meshIndex)
+    {
+      const Mesh* mesh = meshes[meshIndex];
+
+      // Line and point meshes (gizmos, debug draws) have no faces to collide with.
+      if (mesh->m_material != nullptr && mesh->m_material->drawType != DrawType::Triangle)
+      {
+        continue;
+      }
+
+      const byte* data         = static_cast<const byte*>(mesh->GetClientVertexData());
+      const size_t vertexCount = mesh->GetClientVertexCount();
+      const int vertexSize     = mesh->GetVertexSize();
+      if (data == nullptr || vertexCount == 0 || vertexSize <= 0)
+      {
+        continue;
+      }
+
+      // Every vertex type starts with the position, so the stride walks a skin mesh too.
+      const auto position = [data, vertexSize](uint index) -> const Vec3&
+      { return reinterpret_cast<const Vertex*>(data + (size_t) index * vertexSize)->pos; };
+
+      const auto addTriangle = [&](uint a, uint b, uint c) -> void
+      {
+        if (a >= vertexCount || b >= vertexCount || c >= vertexCount)
+        {
+          return;
+        }
+
+        BvhTriangle tri;
+        tri.p0            = position(a);
+        tri.p1            = position(b);
+        tri.p2            = position(c);
+        tri.group         = (uint) meshIndex;
+
+        const Vec3 normal = glm::cross(tri.p1 - tri.p0, tri.p2 - tri.p0);
+        if (glm::dot(normal, normal) > degenerateArea)
+        {
+          triangles.push_back(tri);
+        }
+      };
+
+      const UIntArray& indices = mesh->m_clientSideIndices;
+      if (!indices.empty())
+      {
+        triangles.reserve(triangles.size() + indices.size() / 3);
+        for (size_t i = 0; i + 2 < indices.size(); i += 3)
+        {
+          addTriangle(indices[i], indices[i + 1], indices[i + 2]);
+        }
+      }
+      else
+      {
+        triangles.reserve(triangles.size() + vertexCount / 3);
+        for (uint i = 0; i + 2 < (uint) vertexCount; i += 3)
+        {
+          addTriangle(i, i + 1, i + 2);
+        }
+      }
+    }
+
+    if (triangles.empty())
+    {
+      m_triangleBvh = nullptr;
+      return nullptr;
+    }
+
+    std::shared_ptr<TriangleBvh> bvh = std::make_shared<TriangleBvh>();
+    bvh->Build(std::move(triangles));
+    m_triangleBvh = bvh;
+    return m_triangleBvh;
+  }
+
+  void Mesh::InvalidateTriangleBvh()
+  {
+    std::lock_guard<std::mutex> lock(m_triangleBvhMutex);
+    m_triangleBvh      = nullptr;
+    m_triangleBvhBuilt = false;
   }
 
   void Mesh::SetMaterial(MaterialPtr material)
@@ -562,6 +672,7 @@ namespace ToolKit
   XmlNode* Mesh::DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent)
   {
     LoadMesh(info.Document, parent, this);
+    InvalidateTriangleBvh();
     return nullptr;
   }
 
@@ -689,6 +800,7 @@ namespace ToolKit
   XmlNode* SkinMesh::DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent)
   {
     LoadMesh(info.Document, parent, this);
+    InvalidateTriangleBvh();
     return nullptr;
   }
 
@@ -763,6 +875,9 @@ namespace ToolKit
       }
     }
     m_boundingBox = aabb;
+
+    // Recomputing the bounds is what an edit of the client side vertices ends with.
+    InvalidateTriangleBvh();
   }
 
   uint SkinMesh::TotalVertexCount() const

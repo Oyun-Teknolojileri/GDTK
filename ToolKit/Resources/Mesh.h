@@ -13,6 +13,8 @@
 #include "ResourceManager.h"
 #include "Types.h"
 
+#include <mutex>
+
 namespace ToolKit
 {
 
@@ -207,6 +209,26 @@ namespace ToolKit
     void ApplyTransform(const Mat4& transform);
 
     /**
+     * Returns the triangle tree of this mesh and all its sub meshes, in the mesh's local space.
+     *
+     * The tree is built on the first call from the client side vertices and indices and kept until
+     * InvalidateTriangleBvh. A triangle's group is the index of the mesh it came from in
+     * GetAllMeshes(). Only meshes that are queried per triangle (mesh colliders, picking) pay for
+     * the tree, so a mesh that is only drawn never builds one.
+     *
+     * Thread safe. The returned tree stays valid for its holder even if the mesh is invalidated.
+     * @return The tree, or null when the mesh has no client side triangles (flushed or empty).
+     */
+    TriangleBvhPtr GetTriangleBvh() const;
+
+    /**
+     * Drops the triangle tree, so the next GetTriangleBvh call rebuilds it. Call after editing the
+     * client side vertices or indices of the mesh or any of its sub meshes. ApplyTransform,
+     * CalculateAABB, UnInit and loading already do.
+     */
+    void InvalidateTriangleBvh();
+
+    /**
      * @brief Set the initial material for this mesh.
      *
      * Assigns a material to the mesh. If a Material component is present, it will take precedence
@@ -252,6 +274,13 @@ namespace ToolKit
 
    protected:
     mutable MeshRawPtrArray m_allMeshes; //!< Cached array of all meshes including submeshes.
+
+   private:
+    /** Built on demand by GetTriangleBvh, guarded by m_triangleBvhMutex. */
+    mutable TriangleBvhPtr m_triangleBvh;
+    /** True once a build was attempted, so a mesh without triangles does not retry on every call. */
+    mutable bool m_triangleBvhBuilt = false;
+    mutable std::mutex m_triangleBvhMutex;
   };
 
   /**

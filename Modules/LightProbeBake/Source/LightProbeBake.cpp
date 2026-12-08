@@ -408,7 +408,7 @@ namespace ToolKit
                resolution.x,
                resolution.y,
                resolution.z,
-               scene.bvh.Triangles().size(),
+               scene.triangles.size(),
                scene.lights.size(),
                request.samples,
                request.bounces);

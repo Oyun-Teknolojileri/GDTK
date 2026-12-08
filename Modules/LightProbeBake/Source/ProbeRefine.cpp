@@ -197,7 +197,7 @@ namespace ToolKit
                                    glm::normalize(normal * ExposedTilt + bitangent * ExposedTilt),
                                    glm::normalize(normal * ExposedTilt - bitangent * ExposedTilt)};
 
-        const std::vector<Triangle>& triangles = scene.bvh.Triangles();
+        const std::vector<Triangle>& triangles = scene.triangles;
         bool open                              = false;
         int backHits                           = 0;
         for (const Vec3& direction : directions)
@@ -259,7 +259,7 @@ namespace ToolKit
         std::vector<uint> triangleIndices;
         scene.bvh.TrianglesInBox(worldMin, worldMax, triangleIndices);
 
-        const std::vector<Triangle>& triangles = scene.bvh.Triangles();
+        const std::vector<Triangle>& triangles = scene.triangles;
         const float density                    = PointsPerCellArea / (cell * cell);
         float areaPerPoint                     = 1.0f / density;
         const glm::ivec3 octantKey(glm::floor(octant.boxMin / cell));
@@ -396,7 +396,7 @@ namespace ToolKit
         std::vector<uint> triangleIndices;
         scene.bvh.TrianglesInBox(worldMin, worldMax, triangleIndices);
 
-        const std::vector<Triangle>& triangles = scene.bvh.Triangles();
+        const std::vector<Triangle>& triangles = scene.triangles;
         const Vec3 center                      = 0.5f * (octant.boxMin + octant.boxMax);
         const Vec3 half                        = 0.5f * (octant.boxMax - octant.boxMin);
         for (const uint index : triangleIndices)

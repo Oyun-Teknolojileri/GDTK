@@ -111,6 +111,18 @@ namespace ToolKit
     return shape;
   }
 
+  ConvexShape ConvexShape::MakeTriangle(const Vec3& p0, const Vec3& p1, const Vec3& p2)
+  {
+    ConvexShape shape;
+    shape.m_type        = ConvexShapeType::Triangle;
+    shape.m_triangle[0] = p0;
+    shape.m_triangle[1] = p1;
+    shape.m_triangle[2] = p2;
+    shape.m_center      = (p0 + p1 + p2) * (1.0f / 3.0f);
+    shape.UpdateBounds();
+    return shape;
+  }
+
   ConvexShapePtr ConvexShape::MakeHullFromMesh(const Mesh* mesh)
   {
     Vec3Array points;
@@ -136,6 +148,17 @@ namespace ToolKit
         const Vec3 dir        = SafeDirection(direction, Y_AXIS);
         const float capOffset = dir.y >= 0.0f ? m_halfHeight : -m_halfHeight;
         return m_center + Vec3(0.0f, capOffset, 0.0f) + dir * m_radius;
+      }
+      case ConvexShapeType::Triangle:
+      {
+        const float d0 = glm::dot(m_triangle[0], direction);
+        const float d1 = glm::dot(m_triangle[1], direction);
+        const float d2 = glm::dot(m_triangle[2], direction);
+        if (d0 >= d1 && d0 >= d2)
+        {
+          return m_triangle[0];
+        }
+        return d1 >= d2 ? m_triangle[1] : m_triangle[2];
       }
       case ConvexShapeType::Hull:
       {
@@ -182,6 +205,8 @@ namespace ToolKit
       case ConvexShapeType::Hull:
         // The hull is not re-measured, its bounding box over-estimates it on purpose.
         return m_bounds.Volume();
+      case ConvexShapeType::Triangle:
+        return 0.0f;
       default:
         break;
     }
@@ -194,6 +219,15 @@ namespace ToolKit
     if (!m_bounds.IsValid())
     {
       return false;
+    }
+
+    if (m_type == ConvexShapeType::Triangle)
+    {
+      // A triangle is flat by definition, often along an axis (a floor), so its bounds may have no
+      // depth. It is usable as long as it has an area and finite corners.
+      const Vec3 normal = glm::cross(m_triangle[1] - m_triangle[0], m_triangle[2] - m_triangle[0]);
+      const float area2 = glm::dot(normal, normal);
+      return area2 > 0.0f && std::isfinite(area2);
     }
 
     const Vec3 extent = m_bounds.max - m_bounds.min;
@@ -223,6 +257,12 @@ namespace ToolKit
         }
         return;
       }
+      case ConvexShapeType::Triangle:
+        m_bounds = BoundingBox();
+        m_bounds.UpdateBoundary(m_triangle[0]);
+        m_bounds.UpdateBoundary(m_triangle[1]);
+        m_bounds.UpdateBoundary(m_triangle[2]);
+        return;
       default:
         break;
     }
@@ -411,6 +451,14 @@ namespace ToolKit
         }
         break;
       }
+
+      case ConvexShapeType::Triangle:
+        for (int k = 0; k < 3; ++k)
+        {
+          segments.push_back(m_triangle[k]);
+          segments.push_back(m_triangle[(k + 1) % 3]);
+        }
+        break;
 
       default:
         break;

@@ -35,7 +35,9 @@ Modules/CollideAndSlide/
 1. **Mark what blocks.** Add a `PhysicsBodyComponent` to a static entity (editor: *Add Component ->
    Physics -> Physics Body Component*, `Motion = Static`). The default shape is `Bounds`, a box over the
    entity's own bounding box, so a level needs no per object sizing. `Mesh Hull` builds the convex
-   hull of the mesh instead, and `Box` / `Sphere` / `Capsule` take their sizes from the component.
+   hull of the mesh instead, `Mesh` collides with the mesh triangles themselves (concave parts
+   included: an arch can be walked under, a room entered), and `Box` / `Sphere` / `Capsule` take their
+   sizes from the component. A `Mesh` body outlines its bounds box in the editor.
    Selecting the entity draws the shape the solver tests as lines (green static, orange kinematic,
    grey disabled); `ShowPhysicsBodies 1` in the console draws every body in the scene, `0` goes back to
    the selection.
@@ -68,10 +70,20 @@ placement correction and never speed.
 
 ## The pieces
 
-**ConvexShape** is a support mapping, so the four shape kinds share one intersection kernel:
+**ConvexShape** is a support mapping, so the five shape kinds share one intersection kernel:
 `Support(direction)` answers with the farthest point along a direction. `MakeHullFromMesh` reads the
 mesh client side vertices, builds the hull once, and falls back to the mesh bounding box for a mesh
-that was flushed after upload.
+that was flushed after upload. `MakeTriangle` returns a single triangle by value; it is the element
+of a mesh collider and costs no allocation.
+
+**Mesh colliders** read their triangles from `Mesh::GetTriangleBvh()`, a static triangle tree
+(`ToolKit/Source/TriangleBvh.h`) the mesh builds on first use and shares between every entity that
+draws it. The gather asks the tree for the triangles the swept bounds reach, in the entity's local
+space, and hands each one to the solver as its own collider, so the kernel and the slide loop do not
+know a mesh is involved. Two things are specific to a triangle: it has no inside, so a near contact
+reads its normal from a query backed off along the motion rather than from EPA on a nudged overlap
+(which picks a sideways exit near an edge), and a body with no client side triangles falls back to
+its bounds box.
 
 **ConvexCollision** is the narrow phase:
 
@@ -82,7 +94,9 @@ that was flushed after upload.
 | `ConvexSweep` | conservative advancement on the GJK distance | the sweep of every slide step |
 
 The sweep can not tunnel: each step advances by at most the current separation divided by the approach
-speed along the separating axis. A contact that the mover merely touches - the ground under a walking
+speed along the separating axis. A move shorter than the tolerance is still swept: a grounded body
+keeps a small downward speed after a step, and skipping its tiny moves let it sink into the surface
+until the depenetration pushed it back out, which made it bob. A contact that the mover merely touches - the ground under a walking
 body - is not reported as blocking, so the classic "resting on the floor" stall does not happen.
 
 **CollideAndSlide** is the solver. It gathers the bodies the swept bounds reach from the scene

@@ -830,9 +830,9 @@ namespace ToolKit
         return false;
       }
 
-      const std::vector<Bvh::Node>& nodes    = scene.bvh.Nodes();
+      const std::vector<TriangleBvh::Node>& nodes = scene.bvh.Nodes();
       const std::vector<uint>& indices       = scene.bvh.Indices();
-      const std::vector<Triangle>& triangles = scene.bvh.Triangles();
+      const std::vector<Triangle>& triangles      = scene.triangles;
       GpuSceneData data;
 
       // Nodes carry their children's boxes: (min, first) and (max, count) per child, the integers in
@@ -842,7 +842,7 @@ namespace ToolKit
       std::vector<Vec4>& nodeData = data.nodes;
       const auto pushChild        = [&](uint child) -> void
       {
-        const Bvh::Node& node = nodes[child];
+        const TriangleBvh::Node& node = nodes[child];
         nodeData.push_back(Vec4(node.bmin, BitsToFloat(node.count > 0 ? node.first : child)));
         nodeData.push_back(Vec4(node.bmax, BitsToFloat(node.count)));
       };

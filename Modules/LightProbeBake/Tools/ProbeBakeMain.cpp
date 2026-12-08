@@ -15,7 +15,6 @@
  */
 
 #include "BakeScene.h"
-#include "Bvh.h"
 #include "Common/PlatformHelper.h"
 #include "FileManager.h"
 #include "GpuPathTracer.h"
@@ -30,6 +29,7 @@
 #include "Scene.h"
 #include "Sh.h"
 #include "ToolKit.h"
+#include "TriangleBvh.h"
 
 #include <SDL.h>
 
@@ -131,7 +131,7 @@ namespace ToolKit
         quad2.p2                        = Vec3(-10.0f, 2.0f, -10.0f);
 
         std::vector<Triangle> triangles = {quad, quad2};
-        scene.bvh.Build(std::move(triangles));
+        scene.SetTriangles(std::move(triangles));
 
         const TraceContext context {&scene, 1};
         const Sh9 sh    = project(scene, context, 8192, 23);
@@ -370,8 +370,8 @@ namespace ToolKit
       // 6f. The surface test is the true distance to a triangle. A small triangle diagonally off a
       // probe is crossed by none of the six axis rays the bake used to ask, and was left in open air.
       {
-        LightProbeBake::Bvh bvh;
-        std::vector<LightProbeBake::Triangle> triangles(1);
+        TriangleBvh bvh;
+        BvhTriangleArray triangles(1);
         triangles[0].p0 = Vec3(0.30f, 0.30f, 0.30f);
         triangles[0].p1 = Vec3(0.40f, 0.30f, 0.30f);
         triangles[0].p2 = Vec3(0.30f, 0.40f, 0.30f);
@@ -585,7 +585,7 @@ namespace ToolKit
 
         BakeScene scene;
         scene.materials.push_back(SurfaceMaterial());
-        scene.bvh.Build(std::move(triangles));
+        scene.SetTriangles(std::move(triangles));
 
         const float cell = 0.4f;
         const ProbeLeakParams params;
@@ -2049,7 +2049,7 @@ namespace ToolKit
         }
 
         // The geometric normal, turned to face the ray: the side the pick looked at.
-        const LightProbeBake::Triangle& tri = bakeScene.bvh.Triangles()[hit.triangle];
+        const LightProbeBake::Triangle& tri = bakeScene.triangles[hit.triangle];
         Vec3 normal                         = glm::normalize(glm::cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
         if (glm::dot(normal, pick.second) > 0.0f)
         {

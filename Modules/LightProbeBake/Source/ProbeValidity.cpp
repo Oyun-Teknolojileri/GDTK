@@ -217,7 +217,7 @@ namespace ToolKit
             break;
           }
 
-          const Triangle& triangle = scene.bvh.Triangles()[hit.triangle];
+          const Triangle& triangle = scene.triangles[hit.triangle];
           const float distance     = travelled + hit.t;
 
           if (PassesLight(scene, triangle))

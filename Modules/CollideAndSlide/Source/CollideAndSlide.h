@@ -29,7 +29,14 @@ namespace ToolKit
   class Scene;
   class PhysicsBodyComponent;
 
-  /** A convex collider the solver can hit, already placed in world space. */
+  /**
+   * A convex collider the solver can hit, already placed in world space.
+   *
+   * A body's convex shape is referenced through `shape`. A mesh collider contributes one collider
+   * per triangle the query reaches instead, and that triangle is stored inline in `triangle`, so
+   * the gather allocates nothing per triangle and a collider array can grow without leaving a
+   * dangling pointer. Read the shape through Shape(), which picks the right one.
+   */
   struct TK_API Collider
   {
     const ConvexShape* shape = nullptr;
@@ -38,6 +45,13 @@ namespace ToolKit
 
     /** World space bounding box of the collider, filled in by the collider gather. */
     BoundingBox bounds;
+
+    /** Mesh collider triangle, in the entity's local space. Only used when hasTriangle is set. */
+    ConvexShape triangle;
+    bool hasTriangle = false;
+
+    /** The shape to test: the inline triangle of a mesh collider, the referenced shape otherwise. */
+    const ConvexShape* Shape() const { return hasTriangle ? &triangle : shape; }
   };
 
   typedef std::vector<Collider> ColliderArray;
@@ -159,8 +173,9 @@ namespace ToolKit
      * Gathers the collision shapes of the physics bodies that the given bounds reach.
      *
      * Only entities that carry a PhysicsBodyComponent with a valid shape are considered, which
-     * is how a scene marks what blocks movement. Entities in ignoreIds are skipped, which is how
-     * a mover excludes itself and anything it rides.
+     * is how a scene marks what blocks movement. A mesh collider adds one collider per triangle
+     * whose bounds reach `bounds`, found through the mesh's triangle tree. Entities in ignoreIds are skipped, which is
+     * how a mover excludes itself and anything it rides.
      *
      * @param scene Scene whose AABB tree does the broad phase.
      * @param bounds World bounds the move can touch.
