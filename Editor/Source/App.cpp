@@ -11,9 +11,10 @@
 #include "ComponentView.h"
 #include "ConsoleWindow.h"
 #include "DopeSheetView.h"
+#include "EditorApi.h"
 #include "EditorBackendBindings.h"
-#include "EditorCamera.h"
 #include "EditorMetaKeys.h"
+#include "EditorCamera.h"
 #include "EditorViewport.h"
 #include "EditorViewport2d.h"
 #include "EngineSettingsWindow.h"
@@ -158,6 +159,83 @@ namespace ToolKit
       m_perFrameDebugObjects.clear();
     }
 
+    namespace
+    {
+      /** The parts of a "Menu/SubMenu/Class:Name" menu descriptor. */
+      struct MenuDescriptor
+      {
+        String menuPath;
+        String className;
+        String label;
+      };
+
+      /** Splits a menu descriptor; false, with a warning, when it does not follow the pattern. */
+      bool ParseMenuDescriptor(StringView descriptor, MenuDescriptor& parts)
+      {
+        const String text     = String(descriptor);
+        const size_t lastPath = text.find_last_of('/');
+        const size_t colon    = text.find(':', lastPath == String::npos ? 0 : lastPath);
+
+        if (lastPath == String::npos || lastPath == 0 || colon == String::npos)
+        {
+          TK_WRN("Wrong menu descriptor format: %s", text.c_str());
+          return false;
+        }
+
+        parts.menuPath  = text.substr(0, lastPath);
+        parts.className = text.substr(lastPath + 1, colon - lastPath - 1);
+        parts.label     = text.substr(colon + 1);
+        return true;
+      }
+    } // namespace
+
+    void App::ImplementMetaKeys()
+    {
+      ObjectFactory* objFactory = GetObjectFactory();
+      if (objFactory == nullptr)
+      {
+        return;
+      }
+
+      // The processors capture nothing: they parse the descriptor and hand it to the Add menu tables, which
+      // outlive the App and hold strings only.
+      objFactory->m_metaProcessorRegisterMap[EntityMenuMetaKey] = [](StringView value) -> void
+      {
+        MenuDescriptor parts;
+        if (ParseMenuDescriptor(value, parts))
+        {
+          RegisterEntityMenuItem(parts.menuPath, parts.className, parts.label);
+        }
+      };
+
+      objFactory->m_metaProcessorUnRegisterMap[EntityMenuMetaKey] = [](StringView value) -> void
+      {
+        MenuDescriptor parts;
+        if (ParseMenuDescriptor(value, parts))
+        {
+          UnregisterEntityMenuItem(parts.className);
+        }
+      };
+
+      objFactory->m_metaProcessorRegisterMap[ComponentMenuMetaKey] = [](StringView value) -> void
+      {
+        MenuDescriptor parts;
+        if (ParseMenuDescriptor(value, parts))
+        {
+          RegisterComponentMenuItem(parts.menuPath, parts.className, parts.label);
+        }
+      };
+
+      objFactory->m_metaProcessorUnRegisterMap[ComponentMenuMetaKey] = [](StringView value) -> void
+      {
+        MenuDescriptor parts;
+        if (ParseMenuDescriptor(value, parts))
+        {
+          UnregisterComponentMenuItem(parts.className);
+        }
+      };
+    }
+
     void App::CreateNewScene()
     {
       String sceneName = "NewScene" + SCENE;
@@ -169,58 +247,6 @@ namespace ToolKit
       scene->m_name     = sceneName + SCENE;
       scene->m_newScene = true;
       SetCurrentScene(scene);
-    }
-
-    void App::ImplementMetaKeys()
-    {
-      if (ObjectFactory* objFactory = GetObjectFactory())
-      {
-        // Action to take when a class with given metakey is registered.
-        auto registerMeta = [this](StringView metaKeyValue, StringArray& metaKeyValueArray)
-        {
-          if (std::find(metaKeyValueArray.begin(), metaKeyValueArray.end(), metaKeyValue) == metaKeyValueArray.end())
-          {
-            // Add key values and construct menus. Effectively add new classes to dynamic menus.
-            metaKeyValueArray.push_back(String(metaKeyValue));
-            ReconstructDynamicMenus();
-          }
-        };
-
-        // Action to take when a class with given metakey is unregistered.
-        auto unregisterMeta = [this](StringView metaKeyValue, StringArray& metaKeyValueArray)
-        {
-          for (int i = (int) (metaKeyValueArray.size()) - 1; i >= 0; i--)
-          {
-            if (metaKeyValueArray[i] == metaKeyValue)
-            {
-              // Remove key values and construct menus. Effectively drop registered class from dynamic menus.
-              metaKeyValueArray.erase(metaKeyValueArray.begin() + i);
-              ReconstructDynamicMenus();
-            }
-          }
-        };
-
-        struct MetaBinding
-        {
-          StringView metaKey;
-          StringArray* metaKeyValueArray;
-        };
-
-        std::array<MetaBinding, 2> metaBindings = {
-            {{EntityMenuMetaKey, &m_customObjectMetaValues}, {ComponentMenuMetaKey, &m_customComponentMetaValues}}
-        };
-
-        for (auto& binding : metaBindings)
-        {
-          objFactory->m_metaProcessorRegisterMap[binding.metaKey] =
-              [this, listPtr = binding.metaKeyValueArray, registerMeta](StringView metaKeyVal)
-          { registerMeta(metaKeyVal, *listPtr); };
-
-          objFactory->m_metaProcessorUnRegisterMap[binding.metaKey] =
-              [this, listPtr = binding.metaKeyValueArray, unregisterMeta](StringView metaKeyVal)
-          { unregisterMeta(metaKeyVal, *listPtr); };
-        }
-      }
     }
 
     void App::Destroy()
@@ -982,15 +1008,6 @@ namespace ToolKit
       m_simulationViewport = nullptr;
 
       UI::m_volatileWindows.clear();
-    }
-
-    void App::ReconstructDynamicMenus()
-    {
-      m_customObjectsMenu.clear();
-      ConstructDynamicMenu(m_customObjectMetaValues, m_customObjectsMenu);
-
-      m_customComponentsMenu.clear();
-      ConstructDynamicMenu(m_customComponentMetaValues, m_customComponentsMenu);
     }
 
     int App::Import(const String& fullPath, const String& subDir, bool overwrite)

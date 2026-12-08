@@ -700,8 +700,6 @@ namespace ToolKit
 
     void ShowBVHNodes(TagArgArray tagArgs) { BoolCheck(tagArgs, &GetApp()->m_showBVHNodes); }
 
-    void ShowPhysicsBodies(TagArgArray tagArgs) { BoolCheck(tagArgs, &GetApp()->m_showPhysicsBodies); }
-
     void LitModeExec(TagArgArray tagArgs)
     {
       // Console index to mode, in the order the command lists them.
@@ -1040,7 +1038,6 @@ namespace ToolKit
       RegisterConsoleCommand(g_checkSceneHealth, CheckSceneHealth);
       RegisterConsoleCommand(g_showSceneBoundary, ShowSceneBoundary);
       RegisterConsoleCommand(g_showBVHNodes, ShowBVHNodes);
-      RegisterConsoleCommand(g_showPhysicsBodies, ShowPhysicsBodies);
       RegisterConsoleCommand(g_litModeCmd, LitModeExec);
       RegisterConsoleCommand(g_deleteSelection, DeleteSelection);
       RegisterConsoleCommand(g_selectSimilar, SelectSimilar);

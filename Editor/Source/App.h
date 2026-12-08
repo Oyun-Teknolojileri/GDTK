@@ -86,7 +86,6 @@ namespace ToolKit
       // UI.
       void ResetUI();
       void DeleteWindows();
-      void ReconstructDynamicMenus();
 
       // Import facilities.
       int Import(const String& fullPath, const String& subDir, bool overwrite);
@@ -221,6 +220,12 @@ namespace ToolKit
       void CreateEditorEntities();
       void DestroyEditorEntities();
       void CreateNewScene();
+
+      /**
+       * Routes the EntityMenuMetaKey / ComponentMenuMetaKey of every class that registers from now on (plugin
+       * classes) into the Add menu tables of EditorApi.h, and takes the entry out again when the class
+       * unregisters.
+       */
       void ImplementMetaKeys();
 
       /**
@@ -270,8 +275,6 @@ namespace ToolKit
       bool m_showDirectionalLightShadowFrustum = false;
       bool m_showSceneBoundary                 = false;
       bool m_showBVHNodes                      = false;
-      /** Draws the collision shape of every physics body, not only the selected ones. */
-      bool m_showPhysicsBodies                 = false;
       bool m_selectEffectingLights             = false;
       bool m_windowMaximized                   = false;
 
@@ -303,14 +306,6 @@ namespace ToolKit
       ShellOpenDirFn m_shellOpenDirFn        = nullptr;
       EditorViewportPtr m_lastActiveViewport = nullptr;
       WorkspacePtr m_workspace;
-
-      // Dynamic Entity Menus.
-      StringArray m_customObjectMetaValues;    //!< Add menu shows this additional classes.
-      DynamicMenuPtrArray m_customObjectsMenu; //!< Constructed menus based on m_customObjectMetaValues.
-
-      // Dynamic Component Menus.
-      StringArray m_customComponentMetaValues;    //!< Add menu shows this additional components.
-      DynamicMenuPtrArray m_customComponentsMenu; //!< Constructed menus based on m_customComponentMetaValues.
 
       // Snap settings.
       bool m_snapsEnabled = false; // Delta transforms.

@@ -19,6 +19,12 @@ namespace ToolKit
      * External classes with this meta key, causes to add new classes to the Editor's menu system.
      * The classes are added according to the specified menu descriptor pattern.
      *
+     * This is the way in for code that does not link the editor, a game plugin above all: the key rides on the
+     * class meta, the editor reads it when the class registers with the ObjectFactory and drops the entry when
+     * the class unregisters (the plugin unloads). It lands in the same table as RegisterEntityMenuItem in
+     * EditorApi.h, which is the way in for editor side code. Only classes that register after the editor is up
+     * are seen, which is every plugin class.
+     *
      * Menu descriptor pattern is a string that follows the pattern "Menu/SubMenu/Class:Name".
      * The "Menu/SubMenu" defines the location in the target menu where the class will appear.
      * The "Class" is the identifier used to construct the object, typically obtained from T::StaticClass()->Name.
@@ -26,7 +32,7 @@ namespace ToolKit
      */
     constexpr StringView EntityMenuMetaKey    = "EntityMenuMetaKey";
 
-    /** Same as EntityMenuMetaKey the ony difference is, this appears in component view. */
+    /** Same as EntityMenuMetaKey, for the component view's Add Component menu (RegisterComponentMenuItem). */
     constexpr StringView ComponentMenuMetaKey = "ComponentMenuMetaKey";
 
   } // namespace Editor

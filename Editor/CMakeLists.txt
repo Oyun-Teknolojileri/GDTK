@@ -20,6 +20,16 @@ file(GLOB_RECURSE EDITOR_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp
 )
 
+# Editor halves of the modules that are compiled into the engine. Each one plugs into the editor through
+# Editor/Source/EditorApi.h from a static initializer, so no editor source names the module, and it is compiled
+# here rather than linked from a static library because a linker drops an archive member nothing references -
+# the registration would never run. Modules/CollideAndSlide/README.md describes the split.
+set(COLLIDE_AND_SLIDE_EDITOR_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../Modules/CollideAndSlide/Editor)
+file(GLOB_RECURSE COLLIDE_AND_SLIDE_EDITOR_SOURCES
+  ${COLLIDE_AND_SLIDE_EDITOR_DIR}/*.cpp
+)
+list(APPEND EDITOR_SOURCES ${COLLIDE_AND_SLIDE_EDITOR_SOURCES})
+
 add_executable(Editor WIN32 ${EDITOR_SOURCES})
 
 # Export dynamic symbols so dlopen()'d editor plugins can resolve

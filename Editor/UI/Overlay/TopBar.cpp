@@ -9,6 +9,8 @@
 
 #include "App.h"
 #include "ConsoleWindow.h"
+#include "DynamicMenu.h"
+#include "EditorApi.h"
 #include "EditorCamera.h"
 #include "IconsFontAwesome.h"
 #include "OutlinerWindow.h"
@@ -159,7 +161,7 @@ namespace ToolKit
 
       // Create dynamic menu.
       ImGui::Separator();
-      for (DynamicMenuPtr root : GetApp()->m_customObjectsMenu)
+      for (DynamicMenuPtr root : GetEntityMenus())
       {
         ShowDynamicMenu(root,
                         [](const StringView& className) -> void

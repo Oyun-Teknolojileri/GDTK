@@ -127,5 +127,72 @@ namespace ToolKit
     /** The registered entries, in registration order. The editor draws from this. */
     TK_EDITOR_API ModuleMenuItemArray GetModuleMenuItems();
 
+    // Add menus
+    //////////////////////////////////////////
+
+    /**
+     * Adds a class to the Add menu of the scene (entities) or of the component view (components), so a module
+     * or a plugin puts its classes in front of the user without the editor naming them. Picking the entry
+     * creates the class through the ObjectFactory, so the class has to be registered there by then.
+     *
+     * @param menuPath Submenu the entry goes into, "Menu" or "Menu/SubMenu". Not empty.
+     * @param className The ObjectFactory class name, usually T::StaticClass()->Name.
+     * @param label Text of the entry. Neither it nor the class name may contain '/' or ':'.
+     * @return False for a malformed entry or when the class is already in that menu.
+     */
+    TK_EDITOR_API bool RegisterEntityMenuItem(const String& menuPath, const String& className, const String& label);
+
+    /** Same as RegisterEntityMenuItem, for the component view's Add Component menu. */
+    TK_EDITOR_API bool RegisterComponentMenuItem(const String& menuPath,
+                                                 const String& className,
+                                                 const String& label);
+
+    /**
+     * Removes a class from the menu. A plugin calls this when it unloads, before its classes leave the
+     * ObjectFactory. @return False when the class is not in that menu.
+     */
+    TK_EDITOR_API bool UnregisterEntityMenuItem(const String& className);
+
+    /** Same as UnregisterEntityMenuItem, for the Add Component menu. */
+    TK_EDITOR_API bool UnregisterComponentMenuItem(const String& className);
+
+    /** The registered entity classes as menus, the way the editor draws them. */
+    TK_EDITOR_API DynamicMenuPtrArray GetEntityMenus();
+
+    /** The registered component classes as menus, the way the editor draws them. */
+    TK_EDITOR_API DynamicMenuPtrArray GetComponentMenus();
+
+    // Debug drawing
+    //////////////////////////////////////////
+
+    /**
+     * Adds per frame debug geometry to the scene viewports.
+     * @param scene The scene being drawn.
+     * @param selected The selected entities of that scene.
+     * @param debugObjects Output. Append the entities to draw this frame, usually LineBatch objects; the
+     *                     editor draws them once and drops them, so build them per call and keep no reference.
+     */
+    typedef std::function<void(Scene* scene, const EntityPtrArray& selected, EntityPtrArray& debugObjects)>
+        DebugDrawFn;
+
+    /**
+     * Adds a debug draw callback, so a module can visualize its own data (a collision shape, a volume) without
+     * the editor renderer knowing the module. Called on the render path once per scene viewport and frame.
+     *
+     * Same lifetime rule as a console command: the callback must not capture engine objects; it gets the
+     * scene and the selection as arguments instead.
+     *
+     * @param name Unique name of the callback, e.g. the module name.
+     * @param fn The callback.
+     * @return False when the name is already taken.
+     */
+    TK_EDITOR_API bool RegisterDebugDrawFn(const String& name, const DebugDrawFn& fn);
+
+    /** Removes a debug draw callback. @return False when no callback with that name is registered. */
+    TK_EDITOR_API bool UnregisterDebugDrawFn(const String& name);
+
+    /** Runs every registered debug draw callback. The editor renderer calls this. */
+    TK_EDITOR_API void RunDebugDrawFns(Scene* scene, const EntityPtrArray& selected, EntityPtrArray& debugObjects);
+
   } // namespace Editor
 } // namespace ToolKit

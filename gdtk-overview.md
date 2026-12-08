@@ -1794,7 +1794,9 @@ Rules that make it behave:
   mesh instead.
 - **The editor draws what the solver tests.** A selected body shows its collision shape as lines
   (`ConvexShape::GetWireframe`, placed by the body's world transform): green static, orange kinematic,
-  grey disabled. The console command `ShowPhysicsBodies true` draws every body in the scene.
+  grey disabled. The console command `ShowPhysicsBodies 1` draws every body in the scene. All of it is the
+  module's editor half (`Modules/CollideAndSlide/Editor/`, compiled into Editor.exe and registered
+  through `EditorApi.h`), the Add Component entry (*Physics -> Physics Body Component*) included.
 - **The scene BVH is the broad phase.** `GatherColliders` asks `AABBTree::VolumeQuery` for the
   entities the swept bounds reach and keeps the ones with a collidable `PhysicsBodyComponent`. An
   entity whose bounds are infinitesimal (no mesh, no `AABBOverrideComponent`) is invisible to the
@@ -2304,6 +2306,17 @@ TK_EDITOR_API bool RegisterModuleMenuItem(const String& moduleName, const String
                                           const String& shortcut = "");
 TK_EDITOR_API void UnregisterModuleMenu(const String& moduleName);
 TK_EDITOR_API ModuleMenuItemArray GetModuleMenuItems();
+
+TK_EDITOR_API bool RegisterEntityMenuItem(const String& menuPath, const String& className, const String& label);
+TK_EDITOR_API bool RegisterComponentMenuItem(const String& menuPath, const String& className, const String& label);
+TK_EDITOR_API bool UnregisterEntityMenuItem(const String& className);
+TK_EDITOR_API bool UnregisterComponentMenuItem(const String& className);
+TK_EDITOR_API DynamicMenuPtrArray GetEntityMenus();
+TK_EDITOR_API DynamicMenuPtrArray GetComponentMenus();
+
+TK_EDITOR_API bool RegisterDebugDrawFn(const String& name, const DebugDrawFn& fn);
+TK_EDITOR_API bool UnregisterDebugDrawFn(const String& name);
+TK_EDITOR_API void RunDebugDrawFns(Scene* scene, const EntityPtrArray& selected, EntityPtrArray& debugObjects);
 ```
 
 The command table behind it is editor wide (a `std::map` behind a mutex) and lives
@@ -2317,10 +2330,31 @@ under **Modules -> `<moduleName>`** in the main menu bar, and
 entry only exists while something is registered, a module that registers nothing
 gets no submenu, and the `enabled` predicate is what greys an entry out (the
 capture entries are disabled while RenderDoc is not in the process). Menus are
-deliberately a separate, action based table and not `DynamicMenu`: the dynamic
-menus are built from ObjectFactory class meta values for the Add menu, while a
-module entry is a callback, not a class name. Keyboard shortcuts are still the
-editor's (`EditorMetaKeys.h`); the `shortcut` argument is display text only.
+deliberately a separate, action based table from the Add menus below: a module
+entry is a callback, not a class name. The `shortcut` argument is display text only;
+the editor binds no key for it.
+
+The Add menus take classes: `RegisterEntityMenuItem` puts a class in the scene's Add
+menu (top bar), `RegisterComponentMenuItem` in the component view's **Add Component**
+menu, under `menuPath` ("Menu" or "Menu/SubMenu") with `label` as the entry text.
+Picking an entry creates the class through the ObjectFactory. The menus are built
+(`ConstructDynamicMenu`) from the registry when it changes, and `TopBar` and
+`ComponentView` draw `GetEntityMenus()` / `GetComponentMenus()`.
+
+Two ways lead into that one table. Editor side code (a module's editor half, an editor
+plugin) calls the functions above and unregisters on shutdown. Code that does not link
+the editor - a game plugin - puts `EntityMenuMetaKey` / `ComponentMenuMetaKey`
+(`EditorMetaKeys.h`, value `"Menu/SubMenu/Class:Name"`) on its class meta instead:
+`App::ImplementMetaKeys` installs ObjectFactory meta processors that parse the value into
+the same table when the class registers and take it out when it unregisters, so a plugin
+that unloads leaves no entry behind. The processors exist from `App::Init` on, which is
+before any plugin loads but after the engine registered its own classes - an engine
+linked module therefore uses the function, not the key.
+
+The third part is debug geometry: `RegisterDebugDrawFn` hands a callback the scene and the
+selection once per scene viewport and frame, and the callback appends the entities to draw
+(LineBatch objects, built per call). `EditorRenderer` calls `RunDebugDrawFns` and does not know
+which modules draw. The collide and slide module's collision shape lines use it.
 
 The library is looked up by name (`renderdoc.dll` / `librenderdoc.so`, and
 `libVkLayer_GLES_RenderDoc.so` on Android), which is how an injected RenderDoc
@@ -2928,7 +2962,7 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | RenderDoc capture core (engine, any host) | `ToolKit/Source/RenderDocCapture.h` |
 | RenderDoc editor glue (commands, menu, capture directory) | `Modules/RenderDoc/Source/RenderDocModule.h` |
 | RenderDoc in-application API header (vendored) | `Dependency/utilities/renderdoc_app.h` |
-| Editor API for modules (console commands, console output) | `Editor/Source/EditorApi.h` |
+| Editor API for modules (console commands, console output, Modules menu, debug draw) | `Editor/Source/EditorApi.h` |
 | Frame capture request hook (game code) | `ToolKit/Source/FrameCapture.h` |
 | Capture and its report tool (capture -> .rdc -> json / markdown / PNGs) | `Modules/RenderDoc/README.md` |
 | Baked probe data (dense bake grid + `.pbs` brick pool format) | `ToolKit/Resources/ProbeVolume.h`, `ToolKit/Resources/ProbeBrickPool.h` |

@@ -9,6 +9,12 @@ The sources are compiled **into the engine library**, not into a library of thei
 factory, and the Web / Android builds link the engine as one unit anyway. `ToolKit/CMakeLists.txt`
 pulls the sources in and adds `Source/` to the public include path.
 
+The editor half lives in `Editor/` and is compiled into `Editor.exe` (`Editor/CMakeLists.txt` globs the
+folder). It plugs in only through `Editor/Source/EditorApi.h`, from a static initializer, so no editor
+source names the module: the `ShowPhysicsBodies` console command, the collision shape debug lines
+(`RegisterDebugDrawFn`) and the *Add Component -> Physics -> Physics Body Component* entry
+(`RegisterComponentMenuItem`).
+
 ```
 Modules/CollideAndSlide/
   Source/
@@ -18,16 +24,19 @@ Modules/CollideAndSlide/
     CollideAndSlide.h/.cpp      Scene gather, depenetration, sweep + slide move
     PhysicsBodyComponent.h/.cpp Static / kinematic body component and its shape
     CharacterController.h/.cpp  Velocity, gravity and jump on top of the solver
+  Editor/
+    CollideAndSlideEditor.cpp   Debug lines, ShowPhysicsBodies and the menu entry, through EditorApi.h
 ```
 
 ## Using it
 
 1. **Mark what blocks.** Add a `PhysicsBodyComponent` to a static entity (editor: *Add Component ->
-   Physics Body Component*, `Motion = Static`). The default shape is `Bounds`, a box over the
+   Physics -> Physics Body Component*, `Motion = Static`). The default shape is `Bounds`, a box over the
    entity's own bounding box, so a level needs no per object sizing. `Mesh Hull` builds the convex
    hull of the mesh instead, and `Box` / `Sphere` / `Capsule` take their sizes from the component.
    Selecting the entity draws the shape the solver tests as lines (green static, orange kinematic,
-   grey disabled); `ShowPhysicsBodies true` in the console draws every body in the scene.
+   grey disabled); `ShowPhysicsBodies 1` in the console draws every body in the scene, `0` goes back to
+   the selection.
 2. **Move something.** Either drive `CollideAndSlide::Move` directly, or give a kinematic body a
    `CharacterController`:
 

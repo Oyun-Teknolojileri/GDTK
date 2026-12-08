@@ -10,6 +10,8 @@
 #include "Action.h"
 #include "App.h"
 #include "CustomDataView.h"
+#include "DynamicMenu.h"
+#include "EditorApi.h"
 #include "EditorLightProbeVolumeComponent.h"
 #include "EditorScene.h"
 
@@ -21,7 +23,6 @@
 #include <LightmapComponent.h>
 #include <Material.h>
 #include <Mesh.h>
-#include <PhysicsBodyComponent.h>
 
 #include <algorithm>
 
@@ -1023,26 +1024,9 @@ namespace ToolKit
             }
           }
 
-          // Collide and slide body. Anything with geometry becomes a static obstacle by default,
-          // which is what a level needs: add it and the entity is solid.
-          if (ImGui::MenuItem("Physics Body Component"))
-          {
-            if (ntt->GetComponentFast<PhysicsBodyComponent>() == nullptr)
-            {
-              ntt->AddComponent<PhysicsBodyComponent>();
-              componentAdded = true;
-              editor->SetStatusMsg(g_successStr);
-            }
-            else
-            {
-              editor->SetStatusMsg(g_statusFailed);
-              TK_WRN("Physics Body Component already exists.");
-            }
-          }
-
           // Create dynamic menu.
           ImGui::Separator();
-          for (DynamicMenuPtr root : editor->m_customComponentsMenu)
+          for (DynamicMenuPtr root : GetComponentMenus())
           {
             ShowDynamicMenu(root,
                             [ntt, &componentAdded](const StringView& className) -> void

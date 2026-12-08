@@ -9,6 +9,7 @@
 
 #include "App.h"
 #include "ConsoleWindow.h"
+#include "DynamicMenu.h"
 
 #include <map>
 #include <mutex>
@@ -62,6 +63,127 @@ namespace ToolKit
       {
         static ModuleMenuItemArray items;
         return items;
+      }
+
+      /**
+       * Debug draw callbacks, by name. Same lifetime rule as the tables above: the callbacks capture no
+       * engine object, the scene and the selection are handed to them per call.
+       */
+      std::mutex& DebugDrawMutex()
+      {
+        static std::mutex mutex;
+        return mutex;
+      }
+
+      std::map<String, DebugDrawFn>& DebugDrawTable()
+      {
+        static std::map<String, DebugDrawFn> callbacks;
+        return callbacks;
+      }
+
+      /**
+       * One Add menu: the registered classes and the menus built from them. The menus are rebuilt only when an
+       * entry changes, not per draw. Holds strings and plain menu structs, no engine object.
+       */
+      struct ClassMenuTable
+      {
+        struct Entry
+        {
+          String menuPath;
+          String className;
+          String label;
+        };
+
+        std::vector<Entry> entries;
+        DynamicMenuPtrArray menus;
+        bool dirty = false;
+      };
+
+      std::mutex& ClassMenuMutex()
+      {
+        static std::mutex mutex;
+        return mutex;
+      }
+
+      ClassMenuTable& EntityMenuTable()
+      {
+        static ClassMenuTable table;
+        return table;
+      }
+
+      ClassMenuTable& ComponentMenuTable()
+      {
+        static ClassMenuTable table;
+        return table;
+      }
+
+      bool RegisterClassMenuItem(ClassMenuTable& table,
+                                 const String& menuPath,
+                                 const String& className,
+                                 const String& label)
+      {
+        // The menu builder splits on '/' and on the last ':', so neither may appear in the class or the label.
+        const auto hasSeparator = [](const String& text) -> bool
+        { return text.find_first_of("/:") != String::npos; };
+
+        if (menuPath.empty() || className.empty() || label.empty() || hasSeparator(className) ||
+            hasSeparator(label) || menuPath.find(':') != String::npos)
+        {
+          TK_WRN("Malformed menu entry: '%s/%s:%s'.", menuPath.c_str(), className.c_str(), label.c_str());
+          return false;
+        }
+
+        std::lock_guard<std::mutex> lock(ClassMenuMutex());
+
+        for (const ClassMenuTable::Entry& entry : table.entries)
+        {
+          if (entry.className == className)
+          {
+            return false;
+          }
+        }
+
+        table.entries.push_back({menuPath, className, label});
+        table.dirty = true;
+        return true;
+      }
+
+      bool UnregisterClassMenuItem(ClassMenuTable& table, const String& className)
+      {
+        std::lock_guard<std::mutex> lock(ClassMenuMutex());
+
+        for (auto it = table.entries.begin(); it != table.entries.end(); ++it)
+        {
+          if (it->className == className)
+          {
+            table.entries.erase(it);
+            table.dirty = true;
+            return true;
+          }
+        }
+
+        return false;
+      }
+
+      DynamicMenuPtrArray GetClassMenus(ClassMenuTable& table)
+      {
+        std::lock_guard<std::mutex> lock(ClassMenuMutex());
+
+        if (table.dirty)
+        {
+          StringArray descriptors;
+          descriptors.reserve(table.entries.size());
+          for (const ClassMenuTable::Entry& entry : table.entries)
+          {
+            descriptors.push_back(entry.menuPath + "/" + entry.className + ":" + entry.label);
+          }
+
+          table.menus.clear();
+          ConstructDynamicMenu(descriptors, table.menus);
+          table.dirty = false;
+        }
+
+        return table.menus;
       }
 
     } // namespace
@@ -189,6 +311,75 @@ namespace ToolKit
     {
       std::lock_guard<std::mutex> lock(ModuleMenuMutex());
       return ModuleMenuTable();
+    }
+
+    bool RegisterEntityMenuItem(const String& menuPath, const String& className, const String& label)
+    {
+      return RegisterClassMenuItem(EntityMenuTable(), menuPath, className, label);
+    }
+
+    bool RegisterComponentMenuItem(const String& menuPath, const String& className, const String& label)
+    {
+      return RegisterClassMenuItem(ComponentMenuTable(), menuPath, className, label);
+    }
+
+    bool UnregisterEntityMenuItem(const String& className)
+    {
+      return UnregisterClassMenuItem(EntityMenuTable(), className);
+    }
+
+    bool UnregisterComponentMenuItem(const String& className)
+    {
+      return UnregisterClassMenuItem(ComponentMenuTable(), className);
+    }
+
+    DynamicMenuPtrArray GetEntityMenus() { return GetClassMenus(EntityMenuTable()); }
+
+    DynamicMenuPtrArray GetComponentMenus() { return GetClassMenus(ComponentMenuTable()); }
+
+    bool RegisterDebugDrawFn(const String& name, const DebugDrawFn& fn)
+    {
+      if (name.empty() || fn == nullptr)
+      {
+        return false;
+      }
+
+      std::lock_guard<std::mutex> lock(DebugDrawMutex());
+
+      if (DebugDrawTable().find(name) != DebugDrawTable().end())
+      {
+        TK_WRN("Debug draw callback '%s' is already registered.", name.c_str());
+        return false;
+      }
+
+      DebugDrawTable()[name] = fn;
+      return true;
+    }
+
+    bool UnregisterDebugDrawFn(const String& name)
+    {
+      std::lock_guard<std::mutex> lock(DebugDrawMutex());
+      return DebugDrawTable().erase(name) > 0;
+    }
+
+    void RunDebugDrawFns(Scene* scene, const EntityPtrArray& selected, EntityPtrArray& debugObjects)
+    {
+      if (scene == nullptr)
+      {
+        return;
+      }
+
+      // Called outside the lock, on a copy: a callback may register or unregister one itself.
+      std::map<String, DebugDrawFn> callbacks;
+      {
+        std::lock_guard<std::mutex> lock(DebugDrawMutex());
+        callbacks = DebugDrawTable();
+      }
+
+      for (const auto& callback : callbacks)
+      {
+        callback.second(scene, selected, debugObjects);
+      }
     }
 
   } // namespace Editor
