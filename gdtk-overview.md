@@ -48,7 +48,7 @@ GDTK/
 │   │   └── Source/              # Hull, shapes, GJK / EPA, solver, body component, character controller
 ├── Templates/
 │   ├── Plugin/                  # Plugin template
-│   └── Game/                    # Game template
+│   └── Game/                    # Game template (Codes/Editor/: editor half, plugin build only)
 ├── Dependency/                  # Vendored deps (assimp, glm, glad, SDL2, imgui, ...)
 ├── Resources/                   # Engine resources (shaders, textures, default scenes)
 ├── Config/                      # Default engine config files
@@ -2294,7 +2294,8 @@ is inert.
 editor's exported surface for modules:
 
 ```cpp
-TK_EDITOR_API bool RegisterConsoleCommand(const String& name, const ConsoleCommandFn& fn);
+TK_EDITOR_API bool RegisterConsoleCommand(const String& name, const ConsoleCommandFn& fn,
+                                          const String& owner = "");
 TK_EDITOR_API bool UnregisterConsoleCommand(const String& name);
 TK_EDITOR_API ConsoleCommandFn FindConsoleCommand(const String& name);
 TK_EDITOR_API StringArray GetConsoleCommandNames();
@@ -2307,16 +2308,20 @@ TK_EDITOR_API bool RegisterModuleMenuItem(const String& moduleName, const String
 TK_EDITOR_API void UnregisterModuleMenu(const String& moduleName);
 TK_EDITOR_API ModuleMenuItemArray GetModuleMenuItems();
 
-TK_EDITOR_API bool RegisterEntityMenuItem(const String& menuPath, const String& className, const String& label);
-TK_EDITOR_API bool RegisterComponentMenuItem(const String& menuPath, const String& className, const String& label);
+TK_EDITOR_API bool RegisterEntityMenuItem(const String& menuPath, const String& className, const String& label,
+                                          const String& owner = "");
+TK_EDITOR_API bool RegisterComponentMenuItem(const String& menuPath, const String& className, const String& label,
+                                             const String& owner = "");
 TK_EDITOR_API bool UnregisterEntityMenuItem(const String& className);
 TK_EDITOR_API bool UnregisterComponentMenuItem(const String& className);
 TK_EDITOR_API DynamicMenuPtrArray GetEntityMenus();
 TK_EDITOR_API DynamicMenuPtrArray GetComponentMenus();
 
-TK_EDITOR_API bool RegisterDebugDrawFn(const String& name, const DebugDrawFn& fn);
+TK_EDITOR_API bool RegisterDebugDrawFn(const String& name, const DebugDrawFn& fn, const String& owner = "");
 TK_EDITOR_API bool UnregisterDebugDrawFn(const String& name);
 TK_EDITOR_API void RunDebugDrawFns(Scene* scene, const EntityPtrArray& selected, EntityPtrArray& debugObjects);
+
+TK_EDITOR_API void UnregisterOwner(const String& owner);
 ```
 
 The command table behind it is editor wide (a `std::map` behind a mutex) and lives
@@ -2341,20 +2346,34 @@ Picking an entry creates the class through the ObjectFactory. The menus are buil
 (`ConstructDynamicMenu`) from the registry when it changes, and `TopBar` and
 `ComponentView` draw `GetEntityMenus()` / `GetComponentMenus()`.
 
-Two ways lead into that one table. Editor side code (a module's editor half, an editor
-plugin) calls the functions above and unregisters on shutdown. Code that does not link
-the editor - a game plugin - puts `EntityMenuMetaKey` / `ComponentMenuMetaKey`
-(`EditorMetaKeys.h`, value `"Menu/SubMenu/Class:Name"`) on its class meta instead:
-`App::ImplementMetaKeys` installs ObjectFactory meta processors that parse the value into
-the same table when the class registers and take it out when it unregisters, so a plugin
-that unloads leaves no entry behind. The processors exist from `App::Init` on, which is
-before any plugin loads but after the engine registered its own classes - an engine
-linked module therefore uses the function, not the key.
+These functions are the only way into the Add menus; the former
+`EntityMenuMetaKey` / `ComponentMenuMetaKey` class meta keys (`EditorMetaKeys.h`) are
+gone. A game reaches them from its editor half (below).
 
 The third part is debug geometry: `RegisterDebugDrawFn` hands a callback the scene and the
 selection once per scene viewport and frame, and the callback appends the entities to draw
 (LineBatch objects, built per call). `EditorRenderer` calls `RunDebugDrawFns` and does not know
 which modules draw. The collide and slide module's collision shape lines use it.
+
+**Owners.** Every registration takes an optional `owner`, and `UnregisterOwner(owner)`
+removes all of that owner's commands, Add menu entries, debug draw callbacks and the
+Modules menu entries whose module name is the owner. Code that can be unloaded (a game,
+an editor plugin) registers under its own name and calls it from its unload, because an
+entry left behind would point into a freed library. Code compiled into Editor.exe (the
+editor halves of engine modules, which register from static initializers) is never
+unloaded and leaves the owner empty; `UnregisterOwner("")` is ignored.
+
+**The editor half of a game.** `Templates/Game/Codes/Editor/` is compiled only in the
+`PLUGIN_BUILD` branch of `Codes/CMakeLists.txt`, i.e. into the DLL the editor loads,
+which then links `TK::Editor` (`CMake/ToolKitEditor.cmake`) and gets `TK_GAME_EDITOR`
+and `TK_GAME_NAME` defined. The standalone, web and Android builds never compile the
+folder, so the shipped game carries no editor code and no `Editor.exe` import.
+`Game::OnLoad` calls `GameEditor::Register()` and `Game::OnUnload` calls
+`GameEditor::Unregister()` (= `UnregisterOwner(GameEditor::Owner)`, the project name),
+under `#ifdef TK_GAME_EDITOR`, so a hot reload re-registers from the new library. The
+folder is optional: a project without it (every project made before it existed) builds
+as before. Such a plugin DLL can only be loaded by the editor, which is the only host
+that loads game plugins.
 
 The library is looked up by name (`renderdoc.dll` / `librenderdoc.so`, and
 `libVkLayer_GLES_RenderDoc.so` on Android), which is how an injected RenderDoc
@@ -2962,7 +2981,8 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | RenderDoc capture core (engine, any host) | `ToolKit/Source/RenderDocCapture.h` |
 | RenderDoc editor glue (commands, menu, capture directory) | `Modules/RenderDoc/Source/RenderDocModule.h` |
 | RenderDoc in-application API header (vendored) | `Dependency/utilities/renderdoc_app.h` |
-| Editor API for modules (console commands, console output, Modules menu, debug draw) | `Editor/Source/EditorApi.h` |
+| Editor API for modules and games (console commands, console output, Modules menu, Add menus, debug draw, owners) | `Editor/Source/EditorApi.h` |
+| Editor half of a game (plugin build only) | `Templates/Game/Codes/Editor/GameEditor.h` |
 | Frame capture request hook (game code) | `ToolKit/Source/FrameCapture.h` |
 | Capture and its report tool (capture -> .rdc -> json / markdown / PNGs) | `Modules/RenderDoc/README.md` |
 | Baked probe data (dense bake grid + `.pbs` brick pool format) | `ToolKit/Resources/ProbeVolume.h`, `ToolKit/Resources/ProbeBrickPool.h` |

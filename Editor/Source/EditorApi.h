@@ -11,10 +11,17 @@
  * @file EditorApi.h The surface the editor exports to its modules.
  *
  * A module links against the editor and calls these functions to plug itself
- * into the running editor: register console commands, write into the console.
- * Keeping the surface this small is the point - a module that needs more than a
- * command table and a log line is usually a module that should have been editor
- * code.
+ * into the running editor: console commands, console output, the Modules menu,
+ * the Add menus and debug geometry. The callers are the editor halves of engine
+ * modules (compiled into Editor.exe), editor plugins, and the editor half of a
+ * game (Codes/Editor/ of a game project, compiled only into the plugin the editor
+ * loads - never into the standalone game).
+ *
+ * Owners: every registration can name an owner, and UnregisterOwner(owner) takes
+ * all of that owner's entries out in one call. Code that can be unloaded - a game
+ * or an editor plugin - registers under its own name and calls UnregisterOwner
+ * from its unload, so no table is left holding a function from a freed library.
+ * Code compiled into Editor.exe is never unloaded and may leave the owner empty.
  *
  * The editor side of the contract is ConsoleWindow: it drains the same registry
  * for its command list, its auto complete and its command execution, so a
@@ -52,7 +59,9 @@ namespace ToolKit
      * @return False when the name is already taken; the first registration wins,
      * so a module cannot shadow a built in command.
      */
-    TK_EDITOR_API bool RegisterConsoleCommand(const String& name, const ConsoleCommandFn& fn);
+    TK_EDITOR_API bool RegisterConsoleCommand(const String& name,
+                                              const ConsoleCommandFn& fn,
+                                              const String& owner = "");
 
     /**
      * Removes a command. Modules call this from their shutdown so the console
@@ -138,18 +147,23 @@ namespace ToolKit
      * @param menuPath Submenu the entry goes into, "Menu" or "Menu/SubMenu". Not empty.
      * @param className The ObjectFactory class name, usually T::StaticClass()->Name.
      * @param label Text of the entry. Neither it nor the class name may contain '/' or ':'.
+     * @param owner Optional owner, for UnregisterOwner.
      * @return False for a malformed entry or when the class is already in that menu.
      */
-    TK_EDITOR_API bool RegisterEntityMenuItem(const String& menuPath, const String& className, const String& label);
+    TK_EDITOR_API bool RegisterEntityMenuItem(const String& menuPath,
+                                              const String& className,
+                                              const String& label,
+                                              const String& owner = "");
 
     /** Same as RegisterEntityMenuItem, for the component view's Add Component menu. */
     TK_EDITOR_API bool RegisterComponentMenuItem(const String& menuPath,
                                                  const String& className,
-                                                 const String& label);
+                                                 const String& label,
+                                                 const String& owner = "");
 
     /**
-     * Removes a class from the menu. A plugin calls this when it unloads, before its classes leave the
-     * ObjectFactory. @return False when the class is not in that menu.
+     * Removes a class from the menu. A plugin does this when it unloads, before its classes leave the
+     * ObjectFactory (UnregisterOwner covers it). @return False when the class is not in that menu.
      */
     TK_EDITOR_API bool UnregisterEntityMenuItem(const String& className);
 
@@ -184,15 +198,28 @@ namespace ToolKit
      *
      * @param name Unique name of the callback, e.g. the module name.
      * @param fn The callback.
+     * @param owner Optional owner, for UnregisterOwner.
      * @return False when the name is already taken.
      */
-    TK_EDITOR_API bool RegisterDebugDrawFn(const String& name, const DebugDrawFn& fn);
+    TK_EDITOR_API bool RegisterDebugDrawFn(const String& name, const DebugDrawFn& fn, const String& owner = "");
 
     /** Removes a debug draw callback. @return False when no callback with that name is registered. */
     TK_EDITOR_API bool UnregisterDebugDrawFn(const String& name);
 
     /** Runs every registered debug draw callback. The editor renderer calls this. */
     TK_EDITOR_API void RunDebugDrawFns(Scene* scene, const EntityPtrArray& selected, EntityPtrArray& debugObjects);
+
+    // Owners
+    //////////////////////////////////////////
+
+    /**
+     * Removes everything registered under `owner`: console commands, Add menu entries, debug draw callbacks,
+     * and the Modules menu entries whose module name is `owner`. A game or editor plugin calls this from its
+     * unload; after it returns the editor holds no function from the plugin's library.
+     * @param owner The owner the entries were registered with. An empty owner is ignored, so the editor's own
+     *              unowned entries cannot be removed by accident.
+     */
+    TK_EDITOR_API void UnregisterOwner(const String& owner);
 
   } // namespace Editor
 } // namespace ToolKit

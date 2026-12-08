@@ -11,6 +11,7 @@
 #include "ConsoleWindow.h"
 #include "DynamicMenu.h"
 
+#include <algorithm>
 #include <map>
 #include <mutex>
 
@@ -38,10 +39,28 @@ namespace ToolKit
         return mutex;
       }
 
-      std::map<String, ConsoleCommandFn>& CommandTable()
+      /** A registered callback and who registered it (see UnregisterOwner). */
+      template <typename Fn>
+      struct OwnedFn
       {
-        static std::map<String, ConsoleCommandFn> commands;
+        Fn fn;
+        String owner;
+      };
+
+      std::map<String, OwnedFn<ConsoleCommandFn>>& CommandTable()
+      {
+        static std::map<String, OwnedFn<ConsoleCommandFn>> commands;
         return commands;
+      }
+
+      /** Erases the entries of a name keyed table that belong to `owner`. */
+      template <typename Fn>
+      void EraseOwned(std::map<String, OwnedFn<Fn>>& table, const String& owner)
+      {
+        for (auto it = table.begin(); it != table.end();)
+        {
+          it = it->second.owner == owner ? table.erase(it) : std::next(it);
+        }
       }
 
       /**
@@ -75,9 +94,9 @@ namespace ToolKit
         return mutex;
       }
 
-      std::map<String, DebugDrawFn>& DebugDrawTable()
+      std::map<String, OwnedFn<DebugDrawFn>>& DebugDrawTable()
       {
-        static std::map<String, DebugDrawFn> callbacks;
+        static std::map<String, OwnedFn<DebugDrawFn>> callbacks;
         return callbacks;
       }
 
@@ -92,6 +111,7 @@ namespace ToolKit
           String menuPath;
           String className;
           String label;
+          String owner;
         };
 
         std::vector<Entry> entries;
@@ -120,7 +140,8 @@ namespace ToolKit
       bool RegisterClassMenuItem(ClassMenuTable& table,
                                  const String& menuPath,
                                  const String& className,
-                                 const String& label)
+                                 const String& label,
+                                 const String& owner)
       {
         // The menu builder splits on '/' and on the last ':', so neither may appear in the class or the label.
         const auto hasSeparator = [](const String& text) -> bool
@@ -143,7 +164,7 @@ namespace ToolKit
           }
         }
 
-        table.entries.push_back({menuPath, className, label});
+        table.entries.push_back({menuPath, className, label, owner});
         table.dirty = true;
         return true;
       }
@@ -163,6 +184,20 @@ namespace ToolKit
         }
 
         return false;
+      }
+
+      void UnregisterOwnedClassMenuItems(ClassMenuTable& table, const String& owner)
+      {
+        std::lock_guard<std::mutex> lock(ClassMenuMutex());
+
+        const size_t before = table.entries.size();
+        table.entries.erase(std::remove_if(table.entries.begin(),
+                                           table.entries.end(),
+                                           [&owner](const ClassMenuTable::Entry& entry) -> bool
+                                           { return entry.owner == owner; }),
+                            table.entries.end());
+
+        table.dirty = table.dirty || table.entries.size() != before;
       }
 
       DynamicMenuPtrArray GetClassMenus(ClassMenuTable& table)
@@ -188,7 +223,7 @@ namespace ToolKit
 
     } // namespace
 
-    bool RegisterConsoleCommand(const String& name, const ConsoleCommandFn& fn)
+    bool RegisterConsoleCommand(const String& name, const ConsoleCommandFn& fn, const String& owner)
     {
       if (name.empty() || fn == nullptr)
       {
@@ -203,7 +238,7 @@ namespace ToolKit
         return false;
       }
 
-      CommandTable()[name] = fn;
+      CommandTable()[name] = {fn, owner};
       return true;
     }
 
@@ -223,7 +258,7 @@ namespace ToolKit
         return nullptr;
       }
 
-      return command->second;
+      return command->second.fn;
     }
 
     StringArray GetConsoleCommandNames()
@@ -313,14 +348,20 @@ namespace ToolKit
       return ModuleMenuTable();
     }
 
-    bool RegisterEntityMenuItem(const String& menuPath, const String& className, const String& label)
+    bool RegisterEntityMenuItem(const String& menuPath,
+                                const String& className,
+                                const String& label,
+                                const String& owner)
     {
-      return RegisterClassMenuItem(EntityMenuTable(), menuPath, className, label);
+      return RegisterClassMenuItem(EntityMenuTable(), menuPath, className, label, owner);
     }
 
-    bool RegisterComponentMenuItem(const String& menuPath, const String& className, const String& label)
+    bool RegisterComponentMenuItem(const String& menuPath,
+                                   const String& className,
+                                   const String& label,
+                                   const String& owner)
     {
-      return RegisterClassMenuItem(ComponentMenuTable(), menuPath, className, label);
+      return RegisterClassMenuItem(ComponentMenuTable(), menuPath, className, label, owner);
     }
 
     bool UnregisterEntityMenuItem(const String& className)
@@ -337,7 +378,7 @@ namespace ToolKit
 
     DynamicMenuPtrArray GetComponentMenus() { return GetClassMenus(ComponentMenuTable()); }
 
-    bool RegisterDebugDrawFn(const String& name, const DebugDrawFn& fn)
+    bool RegisterDebugDrawFn(const String& name, const DebugDrawFn& fn, const String& owner)
     {
       if (name.empty() || fn == nullptr)
       {
@@ -352,7 +393,7 @@ namespace ToolKit
         return false;
       }
 
-      DebugDrawTable()[name] = fn;
+      DebugDrawTable()[name] = {fn, owner};
       return true;
     }
 
@@ -370,7 +411,7 @@ namespace ToolKit
       }
 
       // Called outside the lock, on a copy: a callback may register or unregister one itself.
-      std::map<String, DebugDrawFn> callbacks;
+      std::map<String, OwnedFn<DebugDrawFn>> callbacks;
       {
         std::lock_guard<std::mutex> lock(DebugDrawMutex());
         callbacks = DebugDrawTable();
@@ -378,8 +419,30 @@ namespace ToolKit
 
       for (const auto& callback : callbacks)
       {
-        callback.second(scene, selected, debugObjects);
+        callback.second.fn(scene, selected, debugObjects);
       }
+    }
+
+    void UnregisterOwner(const String& owner)
+    {
+      if (owner.empty())
+      {
+        return;
+      }
+
+      {
+        std::lock_guard<std::mutex> lock(CommandMutex());
+        EraseOwned(CommandTable(), owner);
+      }
+
+      {
+        std::lock_guard<std::mutex> lock(DebugDrawMutex());
+        EraseOwned(DebugDrawTable(), owner);
+      }
+
+      UnregisterOwnedClassMenuItems(EntityMenuTable(), owner);
+      UnregisterOwnedClassMenuItems(ComponentMenuTable(), owner);
+      UnregisterModuleMenu(owner);
     }
 
   } // namespace Editor

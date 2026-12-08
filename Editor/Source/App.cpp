@@ -11,9 +11,7 @@
 #include "ComponentView.h"
 #include "ConsoleWindow.h"
 #include "DopeSheetView.h"
-#include "EditorApi.h"
 #include "EditorBackendBindings.h"
-#include "EditorMetaKeys.h"
 #include "EditorCamera.h"
 #include "EditorViewport.h"
 #include "EditorViewport2d.h"
@@ -73,7 +71,6 @@ namespace ToolKit
 
     void App::Init()
     {
-      ImplementMetaKeys();
       AssignManagerReporters();
       CreateEditorEntities();
 
@@ -157,83 +154,6 @@ namespace ToolKit
       }
 
       m_perFrameDebugObjects.clear();
-    }
-
-    namespace
-    {
-      /** The parts of a "Menu/SubMenu/Class:Name" menu descriptor. */
-      struct MenuDescriptor
-      {
-        String menuPath;
-        String className;
-        String label;
-      };
-
-      /** Splits a menu descriptor; false, with a warning, when it does not follow the pattern. */
-      bool ParseMenuDescriptor(StringView descriptor, MenuDescriptor& parts)
-      {
-        const String text     = String(descriptor);
-        const size_t lastPath = text.find_last_of('/');
-        const size_t colon    = text.find(':', lastPath == String::npos ? 0 : lastPath);
-
-        if (lastPath == String::npos || lastPath == 0 || colon == String::npos)
-        {
-          TK_WRN("Wrong menu descriptor format: %s", text.c_str());
-          return false;
-        }
-
-        parts.menuPath  = text.substr(0, lastPath);
-        parts.className = text.substr(lastPath + 1, colon - lastPath - 1);
-        parts.label     = text.substr(colon + 1);
-        return true;
-      }
-    } // namespace
-
-    void App::ImplementMetaKeys()
-    {
-      ObjectFactory* objFactory = GetObjectFactory();
-      if (objFactory == nullptr)
-      {
-        return;
-      }
-
-      // The processors capture nothing: they parse the descriptor and hand it to the Add menu tables, which
-      // outlive the App and hold strings only.
-      objFactory->m_metaProcessorRegisterMap[EntityMenuMetaKey] = [](StringView value) -> void
-      {
-        MenuDescriptor parts;
-        if (ParseMenuDescriptor(value, parts))
-        {
-          RegisterEntityMenuItem(parts.menuPath, parts.className, parts.label);
-        }
-      };
-
-      objFactory->m_metaProcessorUnRegisterMap[EntityMenuMetaKey] = [](StringView value) -> void
-      {
-        MenuDescriptor parts;
-        if (ParseMenuDescriptor(value, parts))
-        {
-          UnregisterEntityMenuItem(parts.className);
-        }
-      };
-
-      objFactory->m_metaProcessorRegisterMap[ComponentMenuMetaKey] = [](StringView value) -> void
-      {
-        MenuDescriptor parts;
-        if (ParseMenuDescriptor(value, parts))
-        {
-          RegisterComponentMenuItem(parts.menuPath, parts.className, parts.label);
-        }
-      };
-
-      objFactory->m_metaProcessorUnRegisterMap[ComponentMenuMetaKey] = [](StringView value) -> void
-      {
-        MenuDescriptor parts;
-        if (ParseMenuDescriptor(value, parts))
-        {
-          UnregisterComponentMenuItem(parts.className);
-        }
-      };
     }
 
     void App::CreateNewScene()

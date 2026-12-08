@@ -222,13 +222,6 @@ namespace ToolKit
       void CreateNewScene();
 
       /**
-       * Routes the EntityMenuMetaKey / ComponentMenuMetaKey of every class that registers from now on (plugin
-       * classes) into the Add menu tables of EditorApi.h, and takes the entry out again when the class
-       * unregisters.
-       */
-      void ImplementMetaKeys();
-
-      /**
        * Sizes the editor window to the geometry the loaded project settings were left with: the
        * client size the window had while it was not maximized, plus the maximized state, which
        * Editor/Source/main.cpp applies once the window is shown and resizable. Only a start uses

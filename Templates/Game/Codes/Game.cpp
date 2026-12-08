@@ -7,6 +7,11 @@
 
 #include "Game.h"
 
+#ifdef TK_GAME_EDITOR
+  // Only in the plugin the editor loads; see Editor/GameEditor.h.
+  #include "Editor/GameEditor.h"
+#endif
+
 ToolKit::Game Self;
 
 extern "C" TK_PLUGIN_API ToolKit::Game* TK_STDCAL GetInstance() { return &Self; }
@@ -19,9 +24,19 @@ namespace ToolKit
 
   void Game::Frame(float deltaTime) {}
 
-  void Game::OnLoad(XmlDocumentPtr state) {}
+  void Game::OnLoad(XmlDocumentPtr state)
+  {
+#ifdef TK_GAME_EDITOR
+    GameEditor::Register();
+#endif
+  }
 
-  void Game::OnUnload(XmlDocumentPtr state) {}
+  void Game::OnUnload(XmlDocumentPtr state)
+  {
+#ifdef TK_GAME_EDITOR
+    GameEditor::Unregister();
+#endif
+  }
 
   void Game::OnPlay() {}
 

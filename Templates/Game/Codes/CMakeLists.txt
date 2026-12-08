@@ -136,13 +136,30 @@ elseif(${PLUGIN_BUILD})
     # SDL2 is linked too; at run time it binds to the editor's copy of SDL2.dll.
     # ----------------------------------------------------------------------- #
     set(CMAKE_DEBUG_POSTFIX d) # Matches TK_PLUGIN_DEBUG_EXT ("d.so" / "d.dll").
-    add_library(${GAME_PROJECT_NAME} SHARED Game.cpp ${HEADERS})
+
+    # Editor half of the game: Codes/Editor/ is compiled into this plugin only, never into the standalone,
+    # web or Android builds. It links the editor (TK::Editor, from ToolKitEditor.cmake) and reaches it through
+    # EditorApi.h; TK_GAME_EDITOR is what Game.cpp tests to call it. A project without the folder builds
+    # as before.
+    file(GLOB_RECURSE GAME_EDITOR_SOURCES
+        ${GAME_CODE_DIR}/Editor/*.cpp
+        ${GAME_CODE_DIR}/Editor/*.h)
+
+    add_library(${GAME_PROJECT_NAME} SHARED Game.cpp ${HEADERS} ${GAME_EDITOR_SOURCES})
 
     # The editor loads the project name verbatim -- strip the default "lib" prefix.
     set_target_properties(${GAME_PROJECT_NAME} PROPERTIES PREFIX "")
 
     find_package(SDL2 REQUIRED CONFIG)
     target_link_libraries(${GAME_PROJECT_NAME} PRIVATE TK::ToolKit SDL2)
+
+    if(GAME_EDITOR_SOURCES)
+        include("${TOOLKIT_DIR}/CMake/ToolKitEditor.cmake")
+        target_link_libraries(${GAME_PROJECT_NAME} PRIVATE TK::Editor)
+        target_compile_definitions(${GAME_PROJECT_NAME} PRIVATE
+            TK_GAME_EDITOR
+            TK_GAME_NAME="${GAME_PROJECT_NAME}")
+    endif()
 else()
     # ----------------------------------------------------------------------- #
     # Standalone build: executable hosting the engine.
