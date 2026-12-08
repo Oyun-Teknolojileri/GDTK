@@ -1012,13 +1012,20 @@ directory, and a missing default resource asserts in Debug and logs
 `No default for Class ...`.
 
 - platform `0` = Web, config `0` = Debug, `1` = Develop (RelWithDebInfo),
-  `2` = Deploy (Release, forces a repack).
+  `2` = Deploy (Release).
+- **The Packer does not decide to pack.** A publish packs only when the caller
+  passes `--pack` (or `-p`), or when the last line (`only pack`) is `1`, which
+  always packs and stops there. The editor adds `--pack` from Projects ->
+  Publish -> Packer, one setting per config (on for Deploy, off for Debug and
+  Develop by default). Running `Packer.exe` by hand without `--pack` ships the
+  pak already on disk, or warns that the build starts without resources when
+  there is none - pass `--pack` after any resource change.
 - Use the **Release** Packer for packing. A Debug packer asserts in
   `Framebuffer::SetColorAttachment` while loading a scene, because a null
   backend render target has no GPU data.
 - Output: `<project>/Publish/Web/` with `<Project>.html/.js/.wasm/.data` and
-  `Run.bat`. The pak it preloads (`MinResources.pak`) is built into the project
-  root when missing.
+  `Run.bat`. The pak it preloads is `<project>/MinResources.pak`, the one
+  `--pack` writes.
 
 ### Serving the bundle
 
@@ -1112,8 +1119,8 @@ From `Bin<Config>/` (its `../Resources/Engine` must resolve), with
 <abi>                   # 0 all, 1 armeabi-v7a, 2 arm64-v8a, 3 x86, 4 x86_64
 <platform>              # 0 Web, 1 Windows, 2 Linux, 3 Android, 4 GamePlugin, 5 EditorPlugin
 <icon path>             # absolute path to the source PNG
-<config>                # 0 Debug, 1 Develop (RelWithDebInfo), 2 Deploy (forces a repack)
-<only pack>             # 1 stops after packing
+<config>                # 0 Debug, 1 Develop (RelWithDebInfo), 2 Deploy (Release)
+<only pack>             # 1 packs and stops; otherwise packing needs --pack (see Web)
 ```
 
 The project's `Android/` folder has to exist already - the packer rewrites
