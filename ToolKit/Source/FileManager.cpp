@@ -263,6 +263,11 @@ namespace ToolKit
     TK_LOG("Packing Layers\n");
     LoadAllScenes(LayerPath(""));
 
+    // Scenes only code opens - a prefab spawned by path - are referenced by no scene above, so the
+    // project lists them in ExtraFiles.txt. Loading them here brings in what they use as well.
+    TK_LOG("Packing extra scenes\n");
+    LoadExtraScenes();
+
     // Get all paths of resources
     TK_LOG("Getting all used paths\n");
     GetAllUsedResourcePaths();
@@ -341,14 +346,42 @@ namespace ToolKit
 
       if (ext == SCENE || ext == LAYER)
       {
-        TK_LOG("Packing Scene: %s\n", name.c_str());
-
-        ScenePtr scene = GetSceneManager()->Create<Scene>(pt);
-        scene->Load();
-        scene->Init();
-
-        GetRenderSystem()->FlushRenderTasks(); // Finalize loading baked files.
+        LoadSceneForPack(pt);
       }
+    }
+  }
+
+  void FileManager::LoadSceneForPack(const String& path)
+  {
+    String name;
+    DecomposePath(path, nullptr, &name, nullptr);
+    TK_LOG("Packing Scene: %s\n", name.c_str());
+
+    ScenePtr scene = GetSceneManager()->Create<Scene>(path);
+    scene->Load();
+    scene->Init();
+
+    GetRenderSystem()->FlushRenderTasks(); // Finalize loading baked files.
+  }
+
+  void FileManager::LoadExtraScenes()
+  {
+    for (const String& path : ReadExtraFileList())
+    {
+      String ext;
+      DecomposePath(path, nullptr, nullptr, &ext);
+      if (ext != SCENE && ext != LAYER)
+      {
+        continue;
+      }
+
+      if (!CheckSystemFile(path))
+      {
+        TK_WRN("ExtraFiles.txt lists a scene that does not exist: %s", path.c_str());
+        continue;
+      }
+
+      LoadSceneForPack(path);
     }
   }
 
@@ -817,29 +850,37 @@ namespace ToolKit
 
   void FileManager::GetExtraFilePaths()
   {
-    String extrFilesPathStr   = ConcatPaths({ResourcePath(), "ExtraFiles.txt"});
-    const char* extrFilesPath = extrFilesPathStr.c_str();
-    if (!CheckSystemFile(extrFilesPath))
+    for (const String& path : ReadExtraFileList())
     {
-      GetLogger()->Log("'ExtraFiles.txt' is not found in resources path.");
+      m_allPaths.insert(path);
+    }
+  }
+
+  StringArray FileManager::ReadExtraFileList()
+  {
+    StringArray paths;
+
+    String extraFilesPath = ConcatPaths({ResourcePath(), "ExtraFiles.txt"});
+    if (!CheckSystemFile(extraFilesPath))
+    {
       TK_WRN("'ExtraFiles.txt' is not found in resources path.");
-      return;
+      return paths;
     }
 
-    // Open file and read
     String line;
-    std::fstream file(extrFilesPath);
+    std::fstream file(extraFilesPath);
     while (std::getline(file, line))
     {
       line = Trim(line);
-      if (line[0] == '#') // Comment
+      if (line.empty() || line[0] == '#') // Blank or comment.
       {
         continue;
       }
 
-      m_allPaths.insert(ConcatPaths({ResourcePath(), line}));
+      paths.push_back(ConcatPaths({ResourcePath(), line}));
     }
-    file.close();
+
+    return paths;
   }
 
   String FileManager::ReadAllText(const String& file)

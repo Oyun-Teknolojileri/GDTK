@@ -2661,6 +2661,14 @@ other resource. The editor is not the host that proves this - it sets `m_ignoreP
 loose files (`Editor/Source/main.cpp`, and the Launcher does the same), while the game template
 leaves the flag alone and therefore reads the pak.
 
+**A scene only code opens goes into `ExtraFiles.txt`.** The pack loads every scene under `Scenes/`
+and `Layers/` and takes what they use, so a prefab that game code spawns by path (Lucy's character,
+`Prefabs/Lucy/Lucy.scene`) is in no loaded scene and its meshes, skeleton and animations never
+reach the pak; the game then finds no prefab at run time. A `.scene` / `.layer` line in
+`Resources/ExtraFiles.txt` is therefore loaded too (`FileManager::LoadExtraScenes`, after the
+layers), not only copied, so one line brings the prefab and everything it uses. Other lines are
+still copied as they are.
+
 **What a publish does about packing is a setting, not a rule in the Packer.** `Projects -> Publish ->
 Packer` holds `Pack on Debug`, `Pack on Develop`, `Pack on Deploy` and `Compress textures`, plus a
 `Pack Resources` action that packs immediately with those settings. They are stored in the project's

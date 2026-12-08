@@ -119,6 +119,16 @@ namespace ToolKit
 
     FileDataType GetFile(FileType fileType, ImageFileInfo& fileInfo);
     void LoadAllScenes(const String& path);
+
+    /** Loads one scene or layer so the resource managers hold everything it uses. Packing only. */
+    void LoadSceneForPack(const String& path);
+
+    /**
+     * Loads the scenes and layers listed in ExtraFiles.txt (a prefab code spawns at run time, for one), so
+     * the pack takes what they use too and not only the scene file itself.
+     */
+    void LoadExtraScenes();
+
     void GetAllUsedResourcePaths();
 
     bool ZipPack(const String& zipName);
@@ -137,6 +147,9 @@ namespace ToolKit
 
     void GetAllPaths(const String& path);
     void GetExtraFilePaths();
+
+    /** The entries of the project's Resources/ExtraFiles.txt as absolute paths; comments and blank lines skipped. */
+    StringArray ReadExtraFileList();
 
     XmlFilePtr ReadXmlFileFromZip(ZipFile zfile, const String& relativePath, const char* path);
     uint8* ReadImageFileFromZip(ZipFile zfile, const String& relativePath, ImageFileInfo& fileInfo);
