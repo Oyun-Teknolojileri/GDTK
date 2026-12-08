@@ -126,6 +126,33 @@ namespace ToolKit
 
     GpuBakeContext::~GpuBakeContext() { Destroy(); }
 
+    namespace
+    {
+      /**
+       * Binds the caller's GL context again after Vulkan was brought up on the same thread.
+       *
+       * Creating a Vulkan instance loads every implicit layer installed on the machine, and a layer
+       * may hook OpenGL as well (OBS's capture hook loaded at that moment where this was found). The
+       * editor's next GL call then read through a null context inside the driver (an access
+       * violation at a small address in nvoglv64.dll, on the first mesh upload after Bake). SDL
+       * caches the current context per thread and skips a MakeCurrent it believes is a no-op, so
+       * the context is released first to force the real bind.
+       */
+      void RestoreGlContext(SDL_Window* window, SDL_GLContext context)
+      {
+        if (window == nullptr || context == nullptr)
+        {
+          return;
+        }
+
+        SDL_GL_MakeCurrent(window, nullptr);
+        if (SDL_GL_MakeCurrent(window, context) != 0)
+        {
+          TK_ERR("GPU bake: the caller's OpenGL context could not be made current again: %s", SDL_GetError());
+        }
+      }
+    } // namespace
+
     bool GpuBakeContext::Create(String& error)
     {
       Destroy();
@@ -135,7 +162,10 @@ namespace ToolKit
 #ifdef TK_GPUBAKE_VULKAN
       if (api != "gl")
       {
-        m_vulkan = CreateVulkanRuntime(m_description, vulkanError);
+        SDL_Window* callerWindow    = SDL_WasInit(SDL_INIT_VIDEO) != 0 ? SDL_GL_GetCurrentWindow() : nullptr;
+        SDL_GLContext callerContext = callerWindow != nullptr ? SDL_GL_GetCurrentContext() : nullptr;
+        m_vulkan                    = CreateVulkanRuntime(m_description, vulkanError);
+        RestoreGlContext(callerWindow, callerContext);
         if (m_vulkan != nullptr)
         {
           return true;
@@ -267,8 +297,16 @@ namespace ToolKit
 
     void GpuBakeContext::Destroy()
     {
-      // A tracer still alive keeps its own reference, so the instance outlives it either way.
-      m_vulkan = nullptr;
+      // A tracer still alive keeps its own reference, so the instance outlives it either way. Releasing
+      // the last reference tears the layers down on this thread, so the caller's GL context is bound
+      // again as after creating it (RestoreGlContext).
+      if (m_vulkan != nullptr)
+      {
+        SDL_Window* callerWindow    = SDL_WasInit(SDL_INIT_VIDEO) != 0 ? SDL_GL_GetCurrentWindow() : nullptr;
+        SDL_GLContext callerContext = callerWindow != nullptr ? SDL_GL_GetCurrentContext() : nullptr;
+        m_vulkan                    = nullptr;
+        RestoreGlContext(callerWindow, callerContext);
+      }
       m_description.clear();
 
       if (m_context != nullptr)

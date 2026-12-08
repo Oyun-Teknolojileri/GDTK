@@ -38,6 +38,7 @@
   #endif
 
   #include <algorithm>
+  #include <array>
   #include <cctype>
   #include <chrono>
   #include <cstdio>
@@ -734,6 +735,13 @@ namespace ToolKit
       api.enumeratePhysicalDevices(instance, &deviceCount, devices.data());
 
       std::vector<Candidate> candidates;
+
+      // One entry per physical GPU. Layers and capture tools (OBS among them) can enumerate the same
+      // card more than once, each copy under an adapter LUID of its own, and a copy that reports no
+      // display wins the choice below although it is not a device the driver serves for real: the
+      // bake traced there while the editor's OpenGL context went missing. The first entry of a
+      // device UUID is the one the loader lists for the driver itself, so the later ones are dropped.
+      std::vector<std::array<uint8_t, VK_UUID_SIZE>> seenDevices;
       for (uint32_t i = 0; i < deviceCount; ++i)
       {
         Candidate candidate;
@@ -748,6 +756,18 @@ namespace ToolKit
         api.getPhysicalDeviceProperties2(devices[i], &properties);
         candidate.properties = properties.properties;
         candidate.tier       = CapabilityTier(candidate.properties.deviceType);
+
+        std::array<uint8_t, VK_UUID_SIZE> uuid {};
+        std::memcpy(uuid.data(), ids.deviceUUID, VK_UUID_SIZE);
+        auto seen = std::find(seenDevices.begin(), seenDevices.end(), uuid);
+        if (seen != seenDevices.end())
+        {
+          TK_LOG("GPU bake: [%d] %s skipped (the same GPU as an earlier entry, listed again by a layer).",
+                 candidate.index,
+                 candidate.properties.deviceName);
+          continue;
+        }
+        seenDevices.push_back(uuid);
 
         if (candidate.properties.apiVersion < VK_API_VERSION_1_1 || candidate.tier == 0)
         {
