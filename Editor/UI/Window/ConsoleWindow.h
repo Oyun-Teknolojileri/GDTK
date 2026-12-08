@@ -108,6 +108,10 @@ namespace ToolKit
     const String g_showPhysicsBodies("ShowPhysicsBodies");
     TK_EDITOR_API void ShowPhysicsBodies(TagArgArray tagArgs);
 
+    /** LitMode <0 editor lit | 1 full lit | 2 lighting only | 3 game>: lighting mode of the active viewport. */
+    const String g_litModeCmd("LitMode");
+    TK_EDITOR_API void LitModeExec(TagArgArray tagArgs);
+
     const String g_deleteSelection("DeleteSelection");
     TK_EDITOR_API void DeleteSelection(TagArgArray tagArgs);
 

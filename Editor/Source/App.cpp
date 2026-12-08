@@ -321,7 +321,7 @@ namespace ToolKit
                                               TK_PROFILE_SCOPE("Render " + viewport->m_name);
 
                                               viewport->m_editorRenderer->m_params.App      = g_app;
-                                              viewport->m_editorRenderer->m_params.LitMode  = m_sceneLightingMode;
+                                              viewport->m_editorRenderer->m_params.LitMode  = viewport->m_litMode;
                                               viewport->m_editorRenderer->m_params.Viewport = viewport;
                                               viewport->m_editorRenderer->Render(renderer);
                                             }});
@@ -568,8 +568,17 @@ namespace ToolKit
         // Transitioning to play from stop.
         if (m_gameMod == GameMod::Stop)
         {
-          m_sceneLightingMode  = EditorLitMode::Game;
           m_lastActiveViewport = GetActiveViewport();
+
+          // Every viewport shows the game while it runs, and gets its own mode back on stop.
+          for (WindowPtr wnd : m_windows)
+          {
+            if (EditorViewport* viewport = wnd->As<EditorViewport>())
+            {
+              viewport->m_litModeBeforePlay = viewport->m_litMode;
+              viewport->m_litMode           = EditorLitMode::Game;
+            }
+          }
 
           if (m_simulatorSettings.Windowed)
           {
@@ -682,7 +691,14 @@ namespace ToolKit
         ClearPlayInEditorSession();
 
         m_simulationViewport->SetVisibility(false);
-        m_sceneLightingMode = EditorLitMode::EditorLit;
+
+        for (WindowPtr wnd : m_windows)
+        {
+          if (EditorViewport* viewport = wnd->As<EditorViewport>())
+          {
+            viewport->m_litMode = viewport->m_litModeBeforePlay;
+          }
+        }
       }
     }
 

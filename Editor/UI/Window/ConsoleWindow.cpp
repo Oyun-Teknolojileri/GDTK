@@ -702,6 +702,44 @@ namespace ToolKit
 
     void ShowPhysicsBodies(TagArgArray tagArgs) { BoolCheck(tagArgs, &GetApp()->m_showPhysicsBodies); }
 
+    void LitModeExec(TagArgArray tagArgs)
+    {
+      // Console index to mode, in the order the command lists them.
+      const std::pair<EditorLitMode, const char*> modes[] = {
+          {EditorLitMode::EditorLit, "editor lit"   },
+          {EditorLitMode::FullyLit,  "full lit"     },
+          {EditorLitMode::Lighing,   "lighting only"},
+          {EditorLitMode::Game,      "game"         }
+      };
+      const int modeCount = (int) (sizeof(modes) / sizeof(modes[0]));
+      const char* usage   = "usage: LitMode <0 editor lit | 1 full lit | 2 lighting only | 3 game>";
+
+      if (tagArgs.empty() || tagArgs.front().second.empty())
+      {
+        GetLogger()->WriteTKConsole(LogType::Command, "%s", usage);
+        return;
+      }
+
+      const String& arg = tagArgs.front().second.front();
+      const int index   = std::atoi(arg.c_str());
+      if (arg.empty() || !std::isdigit((unsigned char) arg[0]) || index < 0 || index >= modeCount)
+      {
+        GetLogger()->WriteTKConsole(LogType::Error, "%s", usage);
+        return;
+      }
+
+      // The active viewport, or the one used last while the console has the focus.
+      EditorViewportPtr viewport = GetApp()->GetActiveViewport();
+      if (viewport == nullptr)
+      {
+        GetLogger()->WriteTKConsole(LogType::Error, "LitMode: there is no active viewport.");
+        return;
+      }
+
+      viewport->m_litMode = modes[index].first;
+      GetLogger()->WriteTKConsole(LogType::Command, "%s lit mode: %s", viewport->m_name.c_str(), modes[index].second);
+    }
+
     void DeleteSelection(TagArgArray tagArgs)
     {
       bool isDeep = false;
@@ -1003,6 +1041,7 @@ namespace ToolKit
       RegisterConsoleCommand(g_showSceneBoundary, ShowSceneBoundary);
       RegisterConsoleCommand(g_showBVHNodes, ShowBVHNodes);
       RegisterConsoleCommand(g_showPhysicsBodies, ShowPhysicsBodies);
+      RegisterConsoleCommand(g_litModeCmd, LitModeExec);
       RegisterConsoleCommand(g_deleteSelection, DeleteSelection);
       RegisterConsoleCommand(g_selectSimilar, SelectSimilar);
       RegisterConsoleCommand(g_alignToViewCmd, AlignToView);

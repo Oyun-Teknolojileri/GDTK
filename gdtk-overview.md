@@ -1984,6 +1984,8 @@ and the projects in it. See Section 11.3.
 ### 9.3 Editor windows
 All ImGui-based: `OutlinerWindow`, `FolderWindow` (asset browser), `ConsoleWindow`, `MaterialView`, `MeshView`, `EntityView`, `ComponentView`, `EngineSettingsWindow`, `WorldSettingsWindow` (scene level: post processing), `MultiChoiceWindow`, `Anchor` / `AnchorMod`, `BoxEditGizmo` / `BoxEditMod` (transform gizmos), `ConsoleWindow`, `FolderWindow`, `Gizmo`, `Grid` (editor grid), `LightMeshGenerator`, `OverlayLighting`, `AndroidBuildWindow`, `CustomDataView`, `Thumbnail`, `SimulationWindow`.
 
+Every editor viewport has its own lighting mode (`EditorViewport::m_litMode`, an `EditorLitMode` from `EditorTypes.h`), picked in the `OverlayLighting` combo or with the console command `LitMode 0|1|2|3` (editor lit, full lit, lighting only, game), which sets the active viewport, or the last used one while the console has the focus. Play switches every viewport to Game and gives each its own mode back on stop.
+
 Double-clicking a resource in the asset browser opens a volatile view window:
 `MaterialView`, `SkeletonView` (read-only hierarchical bone tree), `AnimationView`
 (key grid with search/sort; the `IsRoot` checkbox writes the animation's root

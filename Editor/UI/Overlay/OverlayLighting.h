@@ -19,9 +19,6 @@ namespace ToolKit
      public:
       explicit OverlayLighting(EditorViewport* owner);
       void Show() override;
-
-     private:
-      bool m_editorLitModeOn = true;
     };
 
   } // namespace Editor

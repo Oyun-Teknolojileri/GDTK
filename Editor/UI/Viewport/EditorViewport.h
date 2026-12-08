@@ -133,6 +133,12 @@ namespace ToolKit
 
       EditorRendererPtr m_editorRenderer;
 
+      /** How this viewport lights the scene. Picked in the lighting overlay or with the LitMode command. */
+      EditorLitMode m_litMode           = EditorLitMode::EditorLit;
+
+      /** The mode to return to when play stops: play switches every viewport to Game. */
+      EditorLitMode m_litModeBeforePlay = EditorLitMode::EditorLit;
+
      protected:
       Vec2 m_contentAreaMin;
       Vec2 m_contentAreaMax;

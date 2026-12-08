@@ -27,26 +27,6 @@ namespace ToolKit
   namespace Editor
   {
 
-    /** Enumeration for available render modes for the editor. */
-    enum class EditorLitMode
-    {
-      /**
-       * Uses editor lights which is a three point lighting system attached to
-       * camera. Always lit where the viewport camera looks at.
-       */
-      EditorLit,
-      /** Uses lights in the scene with all rendering features enabled. */
-      FullyLit,
-      /** Shows lighting result with a white material assigned to all objects. */
-      Lighing,
-      Albedo,
-      Normal,
-      Metallic,
-      Roughness,
-      /** Renders scene exactly as in game. */
-      Game
-    };
-
     struct TK_EDITOR_API EditorRenderParams
     {
       class App* App                 = nullptr;

@@ -20,8 +20,13 @@ namespace ToolKit
 
     void OverlayLighting::Show()
     {
+      // The overlay is shared by every viewport and drawn once per owner, so it keeps no state of its own:
+      // the lightbulb is on exactly when the owner is in editor lit, and the combo edits the owner's mode.
+      // The LitMode console command writes the same value, and the overlay follows it.
+      const bool editorLitOn = m_owner->m_litMode == EditorLitMode::EditorLit;
+
       Vec2 overlaySize(28.0f, 30.0f);
-      if (!m_editorLitModeOn)
+      if (!editorLitOn)
       {
         overlaySize.x += 170.0f;
       }
@@ -44,22 +49,23 @@ namespace ToolKit
                                      ImGuiWindowFlags_NoScrollWithMouse))
       {
         SetOwnerState();
-        ImGui::BeginTable("##SettingsBar", m_editorLitModeOn ? 1 : 2, ImGuiTableFlags_SizingStretchProp);
+        ImGui::BeginTable("##SettingsBar", editorLitOn ? 1 : 2, ImGuiTableFlags_SizingStretchProp);
 
         ImGui::TableNextRow();
         uint nextItemIndex = 0;
 
-        if (!m_editorLitModeOn)
+        if (!editorLitOn)
         {
           ImGui::TableSetColumnIndex(nextItemIndex++);
           ImGui::PushItemWidth(160);
-          uint lightModeIndx = (uint) GetApp()->m_sceneLightingMode;
+          uint lightModeIndx = (uint) m_owner->m_litMode;
           StringView itemNames[] =
               {"Editor Lit", "Full Lit", "Lighting Only", "Albedo", "Normal", "Metallic", "Roughness", "Game"};
 
           uint itemCount = sizeof(itemNames) / sizeof(itemNames[0]);
           if (ImGui::BeginCombo("", itemNames[lightModeIndx].data()))
           {
+            // 0 is EditorLit, which is the lightbulb's job, so the list starts at 1.
             for (uint itemIndx = 1; itemIndx < itemCount; itemIndx++)
             {
               bool isSelected     = false;
@@ -67,8 +73,7 @@ namespace ToolKit
               ImGui::Selectable(itemName.data(), &isSelected);
               if (isSelected)
               {
-                // 0 is EditorLit
-                lightModeIndx = itemIndx;
+                m_owner->m_litMode = (EditorLitMode) itemIndx;
               }
             }
 
@@ -76,18 +81,15 @@ namespace ToolKit
           }
 
           ImGui::PopItemWidth();
-          GetApp()->m_sceneLightingMode = (EditorLitMode) lightModeIndx;
-        }
-        else
-        {
-          if (GetApp()->m_gameMod == GameMod::Stop)
-          {
-            GetApp()->m_sceneLightingMode = EditorLitMode::EditorLit;
-          }
         }
 
         ImGui::TableSetColumnIndex(nextItemIndex++);
-        m_editorLitModeOn = UI::ToggleButton(ICON_FA_LIGHTBULB, ImVec2(20.0f, 20.0f), m_editorLitModeOn);
+        const bool toggled = UI::ToggleButton(ICON_FA_LIGHTBULB, ImVec2(20.0f, 20.0f), editorLitOn);
+        if (toggled != editorLitOn)
+        {
+          // Turning the bulb off lands on the first scene lit mode, so the combo opens with a real choice.
+          m_owner->m_litMode = toggled ? EditorLitMode::EditorLit : EditorLitMode::FullyLit;
+        }
 
         UI::HelpMarker(TKLoc + m_owner->m_name, "Scene Lighting Mode");
         ImGui::EndTable();

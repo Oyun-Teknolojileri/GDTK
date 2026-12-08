@@ -301,7 +301,6 @@ namespace ToolKit
       GameMod m_gameMod                      = GameMod::Stop;
       SysCommandExecutionFn m_sysComExecFn   = nullptr;
       ShellOpenDirFn m_shellOpenDirFn        = nullptr;
-      EditorLitMode m_sceneLightingMode      = EditorLitMode::EditorLit;
       EditorViewportPtr m_lastActiveViewport = nullptr;
       WorkspacePtr m_workspace;
 
