@@ -113,15 +113,17 @@ namespace ToolKit
     String renderer = m_backend->GetBackendRendererString();
     GetLogger()->Log(String("Graphics Card ") + renderer);
 
-    // The forward shader declares samplers up to slot 16 while GL ES 3.0 only guarantees 16 per stage,
-    // and the probe grid stacks its z slices into a texture that can outgrow the device's largest
-    // 2D texture. Logging both makes the budget of the target visible on the device itself, which
-    // is the only place the mobile numbers can be read. This goes through Log() rather than TK_LOG
-    // because that is the path that reaches Log.txt as well as the console.
+    // The forward shader numbers its samplers up to slot 17 and declares 15 of them, while GL ES 3.0
+    // only guarantees 16 per stage; the unit numbers are bounded by the combined range instead. The
+    // probe grid stacks its z slices into a texture that can outgrow the device's largest 2D texture.
+    // Logging all three makes the budget of the target visible on the device itself, which is the
+    // only place the mobile numbers can be read. This goes through Log() rather than TK_LOG because
+    // that is the path that reaches Log.txt as well as the console.
     GetLogger()->Log(LogType::Memo,
-                     "Texture units: %d fragment samplers available (engine slot table %u), "
+                     "Texture units: %d bindable, %d samplers per fragment shader (engine slot table %u), "
                      "largest texture %d.",
                      GetMaxTextureUnits(),
+                     m_backend->GetMaxFragmentSamplers(),
                      (uint) RHIConstants::TextureSlotCount,
                      GetMaxTextureSize());
 

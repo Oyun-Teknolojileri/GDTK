@@ -1002,7 +1002,7 @@ Core API:
 - Draw: `BindPipeline`, `SubmitPerDrawData`, `BindTexture(slot, tex)`, `BindUniformBuffer(name, ub)`, `Draw(DrawDesc)`
 - FB ops: `ResolveFramebuffer`, `CopyFramebuffer`, `BlitToScreen`
 - Queries: `StartTimerQuery`, `EndTimerQuery`, `GetElapsedTime`
-- Capability queries: `GetMaxArrayTextureLayers`, `GetMaxTextureUnits`, `GetMaxTextureSize`
+- Capability queries: `GetMaxArrayTextureLayers`, `GetMaxTextureUnits`, `GetMaxFragmentSamplers`, `GetMaxTextureSize`
 - Texture mgmt: `CreateTexture`, `DestroyTexture`, `ApplyTextureSettings`, `GenerateMipmaps`, `UpdateTextureRegion`, `SetTextureMaxMipLevel`, `AllocateCubemapMipStorage`, `CopyCubemapFaceFromFramebuffer`, `SetTextureSwizzleAlpha`
 - Mesh mgmt: `CreateMesh`, `DestroyMesh`
 - Read back: `ReadPixels` (blocking) and `BeginReadPixels` / `EndReadPixels`, the polled pair the depth grid uses
@@ -1032,13 +1032,22 @@ The null backend answers false too, and Vulkan's `ReadPixels` is still a TODO, s
 never arrives - which is why the engine logs once when a grid read comes back empty rather than leaving culling off
 with nothing said.
 
-**Texture units are asked for, not assumed.** `GetMaxTextureUnits()` is the fragment stage's sampler
-budget: GL answers with `GL_MAX_TEXTURE_IMAGE_UNITS` (16 on GL ES 3.0, which is what the web and the
-Android GL path get), Vulkan takes the smaller of the per-stage and per-set sampler limits, and the
-null backend reports the engine's slot table. `Renderer` logs it once at startup and drops every bind
-above it, because `glActiveTexture` past the limit is an error that leaves the previous unit selected
-and silently moves the next bind onto it. The forward shader's highest slot is 14, so the number is
-what tells a mobile target how much of that budget it actually has.
+**Texture units are asked for, not assumed.** Two numbers, and they are not the same:
+
+- `GetMaxTextureUnits()` is the range of unit numbers a bind can address. GL answers with
+  `GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS` (at least 32 on GL ES 3.0 / WebGL 2). `Renderer` drops every
+  bind at or above it, because `glActiveTexture` past the range is an error that leaves the previous
+  unit selected and silently moves the next bind onto it.
+- `GetMaxFragmentSamplers()` is how many samplers one fragment shader may declare:
+  `GL_MAX_TEXTURE_IMAGE_UNITS`, 16 on many GL ES and WebGL devices. A program over it fails to link.
+
+The forward shader numbers its samplers up to 17 (the probe L1 pool at 16, the lightmap at 17) and
+declares 15 of them, so it fits a 16 sampler device. The bind check used to compare unit numbers
+against the sampler count and dropped units 16 and 17 on such a device: lightmaps and the probe L1
+term vanished on the web with "Shader sampler slot 16 exceeds the 16 units". Vulkan numbers its
+bindings freely and answers both with the smaller of the per-stage and per-set sampler limits; the
+null backend reports the engine's slot table. `Renderer` logs all of them once at startup, which is
+the only place a mobile target's budget can be read.
 
 `GetMaxTextureSize()` answers the same way for the largest 2D texture, and the probe volume checks the
 grid against it before uploading: the grid stacks its z slices vertically into `res.y * res.z` rows,

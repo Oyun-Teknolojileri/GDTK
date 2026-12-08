@@ -542,7 +542,7 @@ namespace ToolKit
 
     int GetMaxArrayTextureLayers();
 
-    /** Fragment texture units the device exposes; cached after the first backend query. */
+    /** Texture units a bind can address (combined range); cached after the first backend query. */
     int GetMaxTextureUnits();
 
     /** Largest 2D texture dimension the device supports; cached after the first query. */

@@ -114,6 +114,7 @@ namespace ToolKit
     String GetBackendRendererString() override;
     int GetMaxArrayTextureLayers() override;
     int GetMaxTextureUnits() override;
+    int GetMaxFragmentSamplers() override;
     int GetMaxTextureSize() override;
     void SetSrgbAutoEncoding(bool enable) override;
     void Finish() override;

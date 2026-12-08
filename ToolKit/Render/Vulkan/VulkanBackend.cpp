@@ -3617,6 +3617,10 @@ namespace ToolKit
     return (int) (perStage < perSet ? perStage : perSet);
   }
 
+  // Bindings are numbered freely on Vulkan and the engine's set declares its samplers up front, so the
+  // binding budget above is also what a fragment shader can declare.
+  int VulkanBackend::GetMaxFragmentSamplers() { return GetMaxTextureUnits(); }
+
   int VulkanBackend::GetMaxTextureSize()
   {
     if (m_context == nullptr || m_context->GetPhysicalDevice() == VK_NULL_HANDLE)

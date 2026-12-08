@@ -2211,11 +2211,25 @@ namespace ToolKit
   {
     if (m_maxTextureUnits < 0)
     {
+      // The range glActiveTexture accepts. GL_MAX_TEXTURE_IMAGE_UNITS is the per stage sampler count,
+      // which is 16 on many WebGL devices; using it here dropped the forward shader's units 16 and 17
+      // (the probe L1 pool and the lightmap) on exactly those devices, while the shader declares 15.
       GLint units = 0;
-      glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
+      glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
       m_maxTextureUnits = units > 0 ? (int) units : 1;
     }
     return m_maxTextureUnits;
+  }
+
+  int GLBackend::GetMaxFragmentSamplers()
+  {
+    if (m_maxFragmentSamplers < 0)
+    {
+      GLint samplers = 0;
+      glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &samplers);
+      m_maxFragmentSamplers = samplers > 0 ? (int) samplers : 1;
+    }
+    return m_maxFragmentSamplers;
   }
 
   int GLBackend::GetMaxTextureSize()

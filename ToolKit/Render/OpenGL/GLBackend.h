@@ -111,6 +111,7 @@ namespace ToolKit
     String GetBackendRendererString() override;
     int GetMaxArrayTextureLayers() override;
     int GetMaxTextureUnits() override;
+    int GetMaxFragmentSamplers() override;
     int GetMaxTextureSize() override;
     void SetSrgbAutoEncoding(bool enable) override;
     void Finish() override;
@@ -174,8 +175,11 @@ namespace ToolKit
     IntArray m_storedDrawFboStack;
 
     // Texture unit budget
-    /** Fragment texture units, queried once at first use. -1 means "not asked yet". */
-    int m_maxTextureUnits = -1;
+    /** Bindable texture units (combined range), queried once at first use. -1 means "not asked yet". */
+    int m_maxTextureUnits     = -1;
+
+    /** Samplers one fragment shader may declare, queried once at first use. -1 means "not asked yet". */
+    int m_maxFragmentSamplers = -1;
 
     /** Largest 2D texture dimension, queried once at first use. -1 means "not asked yet". */
     int m_maxTextureSize = -1;

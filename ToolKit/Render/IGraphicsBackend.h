@@ -212,14 +212,22 @@ namespace ToolKit
     virtual int GetMaxArrayTextureLayers()                                                                  = 0;
 
     /**
-     * Texture units the fragment stage can sample from at once.
+     * Texture units a bind can address: the range of unit numbers, not how many one shader samples.
      *
-     * GL ES 3.0 only guarantees 16, while the forward shader declares slots up to 20, so the number
-     * has to be asked for rather than assumed: the renderer logs it at startup and drops every bind
-     * above it, because glActiveTexture past the limit is an error that leaves the previous unit
-     * selected and silently moves the next bind onto it.
+     * On GL this is GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS (at least 32 on GL ES 3.0 / WebGL 2). The
+     * renderer drops every bind at or above it, because glActiveTexture past the range is an error
+     * that leaves the previous unit selected and silently moves the next bind onto it. It is not the
+     * per stage sampler count (GetMaxFragmentSamplers): a fragment shader on a 16 sampler device may
+     * read units 16 and 17 as long as it declares at most 16 samplers, which the forward shader does.
      */
     virtual int GetMaxTextureUnits()                                                                        = 0;
+
+    /**
+     * Samplers one fragment shader may declare (GL_MAX_TEXTURE_IMAGE_UNITS on GL, 16 on many GL ES and
+     * WebGL devices). A program over it fails to link; the renderer logs it at startup so the budget
+     * of the target can be read on the device.
+     */
+    virtual int GetMaxFragmentSamplers()                                                                    = 0;
 
     /** Largest width or height a 2D texture (or a 2D array layer) may have on this device. */
     virtual int GetMaxTextureSize()                                                                         = 0;
