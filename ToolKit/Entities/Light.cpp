@@ -403,19 +403,40 @@ namespace ToolKit
     // not provide float precision since the projection is orthogonal.
     nearClip                   = 0.001f;
 
+    // With CascadeBlend the shader samples cascade i + 1 across the far end of cascade i (lighting.shader,
+    // CascadeBlendBand: the last 15% of cascade i's depth span). Those fragments sit in front of cascade
+    // i + 1's own slice, so a tight fit over [split_i, split_i+1] does not cover them and the blend reads
+    // outside the map: a dark smear along the split. The stable fit hid it because its sphere has slack.
+    // Each cascade is therefore fitted from the start of the band that blends into it.
+    // Keep in sync with CascadeBlendBand in lighting.shader.
+    constexpr float CascadeBlendBand = 0.15f;
+    const bool cascadeBlend          = shadows->GetCascadeBlendVal();
+    float prevSplit                  = 0.0f; // The shader measures cascade 0's span from 0.
+
     for (int i = 0; i < cascades; i++)
     {
+      float fitNear = nearClip;
+      if (cascadeBlend && i > 0)
+      {
+        fitNear = glm::max(0.001f, nearClip - CascadeBlendBand * (nearClip - prevSplit));
+      }
+
       // Setting near far to cascade z boundaries for calculating tight cascade frustum.
-      cameraView->SetNearClipVal(nearClip);
+      cameraView->SetNearClipVal(fitNear);
       cameraView->SetFarClipVal(farClip);
 
       FitViewFrustumIntoLightFrustum(m_cascadeShadowCameras[i],
                                      cameraView,
-                                     nearClip,
+                                     fitNear,
                                      farClip,
                                      shadows->GetStableShadowMapVal(),
                                      i);
-      FitViewFrustumIntoLightFrustum(m_cascadeCullCameras[i], cameraView, nearClip, farClip, false, i);
+      FitViewFrustumIntoLightFrustum(m_cascadeCullCameras[i], cameraView, fitNear, farClip, false, i);
+
+      if (i > 0)
+      {
+        prevSplit = cascadeDists[i - 1];
+      }
 
       if (i + 1 < cascades)
       {

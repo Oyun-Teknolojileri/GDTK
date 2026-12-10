@@ -318,6 +318,8 @@ vec3 PBRLighting
 			// shimmer the stable cascade fit exists to remove.
 			if (cascadeOfThisPixel != numCascade - 1)
 			{
+				// Keep in sync with CascadeBlendBand in DirectionalLight::UpdateShadowFrustum, which widens
+				// the next cascade's fit by this band so the blend never samples outside its map.
 				const float CascadeBlendBand = 0.15;
 				float splitNear              = cascadeOfThisPixel == 0
 				                                   ? 0.0
