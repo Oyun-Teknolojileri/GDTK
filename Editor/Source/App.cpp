@@ -27,6 +27,7 @@
 
 #include <DirectionComponent.h>
 #include <FileManager.h>
+#include <InputManager.h>
 #include <Mesh.h>
 #include <PluginManager.h>
 #include <Resource.h>
@@ -77,6 +78,7 @@ namespace ToolKit
       ModManager::GetInstance()->Init();
       ModManager::GetInstance()->SetMod(true, ModId::Select);
       ActionManager::GetInstance()->Init();
+      m_mouseLock.Init();
 
       // The scene of a project is recorded inside the project, in its own
       // Config/Editor.settings, which ApplyProjectSettings reads below. So the scene is
@@ -174,6 +176,9 @@ namespace ToolKit
       // The bake's job and GPU context have to go while the engine and SDL are alive.
       m_lightmapBaker.Shutdown();
 
+      // Gives the mouse back while SDL and ImGui are still alive.
+      m_mouseLock.UnInit();
+
       // UI.
       DeleteWindows();
 
@@ -208,6 +213,9 @@ namespace ToolKit
     void App::Frame(float deltaTime)
     {
       m_deltaTime = deltaTime;
+
+      // Before the UI frame begins, so ImGui never sees the mouse a game viewport holds.
+      m_mouseLock.Update();
 
       // A finished lightmap bake is applied to the scene here, on the frame thread.
       m_lightmapBaker.Update();
@@ -476,6 +484,22 @@ namespace ToolKit
       else
       {
         GetAnimationPlayer()->Resume();
+      }
+
+      // A game holds the mouse only while it runs, so the toolbar is always reachable. Pause hands the
+      // mouse back to the editor and resume locks it again, if the game had locked it; stop gives it back
+      // for good. Games do not have to handle any of this themselves.
+      if (state == GameMod::Paused)
+      {
+        m_mouseLock.OnPause();
+      }
+      else if (state == GameMod::Playing)
+      {
+        m_mouseLock.OnPlay();
+      }
+      else
+      {
+        m_mouseLock.OnStop();
       }
     }
 

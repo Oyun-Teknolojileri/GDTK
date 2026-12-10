@@ -279,6 +279,7 @@ namespace ToolKit
     class PluginManager* m_pluginManager       = nullptr;
     class Logger* m_logger                     = nullptr;
     class UIManager* m_uiManager               = nullptr;
+    class InputManager* m_inputManager         = nullptr;
     class SkeletonManager* m_skeletonManager   = nullptr;
     class FileManager* m_fileManager           = nullptr;
     class ObjectFactory* m_objectFactory       = nullptr;
@@ -337,6 +338,7 @@ namespace ToolKit
   TK_API class SceneManager* GetSceneManager();
   TK_API class PluginManager* GetPluginManager();
   TK_API class UIManager* GetUIManager();
+  TK_API class InputManager* GetInputManager();
   TK_API class ObjectRegistry* GetObjectRegistry();
   TK_API class SkeletonManager* GetSkeletonManager();
   TK_API class FileManager* GetFileManager();

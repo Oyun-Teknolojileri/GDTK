@@ -9,6 +9,7 @@
 
 #include "DynamicMenu.h"
 #include "EditorRenderer.h"
+#include "EditorMouseLock.h"
 #include "EditorTypes.h"
 #include "LightmapBaker.h"
 #include "SimulationWindow.h"
@@ -311,6 +312,9 @@ namespace ToolKit
        * Destroy while the engine is still alive.
        */
       LightmapBaker m_lightmapBaker;
+
+      /** Lets a game in play mode lock the mouse to the simulation viewport. */
+      EditorMouseLock m_mouseLock;
 
      private:
 

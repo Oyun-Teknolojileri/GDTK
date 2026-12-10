@@ -139,6 +139,12 @@ namespace ToolKit
       /** The mode to return to when play stops: play switches every viewport to Game. */
       EditorLitMode m_litModeBeforePlay = EditorLitMode::EditorLit;
 
+      /**
+       * Id of the ImGui viewport (the OS window) the content area is on. Updated with the content area, so
+       * the mouse lock finds the window when the viewport is docked into another one or floats.
+       */
+      ImGuiID m_platformViewportId      = 0;
+
      protected:
       Vec2 m_contentAreaMin;
       Vec2 m_contentAreaMax;

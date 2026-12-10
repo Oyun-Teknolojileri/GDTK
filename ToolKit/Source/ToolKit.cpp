@@ -11,6 +11,7 @@
 #include "EngineSettings.h"
 #include "FileManager.h"
 #include "GpuProgram.h"
+#include "InputManager.h"
 #include "Logger.h"
 #include "Material.h"
 #include "Mesh.h"
@@ -196,6 +197,7 @@ namespace ToolKit
     m_materialManager = new MaterialManager();
     m_sceneManager    = new SceneManager();
     m_uiManager       = new UIManager();
+    m_inputManager    = new InputManager();
     m_skeletonManager = new SkeletonManager();
     m_fileManager     = new FileManager();
 
@@ -251,6 +253,7 @@ namespace ToolKit
     m_materialManager->Uninit();
     m_sceneManager->Uninit();
     m_skeletonManager->Uninit();
+    m_inputManager->Uninit();
 
     m_initiated    = false;
     m_preInitiated = false;
@@ -273,6 +276,7 @@ namespace ToolKit
     SafeDel(m_shaderMan);
     SafeDel(m_materialManager);
     SafeDel(m_sceneManager);
+    SafeDel(m_inputManager);
     SafeDel(m_uiManager);
     SafeDel(m_skeletonManager);
     SafeDel(m_fileManager);
@@ -394,6 +398,9 @@ namespace ToolKit
     // Update engine.
     GetAnimationPlayer()->Update(MillisecToSec(deltaTime));
     GetUIManager()->Update(deltaTime);
+
+    // Keep the mouse lock on its viewport, which may have moved or resized this frame.
+    GetInputManager()->Update();
 
     if (ScenePtr scene = GetSceneManager()->GetCurrentScene())
     {
@@ -542,6 +549,8 @@ namespace ToolKit
   }
 
   UIManager* GetUIManager() { return Main::GetInstance()->m_uiManager; }
+
+  InputManager* GetInputManager() { return Main::GetInstance()->m_inputManager; }
 
   ObjectRegistry* GetObjectRegistry()
   {

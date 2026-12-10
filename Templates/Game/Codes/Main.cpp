@@ -21,9 +21,11 @@
 #endif
 
 #include "Common/SDLEventPool.h"
+#include "Common/SDLMouseLock.h"
 #include "EngineSettings.h"
 #include "GameRenderer.h"
 #include "GameViewport.h"
+#include "InputManager.h"
 #include "OpenGL/TKOpenGL.h"
 #include "Plugin.h"
 #include "SDL.h"
@@ -42,6 +44,9 @@ namespace ToolKit
   EngineSettings* g_engineSettings          = nullptr;
   SDLEventPool<TK_PLATFORM>* g_sdlEventPool = nullptr;
   GameRenderer* g_gameRenderer              = nullptr;
+
+  // Holds the mouse in the game viewport when the game locks it through the input manager.
+  SDLMouseLock* g_mouseLock                 = nullptr;
 
   // Owned by the game loop, released in Exit() before the engine tears down. It must not be a
   // function local static: a viewport owns a render target and a framebuffer, so letting process
@@ -167,6 +172,20 @@ namespace ToolKit
     // ToolKit Init
     g_proxy->Init();
 
+    // The game viewport covers the whole window, its content area is already in window coordinates.
+    g_mouseLock = new SDLMouseLock(
+        [](Viewport* viewport, SDL_Rect* rect) -> SDL_Window*
+        {
+          rect->x = (int) viewport->m_contentAreaLocation.x;
+          rect->y = (int) viewport->m_contentAreaLocation.y;
+          rect->w = (int) viewport->m_wndContentAreaSize.x;
+          rect->h = (int) viewport->m_wndContentAreaSize.y;
+          return g_window;
+        });
+
+    GetInputManager()->SetPlatformLockFn([](MouseLockMode mode, Viewport* viewport) -> bool
+                                         { return g_mouseLock->Apply(mode, viewport); });
+
     // Register pre update function.
     TKUpdateFn preUpdateFn = [](float deltaTime)
     {
@@ -259,6 +278,9 @@ namespace ToolKit
 
     SafeDel(g_proxy);
     SafeDel(g_sdlEventPool);
+
+    // The input manager gave the mouse back in Uninit, nothing calls into the lock anymore.
+    SafeDel(g_mouseLock);
 
     SDL_DestroyWindow(g_window);
     SDL_Quit();

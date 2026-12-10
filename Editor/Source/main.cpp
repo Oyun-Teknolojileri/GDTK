@@ -217,6 +217,12 @@ namespace ToolKit
         g_app->OnQuit();
       }
 
+      if (g_app->m_mouseLock.ProcessEvent(e))
+      {
+        // A game viewport holds the mouse, the editor UI around it stays out of the input.
+        return;
+      }
+
       ImGui_ImplSDL2_ProcessEvent(&e);
     }
 

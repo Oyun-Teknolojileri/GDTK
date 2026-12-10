@@ -652,6 +652,11 @@ namespace ToolKit
 
       m_contentAreaLocation  = m_contentAreaMin;
 
+      if (ImGuiViewport* platformViewport = ImGui::GetWindowViewport())
+      {
+        m_platformViewportId = platformViewport->ID;
+      }
+
       const Vec2 prevSize    = m_wndContentAreaSize;
 
       m_wndContentAreaSize   = glm::abs(m_contentAreaMax - m_contentAreaMin);
