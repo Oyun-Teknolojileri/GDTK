@@ -37,6 +37,8 @@ namespace ToolKit
 
   void Billboard::LookAt(CameraPtr cam, float scale)
   {
+    m_behindCamera = false;
+
     // Billboard placement.
     if (m_settings.distanceToCamera > 0.0f)
     {
@@ -55,12 +57,18 @@ namespace ToolKit
         Vec3 camWorldPos             = cam->m_node->GetTranslation();
         Vec3 dir                     = glm::normalize(m_worldLocation - camWorldPos);
 
-        // Always place at the same distance from the near plane.
-        float radialToPlanarDistance = 1.0f / glm::dot(cdir, dir);
-        if (radialToPlanarDistance < 0)
+        // A target behind (or level with) the camera plane has no placement in front of it. The node
+        // is left as is, so flag it: the pass and picking skip it instead of using a stale transform.
+        constexpr float minCosToCameraDir = 1e-4f;
+        const float cosToCameraDir        = glm::dot(cdir, dir);
+        if (cosToCameraDir <= minCosToCameraDir)
         {
+          m_behindCamera = true;
           return;
         }
+
+        // Always place at the same distance from the near plane.
+        float radialToPlanarDistance = 1.0f / cosToCameraDir;
 
         Vec3 billWorldPos = camWorldPos + dir * m_settings.distanceToCamera * radialToPlanarDistance;
 

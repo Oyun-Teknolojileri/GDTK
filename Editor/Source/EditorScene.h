@@ -123,6 +123,9 @@ namespace ToolKit
        */
       void UpdateBillboardsForPicking();
 
+      /** Appends the billboards the last update placed, skipping those behind the camera. */
+      void AppendPlacedBillboards(EntityPtrArray& entities) const;
+
       /**
        * Internally used to sanitize selection before adding it.
        * Does not add the entity if it is already selected or does not exist in the scene.

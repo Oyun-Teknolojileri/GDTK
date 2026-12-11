@@ -107,18 +107,19 @@ namespace ToolKit
     CameraPtr cam = m_params.Viewport->GetCamera();
     m_noDepthBillboards.clear();
 
+    // Place every billboard, then drop those behind the camera: LookAt leaves their node at whatever
+    // transform it had, which before the first placement is the origin, in front of the camera.
+    for (const EntityPtr& bb : m_params.Billboards)
+    {
+      Cast<Billboard>(bb)->LookAt(cam, vpScale);
+    }
+
+    erase_if(m_params.Billboards, [](const EntityPtr& bb) -> bool { return Cast<Billboard>(bb)->IsBehindCamera(); });
+
     // Separate functions that does not require depth test.
     move_values(m_params.Billboards,
                 m_noDepthBillboards,
-                [this, vpScale, cam](EntityPtr bb) -> bool
-                {
-                  // Update billboards.
-                  BillboardPtr cbb = Cast<Billboard>(bb);
-                  cbb->LookAt(cam, vpScale);
-
-                  // Return separation condition.
-                  return cbb->m_settings.bypassDepthTest;
-                });
+                [](EntityPtr bb) -> bool { return Cast<Billboard>(bb)->m_settings.bypassDepthTest; });
   }
 
   void BillboardPass::PostRender()

@@ -445,8 +445,8 @@ namespace ToolKit
       EntityPtrArray temp = extraList;
       if (includeEditorOverlays)
       {
-        temp.insert(temp.end(), m_billboards.begin(), m_billboards.end());
         UpdateBillboardsForPicking();
+        AppendPlacedBillboards(temp);
       }
 
       Scene::PickData pdata = Scene::PickObject(ray, ignoreList, temp, includeEditorOverlays);
@@ -467,8 +467,8 @@ namespace ToolKit
                                  const EntityPtrArray& extraList)
     {
       EntityPtrArray extraWithBillboards = extraList;
-      extraWithBillboards.insert(extraWithBillboards.end(), m_billboards.begin(), m_billboards.end());
       UpdateBillboardsForPicking();
+      AppendPlacedBillboards(extraWithBillboards);
 
       Scene::PickObject(frustum, pickedObjects, ignoreList, extraWithBillboards);
 
@@ -689,6 +689,18 @@ namespace ToolKit
           {
             static_cast<Billboard*>(billboard.get())->LookAt(cam, vp->GetBillboardScale());
           }
+        }
+      }
+    }
+
+    void EditorScene::AppendPlacedBillboards(EntityPtrArray& entities) const
+    {
+      for (const EntityPtr& billboard : m_billboards)
+      {
+        // A billboard behind the camera keeps a stale transform and must not be hit.
+        if (!static_cast<Billboard*>(billboard.get())->IsBehindCamera())
+        {
+          entities.push_back(billboard);
         }
       }
     }

@@ -48,6 +48,12 @@ namespace ToolKit
     void NativeConstruct() override;
     virtual void LookAt(CameraPtr cam, float scale);
 
+    /**
+     * True when the last LookAt found the billboard behind a perspective camera. Its node is not
+     * placed in that case and keeps a stale transform, so it must be neither drawn nor picked.
+     */
+    bool IsBehindCamera() const { return m_behindCamera; }
+
    protected:
     Entity* CopyTo(Entity* copyTo) const override;
     XmlNode* SerializeImp(XmlDocument* doc, XmlNode* parent) const override;
@@ -56,6 +62,9 @@ namespace ToolKit
     Settings m_settings;
     Vec3 m_worldLocation;
     EntityPtr m_entity = nullptr;
+
+   protected:
+    bool m_behindCamera = false;
   };
 
   class TK_API Cube final : public Entity
