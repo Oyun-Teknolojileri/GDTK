@@ -56,6 +56,9 @@ namespace ToolKit
 
         std::unordered_map<ObjectId, AnimPreviewState> previewStates;
 
+        // Search text of each component's record table, matched against the animation name and the signal.
+        std::unordered_map<ObjectId, String> recordFilters;
+
         /** Lazily allocates the scratch record, which needs a live object registry. */
         void EnsureExtraTrack()
         {
@@ -70,6 +73,7 @@ namespace ToolKit
           extraTrack.first  = "";
           extraTrack.second = nullptr;
           previewStates.clear();
+          recordFilters.clear();
         }
       };
 
@@ -257,6 +261,11 @@ namespace ToolKit
       // Small breathing room under the component header.
       ImGui::Dummy(ImVec2(0.0f, 2.0f));
 
+      // Filters the record rows by animation name or signal; the add row always stays visible.
+      String& recordFilter = GetViewState().recordFilters[animPlayerComp->GetIdVal()];
+      ImGui::SetNextItemWidth(-FLT_MIN);
+      ImGui::InputTextWithHint("##AnimationRecordFilter", ICON_FA_SEARCH " Search animation or signal", &recordFilter);
+
       // Resize the record table vertically by dragging its bottom border.
       if (ImGui::BeginChild("AnimationRecordsResizable", ImVec2(-FLT_MIN, 200.0f), ImGuiChildFlags_ResizeY))
       {
@@ -295,7 +304,6 @@ namespace ToolKit
           ImGui::TableSetupScrollFreeze(0, 1);
           ImGui::TableHeadersRow();
 
-          uint rowIndx          = 0;
           String removedSignal  = "";
           String renamedSignal  = "";
           std::pair<String, AnimRecordPtr> renameSource; // Old key of the edited track.
@@ -441,6 +449,12 @@ namespace ToolKit
           rowOrder.reserve(mref.size());
           for (uint i = 0; i < (uint) mref.size(); i++)
           {
+            if (!recordFilter.empty() && !Utf8CaseInsensitiveSearch(trackDisplayName(mref[i].second), recordFilter) &&
+                !Utf8CaseInsensitiveSearch(mref[i].first, recordFilter))
+            {
+              continue;
+            }
+
             rowOrder.push_back(i);
           }
 
@@ -474,12 +488,14 @@ namespace ToolKit
                       });
           }
 
-          for (uint displayIndx = 0; displayIndx < (uint) rowOrder.size(); displayIndx++, rowIndx++)
+          for (uint displayIndx = 0; displayIndx < (uint) rowOrder.size(); displayIndx++)
           {
             std::pair<String, AnimRecordPtr>& track = mref[rowOrder[displayIndx]];
             uint columnIndx                         = 0;
             ImGui::TableNextRow();
-            ImGui::PushID(rowIndx);
+
+            // Keyed by the record index, so filtering does not hand a row's widget state to another row.
+            ImGui::PushID(rowOrder[displayIndx]);
 
             // Animation file cell. Disabled when the parameter is read only.
             ImGui::BeginDisabled(!var->m_editable);
@@ -630,7 +646,7 @@ namespace ToolKit
           {
             uint columnIndx = 0;
             ImGui::TableNextRow();
-            ImGui::PushID(rowIndx);
+            ImGui::PushID((int) mref.size()); // One past the last record index, unique among the rows.
 
             ImGui::BeginDisabled(!var->m_editable);
             const float cellContentH = showAnimationDropzone(columnIndx, extraTrack);

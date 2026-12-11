@@ -88,7 +88,6 @@ namespace ToolKit
 
       String m_searchString;
       bool m_stringSearchMode     = false;
-      bool m_searchCaseSens       = true;
       bool m_anyEntityHovered     = false;
 
       // Entities whose name directly matches the active search string.

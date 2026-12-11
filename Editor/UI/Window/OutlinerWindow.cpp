@@ -305,13 +305,8 @@ namespace ToolKit
 
     bool OutlinerWindow::FindShownEntities(EntityPtr ntt)
     {
-      // Honor the case sensitivity toggle of the search bar.
-      bool self = ntt->GetNameVal().find(m_searchString) != String::npos;
-      if (!m_searchCaseSens)
-      {
-        self = Utf8CaseInsensitiveSearch(ntt->GetNameVal(), m_searchString);
-      }
-
+      // The search is always case insensitive.
+      bool self     = Utf8CaseInsensitiveSearch(ntt->GetNameVal(), m_searchString);
       bool children = false;
 
       if (!ntt->IsA<Prefab>())
@@ -776,34 +771,14 @@ namespace ToolKit
 
     void OutlinerWindow::ShowSearchBar(String& searchString)
     {
-      ImGui::BeginTable("##Search", 2, ImGuiTableFlags_SizingFixedFit);
-      ImGui::TableSetupColumn("##SearchBar", ImGuiTableColumnFlags_WidthStretch);
-      ImGui::TableSetupColumn("##ToggleCaseButton");
-
-      ImGui::TableNextColumn();
-
-      ImGui::PushItemWidth(-1);
-
-      // algorithm will search only if we type.
-      // if string is empty search mode is of
+      // The algorithm searches only while there is text; an empty string ends the search mode.
       String prevSearchString = searchString;
-      ImGui::InputTextWithHint(" SearchString", "Search", &searchString);
+      ImGui::SetNextItemWidth(-FLT_MIN);
+      ImGui::InputTextWithHint("##SearchString", ICON_FA_SEARCH " Search", &searchString);
 
-      ImGui::PopItemWidth();
-
-      ImGui::TableNextColumn();
-
-      bool prevCaseSens = m_searchCaseSens;
-      m_searchCaseSens  = UI::ToggleButton("Aa", Vec2(24.0f, 24.f), m_searchCaseSens);
-
-      UI::HelpMarker(TKLoc, "Case Sensitivity");
-
-      ImGui::EndTable();
-
-      // Rebuild the search result whenever the query text or the case
-      // sensitivity changed (not only when the string length changed, that
-      // would miss edits like "abc" -> "abd").
-      bool searchChanged = searchString != prevSearchString || m_searchCaseSens != prevCaseSens;
+      // Rebuild the search result whenever the query text changed (not only when the string
+      // length changed, that would miss edits like "abc" -> "abd").
+      bool searchChanged = searchString != prevSearchString;
       if (searchChanged)
       {
         m_shownEntities.clear();
