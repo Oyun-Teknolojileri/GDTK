@@ -48,6 +48,35 @@ float ShadowDistanceFade(float distance, float maxDist)
 	return fade * fade;
 }
 
+// Depth scale of a directional cascade relative to cascade 0, in (0, 1] for the wider cascades.
+//
+// The depth scale is read from the projection view matrix: the view part is rigid, so the length of
+// the row that produces z is the projection's own z scale (2 / span, or 1 / span on Vulkan; the
+// factor cancels in the ratio). A cascade four times deeper than cascade 0 returns 0.25.
+float DirectionalCascadeDepthRatio(mat4 cascade0ProjView, mat4 cascadeProjView)
+{
+	float zScale0 = length(vec3(cascade0ProjView[0][2], cascade0ProjView[1][2], cascade0ProjView[2][2]));
+	float zScale  = length(vec3(cascadeProjView[0][2], cascadeProjView[1][2], cascadeProjView[2][2]));
+	return clamp(zScale / max(zScale0, 1e-12), 0.0, 1.0);
+}
+
+// Exponent of the light bleeding reduction ramp over the cascades. 0 turns the ramp off and every
+// cascade uses the light's own value; larger values tighten the wider cascades harder.
+const float CascadeBleedingReductionExponent = 0.25;
+
+// Raises a directional light's bleeding reduction in the wider cascades.
+//
+// Bleeding reduction cuts the Chebyshev tail, which is where a leak lives, but it also hardens and
+// darkens the penumbra. The blur kernel is fixed in texels, so it spreads over a larger world area
+// in a wider cascade and mixes more depths into the moments there; that is where the tail needs
+// cutting, while cascade 0 keeps the soft edge the light was tuned for. The unreduced range
+// (1 - lbr) shrinks by depthRatio ^ exponent: a cascade four times deeper than cascade 0 turns
+// 0.2 into about 0.43 at the default exponent, and cascade 0 is left unchanged.
+float DirectionalCascadeBleedingReduction(float bleedingReduction, float depthRatio)
+{
+	return 1.0 - (1.0 - bleedingReduction) * pow(depthRatio, CascadeBleedingReductionExponent);
+}
+
 float CalculateDirectionalShadow
 (
 	vec3 pos,
@@ -296,6 +325,9 @@ vec3 PBRLighting
 
 			layer += light.shadowAtlasLayer;
 
+			float depthRatio = DirectionalCascadeDepthRatio(directionalLightPVMArray[i].projectionViewMatrices[0],
+			                                                directionalLightPVMArray[i].projectionViewMatrices[cascadeOfThisPixel]);
+
 			shadow = CalculateDirectionalShadow
 			(
 				fragPos,
@@ -304,7 +336,7 @@ vec3 PBRLighting
 				coord / graphicConstants.shadowAtlasSize,
 				resRatio,
 				layer,
-				light.bleedingReduction,
+				DirectionalCascadeBleedingReduction(light.bleedingReduction, depthRatio),
 				light.shadowBias
 			);
 
@@ -340,6 +372,10 @@ vec3 PBRLighting
 
 					nextLayer += light.shadowAtlasLayer;
 
+					float nextDepthRatio = DirectionalCascadeDepthRatio(
+					    directionalLightPVMArray[i].projectionViewMatrices[0],
+					    directionalLightPVMArray[i].projectionViewMatrices[cascadeOfThisPixel + 1]);
+
 					float nextShadow = CalculateDirectionalShadow
 					(
 						fragPos,
@@ -348,7 +384,7 @@ vec3 PBRLighting
 						nextCoord / graphicConstants.shadowAtlasSize,
 						resRatio,
 						nextLayer,
-						light.bleedingReduction,
+						DirectionalCascadeBleedingReduction(light.bleedingReduction, nextDepthRatio),
 						light.shadowBias
 					);
 
