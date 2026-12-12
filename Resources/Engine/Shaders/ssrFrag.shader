@@ -438,7 +438,9 @@ void main()
 		// is a candidate as well, because a shallow ray or a thin surface can be skipped whole. How
 		// much of either is trusted is decided by the confidence below, which is what keeps grazing
 		// rays from hatching between hit and miss.
-		float delta   = -rayPos.z - sceneDepth;
+		// The sky is infinitely far, so the ray is always in front of it. Its stored depth of zero would
+		// otherwise give a positive delta and hide the next real crossing.
+		float delta   = sceneDepth > 0.0 ? -rayPos.z - sceneDepth : -1.0;
 		bool inside   = delta > 0.0 && delta < thicknessNow;
 		bool crossing = prevDelta <= 0.0 && delta > 0.0;
 		prevDelta     = delta;
@@ -516,11 +518,13 @@ void main()
 			}
 		}
 
-		// Reject the hits the ray walked through. When the ray barely moves across the screen it is
-		// almost parallel to the view direction, and a surface whose normal agrees with the ray is a
-		// backface: accepting it would paint the reflection onto the inside of the geometry.
-		bool frontal = all(lessThan(abs(refinedUV - uv), ssrPass.screenParams.xy * 4.0));
-		if (frontal && dot(rayDir, hitNormal) >= 0.0)
+		// Reject the hits the ray walked through: a surface whose normal agrees with the ray is seen from
+		// behind, and the depth buffer holds its front. This is checked at any distance, not only next to
+		// the ray start. A short step (a high step count) runs its first tests while the ray is still a
+		// hair above the surface it left, the stored depth there reads as a crossing, and the "hit" is the
+		// reflecting floor itself: its own color and shadows show through as holes in the reflection.
+		// Rejecting it lets the march go on to the wall the ray is actually heading for.
+		if (dot(rayDir, hitNormal) >= 0.0)
 		{
 			continue;
 		}
