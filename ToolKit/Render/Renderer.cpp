@@ -148,6 +148,8 @@ namespace ToolKit
     m_oneColorAttachmentFramebuffer = nullptr;
     m_gaussianBlurMaterial          = nullptr;
     m_averageBlurMaterial           = nullptr;
+    m_atlasBlurMaterial             = nullptr;
+    m_atlasBlurQuads                = nullptr;
     m_copyFrameBuffer               = nullptr;
     m_copyMaterial                  = nullptr;
     m_framebuffer                   = nullptr;
@@ -163,6 +165,8 @@ namespace ToolKit
 
     m_gaussianBlurBuffer.Destroy();
     m_gaussianBlurBufferInitialized = false;
+    m_atlasBlurBuffer.Destroy();
+    m_atlasBlurBufferInitialized = false;
 
     m_cubemapEquirectBuffer.Destroy();
     m_cubemapEquirectBufferInitialized = false;
@@ -748,119 +752,230 @@ namespace ToolKit
     FinishPass();
   }
 
-  void Renderer::ApplyGaussianBlurToArrayLayerSlot(RenderTargetPtr srcArray,
-                                                   RenderTargetPtr tempRT,
-                                                   FramebufferPtr framebuffer,
-                                                   int layer,
-                                                   int kernelSize,
-                                                   int tapCount,
-                                                   float amount,
-                                                   const Vec2& slotCoord,
-                                                   int slotSize)
+  namespace
+  {
+    /**
+     * Fills the taps of a binomial kernel of the given order: the kernel a k wide binomial run n times
+     * becomes, with order (k - 1) * n. Returns the tap count written. With linearFilter, each pair of
+     * neighbouring texels is read by one bilinear fetch placed between them at the weight ratio, which
+     * reads the pair exactly; the centre tap stays on its texel.
+     */
+    int BuildBinomialTaps(int order, bool linearFilter, Vec4* taps, int maxTaps)
+    {
+      const int half = order / 2;
+
+      // Weights of offsets 0..half, normalized over the whole kernel.
+      std::vector<double> weights(half + 1);
+      double binomial = 1.0;
+      double total    = 0.0;
+      for (int i = 0; i <= order; i++)
+      {
+        if (i >= half)
+        {
+          weights[i - half] = binomial;
+        }
+        total    += binomial;
+        binomial  = binomial * double(order - i) / double(i + 1);
+      }
+
+      int count = 0;
+      auto push = [&](double offset, double weight)
+      {
+        if (count < maxTaps)
+        {
+          taps[count++] = Vec4(float(offset), float(weight / total), 0.0f, 0.0f);
+        }
+      };
+
+      push(0.0, weights[0]);
+
+      const int step = linearFilter ? 2 : 1;
+      for (int i = 1; i <= half; i += step)
+      {
+        double offset = double(i);
+        double weight = weights[i];
+
+        if (linearFilter && i + 1 <= half)
+        {
+          weight = weights[i] + weights[i + 1];
+          offset = (double(i) * weights[i] + double(i + 1) * weights[i + 1]) / weight;
+        }
+
+        push(offset, weight);
+        push(-offset, weight);
+      }
+
+      return count;
+    }
+
+    /** Passive state of the shadow atlas blur, the same as DrawFullQuad: no depth, every fragment accepted. */
+    const RenderState& AtlasBlurPassState()
+    {
+      static const RenderState state = []
+      {
+        RenderState s;
+        s.depthTestEnabled  = false;
+        s.depthWriteEnabled = false;
+        s.depthFunction     = CompareFunctions::FuncAlways;
+        return s;
+      }();
+
+      return state;
+    }
+  } // namespace
+
+  void Renderer::ApplyGaussianBlurToArrayLayerSlots(RenderTargetPtr srcArray,
+                                                    RenderTargetPtr tempRT,
+                                                    FramebufferPtr framebuffer,
+                                                    int layer,
+                                                    int kernelSize,
+                                                    int passCount,
+                                                    const Vec4Array& slotRects)
   {
     TK_PROFILE_FUNCTION();
 
-    int texSize = srcArray->m_width;
-
-    // Create blur material if needed (uses shared shaders).
-    if (m_gaussianBlurMaterial == nullptr)
+    if (slotRects.empty() || passCount <= 0 || kernelSize < 3)
     {
-      ShaderPtr vert         = GetShaderManager()->Create<Shader>(ShaderPath("gausBlurVert.shader", true));
-      ShaderPtr frag         = GetShaderManager()->Create<Shader>(ShaderPath("gausBlurFrag.shader", true));
-
-      m_gaussianBlurMaterial = MakeNewPtr<Material>();
-      m_gaussianBlurMaterial->SetVertexShaderVal(vert);
-      m_gaussianBlurMaterial->SetFragmentShaderVal(frag);
-      m_gaussianBlurMaterial->SetDiffuseTextureVal(nullptr);
-      m_gaussianBlurMaterial->Init();
-    }
-    if (!m_gaussianBlurBufferInitialized)
-    {
-      m_gaussianBlurBuffer.Init(7);
-      m_gaussianBlurBufferInitialized = true;
+      return;
     }
 
-    ShaderPtr frag   = m_gaussianBlurMaterial->GetFragmentShaderVal();
-    ShaderPtr vert   = m_gaussianBlurMaterial->GetVertexShaderVal();
+    using BlurData = ShadowAtlasBlurPassDataLayout;
 
-    String kernelStr = std::to_string(kernelSize);
-    float blurAmount = amount / (float) texSize;
-
-    // Compute normalized UV clamp bounds for this slot with half-pixel inset.
-    // This matches the half-pixel trick in shadow.shader (beginCoord + halfPixel, endCoord - halfPixel)
-    // to prevent bilinear filtering from sampling into adjacent slots.
-    float invSize    = 1.0f / (float) texSize;
-    float halfPixel  = invSize * 0.5f;
-    Vec2 clampMin    = slotCoord * invSize + halfPixel;
-    Vec2 clampMax    = (slotCoord + Vec2((float) slotSize)) * invSize - halfPixel;
-
-    // Scissor rect in pixels.
-    int sx           = (int) slotCoord.x;
-    int sy           = (int) slotCoord.y;
-
-    m_backend->EnableScissorTest(true);
-
-    for (int tap = 0; tap < tapCount; tap++)
+    if (m_atlasBlurMaterial == nullptr)
     {
-      // Horizontal pass: array texture layer -> temp 2D RT
+      ShaderPtr vert      = GetShaderManager()->Create<Shader>(ShaderPath("shadowAtlasBlurVert.shader", true));
+      ShaderPtr frag      = GetShaderManager()->Create<Shader>(ShaderPath("shadowAtlasBlurFrag.shader", true));
+
+      m_atlasBlurMaterial = MakeNewPtr<Material>();
+      m_atlasBlurMaterial->SetVertexShaderVal(vert);
+      m_atlasBlurMaterial->SetFragmentShaderVal(frag);
+      m_atlasBlurMaterial->SetDiffuseTextureVal(nullptr);
+
+      // The vertex shader flips y for Vulkan, which flips the winding as well; nothing here is a
+      // back face.
+      m_atlasBlurMaterial->cullMode = CullingType::TwoSided;
+      m_atlasBlurMaterial->Init();
+    }
+
+    if (!m_atlasBlurBufferInitialized)
+    {
+      m_atlasBlurBuffer.Init(7);
+      m_atlasBlurBufferInitialized = true;
+    }
+
+    if (m_atlasBlurQuads == nullptr)
+    {
+      // One unit quad per slot. The corner rides in pos.xy and the slot index in pos.z; the vertex
+      // shader reads the slot's rectangle from the UBO and collapses the quads past the slot count.
+      VertexArray vertices(4 * BlurData::MaxSlots);
+      UIntArray indices;
+      indices.reserve(6 * BlurData::MaxSlots);
+
+      const Vec2 corners[4] = {Vec2(0.0f, 0.0f), Vec2(1.0f, 0.0f), Vec2(1.0f, 1.0f), Vec2(0.0f, 1.0f)};
+      for (int slot = 0; slot < BlurData::MaxSlots; slot++)
       {
-        vert->SetDefine("TextureArray", "1");
+        const uint base = uint(slot * 4);
+        for (int c = 0; c < 4; c++)
+        {
+          Vertex& v = vertices[base + c];
+          v.pos     = Vec3(corners[c], float(slot));
+          v.tex     = corners[c];
+          v.norm    = Vec3(0.0f, 0.0f, 1.0f);
+          v.tan     = Vec4(0.0f, 1.0f, 0.0f, 1.0f);
+        }
+
+        indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+      }
+
+      MeshPtr mesh               = MakeNewPtr<Mesh>();
+      mesh->m_vertexCount        = (uint) vertices.size();
+      mesh->m_clientSideVertices = std::move(vertices);
+      mesh->m_indexCount         = (uint) indices.size();
+      mesh->m_clientSideIndices  = std::move(indices);
+      mesh->m_material           = m_atlasBlurMaterial;
+      mesh->CalculateAABB();
+
+      m_atlasBlurQuads = MakeNewPtr<Entity>();
+      m_atlasBlurQuads->AddComponent<MeshComponent>()->SetMeshVal(mesh);
+    }
+
+    ShaderPtr frag          = m_atlasBlurMaterial->GetFragmentShaderVal();
+
+    // Bilinear tap merging needs linear filtering on both textures the passes read.
+    const bool linearFilter = m_backend->SupportsFloatTextureLinearFilter();
+
+    BlurData& data          = m_atlasBlurBuffer.m_data;
+    const int order         = (kernelSize - 1) * passCount;
+    const int tapCount      = BuildBinomialTaps(order, linearFilter, data.taps, BlurData::MaxTaps);
+
+    const int texSize       = srcArray->m_width;
+    const float invSize     = 1.0f / (float) texSize;
+
+    for (size_t first = 0; first < slotRects.size(); first += BlurData::MaxSlots)
+    {
+      const int slotCount = (int) std::min(slotRects.size() - first, (size_t) BlurData::MaxSlots);
+      for (int i = 0; i < slotCount; i++)
+      {
+        const Vec4& rect  = slotRects[first + i];
+        data.slotRects[i] = Vec4(rect.x, rect.y, rect.x + rect.z, rect.y + rect.z) * invSize;
+      }
+
+      data.counts = Vec4((float) tapCount, (float) slotCount, 0.5f * invSize, 0.0f);
+
+      // Horizontal pass: array texture layer -> temp 2D RT. The vertical pass only reads inside the
+      // slots this pass writes, so the temp RT needs no clear.
+      {
         frag->SetDefine("TextureArray", "1");
-        frag->SetDefine("KernelSize", kernelStr);
-        frag->SetDefine("BlurClampEnabled", "1");
 
         framebuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, tempRT, 0, -1);
         SetFramebuffer(framebuffer, GraphicBitFields::None);
         SetViewportRect(0, 0, texSize, texSize);
-        SetScissor(sx, sy, slotSize, slotSize);
 
-        m_gaussianBlurBuffer.m_data.blurScaleAndLayer = Vec4(blurAmount, 0.0f, 0.0f, (float) layer);
-        m_gaussianBlurBuffer.m_data.blurClampMinMax   = Vec4(clampMin, clampMax);
-        m_gaussianBlurBuffer.Invalidate();
-        m_gaussianBlurBuffer.Map();
+        data.stepAndLayer = Vec4(invSize, 0.0f, 0.0f, (float) layer);
 
-        BindProgramOfMaterial(m_gaussianBlurMaterial.get());
+        BindProgramOfMaterial(m_atlasBlurMaterial.get());
 
         // Bind via the post-pipeline override. A direct m_backend->BindTexture here would be
-        // wiped by VulkanBackend::BindPipeline underneath DrawFullQuad, leaving the slot to fall
+        // wiped by VulkanBackend::BindPipeline underneath the draw, leaving the slot to fall
         // back to the dummy texture. Render(job) re-applies this AFTER BindPipeline so it survives.
         m_postPipelineTextures["s_sourceArray"] = srcArray;
 
-        DrawFullQuad(m_gaussianBlurMaterial);
+        DrawAtlasBlurSlots();
         FinishPass();
 
         m_postPipelineTextures.clear();
       }
 
-      // Vertical pass: temp 2D RT -> array texture layer
+      // Vertical pass: temp 2D RT -> array texture layer.
       {
-        vert->SetDefine("TextureArray", "0");
         frag->SetDefine("TextureArray", "0");
-        frag->SetDefine("KernelSize", kernelStr);
-        frag->SetDefine("BlurClampEnabled", "1");
 
         framebuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, srcArray, 0, layer);
         SetFramebuffer(framebuffer, GraphicBitFields::None);
         SetViewportRect(0, 0, texSize, texSize);
-        SetScissor(sx, sy, slotSize, slotSize);
 
-        m_gaussianBlurMaterial->SetDiffuseTextureVal(tempRT);
-        m_gaussianBlurBuffer.m_data.blurScaleAndLayer = Vec4(0.0f, blurAmount, 0.0f, 0.0f);
-        m_gaussianBlurBuffer.m_data.blurClampMinMax   = Vec4(clampMin, clampMax);
-        m_gaussianBlurBuffer.Invalidate();
-        m_gaussianBlurBuffer.Map();
+        m_atlasBlurMaterial->SetDiffuseTextureVal(tempRT);
+        data.stepAndLayer = Vec4(0.0f, invSize, 0.0f, (float) layer);
 
-        DrawFullQuad(m_gaussianBlurMaterial);
+        DrawAtlasBlurSlots();
         FinishPass();
       }
     }
 
-    m_backend->EnableScissorTest(false);
-
     // Restore default define state.
-    vert->SetDefine("TextureArray", "0");
     frag->SetDefine("TextureArray", "0");
-    frag->SetDefine("BlurClampEnabled", "0");
+  }
+
+  void Renderer::DrawAtlasBlurSlots()
+  {
+    m_atlasBlurBuffer.Invalidate();
+    m_atlasBlurBuffer.Map();
+
+    RenderJobArray jobs;
+    RenderJobProcessor::CreateRenderJobs(jobs, m_atlasBlurQuads);
+
+    SetPassState(AtlasBlurPassState());
+    RenderWithProgramFromMaterial(jobs);
   }
 
   void Renderer::GenerateBRDFLutTexture()

@@ -117,10 +117,13 @@ namespace ToolKit
      *  Vulkan. Built once in InitShadowAtlas, alive for the atlas's lifetime. */
     std::array<FramebufferPtr, ShadowAtlas::LayerCount> m_shadowFramebuffers;
 
-    /** Scratch framebuffer used by the blur path only - BlurShadowAtlas / ApplyGaussianBlur*
-     *  swap its color attachment between the temp RT and an atlas layer per slot. Backend FB
-     *  cache absorbs the churn; not worth restructuring blur for now. */
+    /** Scratch framebuffer used by the blur path only - BlurShadowAtlas swaps its color attachment
+     *  between the temp RT and an atlas layer twice per blurred layer. */
     FramebufferPtr m_shadowFramebuffer = nullptr;
+
+    /** Slots to blur, per atlas layer, in pixels (.xy coordinate, .z size). Rebuilt every frame by
+     *  BlurShadowAtlas; a member only so the arrays keep their capacity. */
+    std::array<Vec4Array, ShadowAtlas::LayerCount> m_blurSlotRects;
 
     RenderTargetPtr m_shadowAtlas      = nullptr;
     RenderTargetPtr m_shadowBlurTempRT = nullptr;

@@ -259,6 +259,35 @@ namespace ToolKit
 
   typedef GpuBufferBase<GaussBlurPassDataLayout> GaussBlurPassDataBuffer;
 
+  /**
+   * Shadow atlas blur UBO, used by `Renderer::ApplyGaussianBlurToArrayLayerSlots` with the
+   * `shadowAtlasBlurVert/Frag.shader` pair. Mirrors `shadowAtlasBlurPassDataInc.shader` (std140):
+   * keep MaxTaps and MaxSlots in sync with the array sizes declared there.
+   *
+   * Every slot of one atlas layer is blurred by one draw: the vertex shader places quad i on
+   * slotRects[i] and hands the slot's clamp window to the fragment shader, so no slot reads a
+   * neighbour's texels and no scissor is needed.
+   */
+  struct ShadowAtlasBlurPassDataLayout
+  {
+    /** Taps of the widest kernel: a 7 wide kernel run 5 times is a binomial of order 30, 31 taps. */
+    static constexpr int MaxTaps  = 32;
+
+    /** Slots blurred by one draw. A layer that holds more is blurred in several draws. */
+    static constexpr int MaxSlots = 128;
+
+    /** .xy = uv step of one texel along the blur axis, .w = source layer (array pass only). */
+    Vec4 stepAndLayer;
+    /** .x = tap count, .y = slot count of this draw, .z = half a texel in uv. */
+    Vec4 counts;
+    /** .x = offset in texels, .y = weight. */
+    Vec4 taps[MaxTaps];
+    /** .xy = uv min, .zw = uv max of each slot, without the half texel inset. */
+    Vec4 slotRects[MaxSlots];
+  };
+
+  typedef GpuBufferBase<ShadowAtlasBlurPassDataLayout> ShadowAtlasBlurPassDataBuffer;
+
   struct CubemapEquirectPassDataLayout
   {
     Vec4 exposureAndPad;
@@ -510,27 +539,30 @@ namespace ToolKit
     void ApplyGaussianBlur(const TexturePtr src, RenderTargetPtr dst, const Vec3& axis, const float amount);
 
     /**
-     * Applies separable Gaussian blur on a sub-region (slot) of a specific layer of a 2D array texture.
-     * UV coordinates are clamped to [clampMin, clampMax] to prevent cross-slot bleeding.
-     * @param srcArray Source 2D array texture (e.g. shadow atlas).
-     * @param tempRT Temporary 2D render target for ping-pong (same width/height as srcArray).
+     * Applies a separable binomial blur to every given slot of one layer of a 2D array texture.
+     *
+     * All slots are blurred by one horizontal and one vertical draw (more only when the layer holds
+     * more than ShadowAtlasBlurPassDataLayout::MaxSlots slots). Each fragment clamps its taps to its own
+     * slot, so a slot never reads a neighbour's texels.
+     *
+     * Running a kernel of size k passCount times is the same as running the binomial of order
+     * (k - 1) * passCount once, so the passes are folded into one wider kernel instead of ping-ponging
+     * passCount times. With linear filtering on float textures, neighbouring taps share one fetch.
+     * @param srcArray Source 2D array texture (e.g. shadow atlas). Receives the result.
+     * @param tempRT Temporary 2D render target for the horizontal pass (same width/height as srcArray).
      * @param framebuffer Framebuffer to use for rendering.
      * @param layer The array layer to blur.
      * @param kernelSize Kernel size: 3, 5, or 7.
-     * @param tapCount Number of blur passes (horizontal + vertical per tap).
-     * @param amount Blur scale amount (texel size multiplier).
-     * @param slotCoord Top-left pixel coordinate of the slot in the atlas.
-     * @param slotSize Pixel size of the slot (width = height).
+     * @param passCount How many times the kernel is applied.
+     * @param slotRects Slots to blur, in pixels: .xy top-left coordinate, .z size.
      */
-    void ApplyGaussianBlurToArrayLayerSlot(RenderTargetPtr srcArray,
-                                           RenderTargetPtr tempRT,
-                                           FramebufferPtr framebuffer,
-                                           int layer,
-                                           int kernelSize,
-                                           int tapCount,
-                                           float amount,
-                                           const Vec2& slotCoord,
-                                           int slotSize);
+    void ApplyGaussianBlurToArrayLayerSlots(RenderTargetPtr srcArray,
+                                            RenderTargetPtr tempRT,
+                                            FramebufferPtr framebuffer,
+                                            int layer,
+                                            int kernelSize,
+                                            int passCount,
+                                            const Vec4Array& slotRects);
 
     /**
      * Sets the camera to be used for rendering. Also calculates camera related parameters, such as view, transform,
@@ -601,6 +633,9 @@ namespace ToolKit
     void SetTransforms(const Mat4& model);
 
     void FeedUniforms(const GpuProgramPtr& program, const RenderJob& job);
+
+    /** Maps the atlas blur UBO and draws the slot quads with the program bound for the current axis. */
+    void DrawAtlasBlurSlots();
 
    public:
     uint m_frameCount = 0;
@@ -696,6 +731,12 @@ namespace ToolKit
     PreFilterEnvMapPassDataBuffer m_preFilterEnvMapBuffer;
     bool m_preFilterEnvMapBufferInitialized = false;
     MaterialPtr m_averageBlurMaterial       = nullptr;
+    /** Shadow atlas blur: material, pass UBO (slot 7) and one quad per slot. Lazy-init on first
+        ApplyGaussianBlurToArrayLayerSlots call. */
+    MaterialPtr m_atlasBlurMaterial         = nullptr;
+    ShadowAtlasBlurPassDataBuffer m_atlasBlurBuffer;
+    bool m_atlasBlurBufferInitialized       = false;
+    EntityPtr m_atlasBlurQuads              = nullptr;
     QuadPtr m_tempQuad                      = nullptr;
     MaterialPtr m_tempQuadMaterial          = nullptr;
 

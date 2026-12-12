@@ -1025,7 +1025,6 @@ namespace ToolKit
 
     const int kernelSize = shadows->GetVSMBlurKernelSizeVal().GetValue<int>();
     const int tapCount   = shadows->GetVSMBlurTapCountVal().GetValue<int>();
-    const float amount   = 1.0f;
 
     if (tapCount <= 0)
     {
@@ -1033,52 +1032,44 @@ namespace ToolKit
       return;
     }
 
-    // Blur each light's shadow slots grouped by atlas layer.
-    for (int layerIndex = 0; layerIndex < (int) m_atlasLayerSwitchIndices.size(); layerIndex++)
+    // Collect every slot by the layer it sits in, then blur each layer with one horizontal and one
+    // vertical draw. A light's slots can scatter over layers, so the slot's own layer decides, not
+    // the layer the light was grouped under.
+    for (Vec4Array& rects : m_blurSlotRects)
     {
-      int begin = m_atlasLayerSwitchIndices[layerIndex];
-      int end   = (int) m_lights.size();
-      if (layerIndex + 1 < (int) m_atlasLayerSwitchIndices.size())
+      rects.clear();
+    }
+
+    for (Light* light : m_lights)
+    {
+      // Same slot count the map was rendered with, so a blur never walks past a light's own maps
+      // into the next light's. Entries the atlas did not hand out read back as layer -1 and are
+      // skipped below.
+      int slotCount  = ShadowSlotCount(light, UseCubeShadowMap(light));
+      int resolution = (int) light->m_shadowResolution;
+
+      for (int s = 0; s < slotCount; s++)
       {
-        end = m_atlasLayerSwitchIndices[layerIndex + 1];
-      }
-
-      // Clear temp RT once per layer group to prevent
-      // previous layer's data from bleeding into the vertical pass.
-      m_shadowFramebuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_shadowBlurTempRT, 0, -1);
-      renderer->SetFramebuffer(m_shadowFramebuffer, GraphicBitFields::None);
-      renderer->ClearBuffer(GraphicBitFields::ColorBits, m_shadowClearColor);
-
-      for (int i = begin; i < end; i++)
-      {
-        Light* light   = m_lights[i];
-        // Same slot count the map was rendered with, so a blur never walks past a light's own maps
-        // into the next light's. Entries the atlas did not hand out read back as layer -1 and are
-        // skipped below.
-        int slotCount  = ShadowSlotCount(light, UseCubeShadowMap(light));
-        int resolution = (int) light->m_shadowResolution;
-
-        for (int s = 0; s < slotCount; s++)
+        int layer = light->m_shadowAtlasLayers[s];
+        if (layer < 0 || layer >= ShadowAtlas::LayerCount)
         {
-          int layer = light->m_shadowAtlasLayers[s];
-          if (layer < 0)
-          {
-            continue;
-          }
-
-          Vec2 coord = light->m_shadowAtlasCoords[s];
-
-          renderer->ApplyGaussianBlurToArrayLayerSlot(m_shadowAtlas,
-                                                      m_shadowBlurTempRT,
-                                                      m_shadowFramebuffer,
-                                                      layer,
-                                                      kernelSize,
-                                                      tapCount,
-                                                      amount,
-                                                      coord,
-                                                      resolution);
+          continue;
         }
+
+        Vec2 coord = light->m_shadowAtlasCoords[s];
+        m_blurSlotRects[layer].push_back(Vec4(coord.x, coord.y, (float) resolution, 0.0f));
       }
+    }
+
+    for (int layer = 0; layer < ShadowAtlas::LayerCount; layer++)
+    {
+      renderer->ApplyGaussianBlurToArrayLayerSlots(m_shadowAtlas,
+                                                   m_shadowBlurTempRT,
+                                                   m_shadowFramebuffer,
+                                                   layer,
+                                                   kernelSize,
+                                                   tapCount,
+                                                   m_blurSlotRects[layer]);
     }
 
     Stats::EndGpuScope();

@@ -938,7 +938,7 @@ Heavyweight class that drives the GPU. Key responsibilities:
 - **Framebuffer ops** (`SetFramebuffer`, `ResolveFramebuffer` for MSAA, `CopyFrameBuffer`, `CopyTexture`).
 - **Draw** (`Render(job)`, `Render(jobs)`, `RenderWithProgramFromMaterial`).
 - **Cubemap utilities** (`GenerateCubemapFrom2DTexture`, `GenerateEquiRectengularProjection`, `CopyCubeMapToMipLevel`, `GenerateSpecularEnvMap`, `GenerateDiffuseEnvMap`, `RenderToCubeMap`).
-- **Gaussian blur helpers** (`ApplyGaussianBlur`, `ApplyGaussianBlurToArrayLayerSlot` — for shadow atlas slot blur).
+- **Gaussian blur helpers** (`ApplyGaussianBlur`; `ApplyGaussianBlurToArrayLayerSlots` for the shadow atlas: every slot of one layer in one horizontal and one vertical draw, a quad per slot placed from a UBO rect array and clamped to its own slot, the VSM blur tap count folded into one binomial kernel with bilinear tap pairs; `shadowAtlasBlurVert/Frag.shader`).
 - **BRDF LUT** generation (`GenerateBRDFLutTexture`).
 - **Per-draw UBO** (`SubmitPerDrawData` to backend slot 2 - currently mostly empty, in active migration).
 - **Timer queries** (`StartTimerQuery`/`EndTimerQuery`/`GetElapsedTime` for CPU/GPU profiling).
@@ -958,7 +958,8 @@ All bind at fixed slots (0-6 are the global engine buffers, 7 and up are pass sp
 | `DilatePassDataLayout` | 7 | outline/dilate pass |
 | `GammaTonemapFxaaPassDataLayout` | 7 | gamma/tonemap/fxaa pass |
 | `BloomPassDataLayout` | 7 | bloom glow pass and composite (glow pyramid) |
-| `GaussBlurPassDataLayout` | 7 | shadow blur, gaussian passes |
+| `GaussBlurPassDataLayout` | 7 | gaussian passes |
+| `ShadowAtlasBlurPassDataLayout` | 7 | shadow atlas blur (taps + per-slot rects, mirror in `shadowAtlasBlurPassDataInc.shader`) |
 | `CubemapEquirectPassDataLayout` | 7 | equirect -> cubemap conversion |
 | `PreFilterEnvMapPassDataLayout` | 7 | specular IBL prefilter |
 | `GridPassDataLayout` | 7 | editor grid |
