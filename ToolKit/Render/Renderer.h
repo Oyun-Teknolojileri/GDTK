@@ -278,7 +278,8 @@ namespace ToolKit
 
     /** .xy = uv step of one texel along the blur axis, .w = source layer (array pass only). */
     Vec4 stepAndLayer;
-    /** .x = tap count, .y = slot count of this draw, .z = half a texel in uv. */
+    /** .x = tap count (the shader loops over its TapCount define), .y = slot count of this draw,
+        .z = half a texel in uv. */
     Vec4 counts;
     /** .x = offset in texels, .y = weight. */
     Vec4 taps[MaxTaps];

@@ -911,6 +911,9 @@ namespace ToolKit
     const int texSize       = srcArray->m_width;
     const float invSize     = 1.0f / (float) texSize;
 
+    // The kernel is unrolled per tap count, see shadowAtlasBlurFrag.shader.
+    frag->SetDefine("TapCount", std::to_string(tapCount));
+
     for (size_t first = 0; first < slotRects.size(); first += BlurData::MaxSlots)
     {
       const int slotCount = (int) std::min(slotRects.size() - first, (size_t) BlurData::MaxSlots);

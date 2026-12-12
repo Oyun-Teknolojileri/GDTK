@@ -15,7 +15,7 @@
 // Fields:
 //   stepAndLayer.xy : uv step of one texel along the blur axis
 //   stepAndLayer.w  : source layer (used only when TextureArray==1)
-//   counts.x        : tap count
+//   counts.x        : tap count (the shader loops over the TapCount define instead)
 //   counts.y        : slot count of this draw
 //   counts.z        : half a texel in uv
 //   taps[i].x       : tap offset in texels
