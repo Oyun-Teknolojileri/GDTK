@@ -599,12 +599,8 @@ void main()
 		rayLength = max(length(rayPos - viewPos), 0.001);
 	}
 
-	// The reflection direction in world space. Both the environment sample and the checker of the
-	// reflection stand along it, so it is what the pixel reflects whichever branch below is taken.
-	vec3 worldRayDir = mat3(ssrPass.inverseView) * normalize(rayDir);
-
 	// The march can only reach `stepCount * stepPixels` pixels, and past that the reflection is the
-	// environment's. Fading between the two instead of cutting is what keeps the last reachable row from
+	// forward pass's. Fading between the two instead of cutting is what keeps the last reachable row from
 	// ending in a hard edge: without it a hit sits directly next to a miss, which is a visible cut in the
 	// middle of the floor. Where each fade starts is a setting, so both are kept off the unreachable end
 	// (a start equal to the limit is a smoothstep between two equal edges, undefined).
@@ -631,9 +627,11 @@ void main()
 		trust = clamp(confidence * EdgeFade(hitUV) * screenFade * rangeFade * minAdvance, 0.0, 1.0);
 	}
 
-	// Confidence, the screen border and the two ray length limits all move the pixel's reflection towards
-	// the environment, which is what the forward pass shaded it with anyway. Losing the screen space hit
-	// never loses the reflection: it only makes it coarser.
+	// Confidence, the screen border and the two ray length limits all hand the pixel back to the forward
+	// pass's own reflection, the one that knows about the scene's probes. They do it through the coverage
+	// written below, not by blending the radiance towards the sky: a faded hit mixed with the sky and written
+	// with full coverage is what turned the screen border and the end of the ray into a sky coloured band
+	// over a probe lit floor. Losing the screen space hit never loses the reflection: it only makes it coarser.
 	float lod         = 0.0;
 	vec3  hitRadiance = vec3(0.0);
 	if (confidence > 0.0)
@@ -648,12 +646,12 @@ void main()
 		fragHit = vec4(rayEndUV, rayEndDepth, rayLength);
 	}
 
-	vec3 envRadiance = EnvironmentRadiance(worldRayDir, roughness);
 	// A miss contributes nothing. The pixel keeps the forward pass's own reflection - the one that knows
 	// about the scene's probes - and the coverage the trace writes is what tells the composite to leave it
 	// alone. Writing the sky here instead is what painted a probe lit surface with the sky for the frames its
-	// coverage took to fade.
-	vec3 radiance = confidence > 0.0 ? mix(envRadiance, hitRadiance, trust) : vec3(0.0);
+	// coverage took to fade. A hit writes its radiance as it is; how much of it reaches the pixel is the trust.
+	vec3  radiance = confidence > 0.0 ? hitRadiance : vec3(0.0);
+	float coverage = confidence > 0.0 ? trust : 0.0;
 
 	// Debug view: show what this pass produces at each stage, so an artifact is told apart instead
 	// of guessed at. The resolve pass hands these through unchanged.
@@ -703,16 +701,16 @@ void main()
 			return;
 		}
 
-		fragColor = vec4(radiance, confidence > 0.0 ? 1.0 : 0.0);
+		fragColor = vec4(radiance * coverage, coverage);
 		return;
 	}
 
-	// rgb: the reflection, a: one when the screen space ray answered this pixel and zero when it did not.
-	// A miss means the pixel is left alone, which is what keeps the forward pass's own reflection - the one
+	// rgb: the reflection, a: how much of the pixel the screen space ray answers - the hit's trust, zero on a
+	// miss. Zero means the pixel is left alone, which is what keeps the forward pass's own reflection - the one
 	// that knows about the scene's reflection probes and falls back to the sky only where a probe does not
-	// reach. The alpha is the hit and nothing else: a weight that varied with the hit's confidence would move
-	// with every sampled direction and the reflection would pulse.
-	fragColor = vec4(radiance, confidence > 0.0 ? 1.0 : 0.0);
+	// reach. The trust moves with the sampled direction, so the resolve does not take it as it is: it
+	// accumulates it across frames, which is what keeps a noisy confidence from making the reflection pulse.
+	fragColor = vec4(radiance, coverage);
 }
 
 	-->

@@ -33,7 +33,7 @@ void main()
 		for (int x = 0; x < 8; ++x)
 		{
 			vec4 sampleValue = texture(s_trace, origin + vec2(float(x), float(y)) * texel);
-			if (sampleValue.a < 0.5)
+			if (sampleValue.a <= 0.0)
 			{
 				continue;
 			}

@@ -432,8 +432,11 @@ at full strength every rough wall came out painted with the sky. It is not a Fre
 aware - it is what a roughness only g buffer allows, so a rough metal keeps more of its albedo than it
 should.
 
-A pixel the ray could not answer is left to the forward pass. The trace writes a binary coverage - one
-where it hit, zero where it did not - and zero radiance where it did not, so nothing of the pass reaches the
+A pixel the ray could not answer is left to the forward pass. The trace writes the hit's trust as the
+coverage - its confidence times the screen border, screen length and range fades, zero where it did not hit -
+and the bare hit radiance (zero on a miss), so a faded hit lets go of the pixel instead of blending towards
+the sky: mixing the radiance towards the sky cubemap under a coverage of one is what put a sky coloured band
+along the screen border and the end of the ray on a probe lit floor. On a miss nothing of the pass reaches the
 pixel; a ray that points back at the camera is one of those misses, and treating it as an environment answer
 with full coverage is what painted the middle of a probe lit sphere with the sky. A miss writes the reflection it was already holding back into
 the history with its coverage decayed, so the pixel settles onto the shading model's own reflection over

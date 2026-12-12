@@ -28,7 +28,7 @@ layout (location = 0) out vec4 fragColor;
 // through, in place of a fixed response.
 layout (location = 1) out vec4 fragCount;
 
-TK_SAMPLER_BINDING(0) uniform sampler2D s_trace;           // rgb: this frame's reflection, a: coverage.
+TK_SAMPLER_BINDING(0) uniform sampler2D s_trace;           // rgb: this frame's reflection, a: coverage (the hit's trust).
 TK_SAMPLER_BINDING(1) uniform sampler2D s_avgRadiance;     // 1/8 resolution average of the trace.
 TK_SAMPLER_BINDING(2) uniform sampler2D s_history;         // rgb: accumulated reflection, a: variance.
 TK_SAMPLER_BINDING(3) uniform sampler2D s_historyCount;    // r: accumulated sample count.
@@ -167,7 +167,7 @@ void main()
 	// sky from one frame to the next; decaying the weight lets the same pixel settle onto the forward pass's
 	// own probe or sky over a handful of frames, and the accumulation it left behind is still in place when
 	// the ray answers again.
-	if (center.a <= 0.5)
+	if (center.a <= 0.0)
 	{
 		fragColor = vec4(previous.rgb, previous.a);
 		fragCount = vec4(1.0, prevCover * clamp(ssrPass.denoiser.w, 0.0, 0.99), 0.0, 0.0);
@@ -175,9 +175,12 @@ void main()
 	}
 
 	// How fast a pixel that answers again comes back, and how fast one that stops answering lets go, both
-	// from the settings: the pair is what a project tunes between a still and a moving camera.
+	// from the settings: the pair is what a project tunes between a still and a moving camera. A hit moves the
+	// coverage towards its trust, not towards one: a hit the screen border or the end of the ray has faded out
+	// lets go of the pixel the way a miss does, so the forward pass's reflection shows there instead of the
+	// sky. A miss is the same blend with a target of zero.
 	float coverageRise = 1.0 - clamp(ssrPass.denoiser.w, 0.0, 0.99);
-	float coverage     = mix(prevCover, 1.0, coverageRise);
+	float coverage     = mix(prevCover, clamp(center.a, 0.0, 1.0), coverageRise);
 
 	// A mirror is sampled along the exact mirror direction, so there is no stochastic noise to accumulate
 	// and nothing to ghost: keeping a history for it is what put bands on a moving mirror. It is filtered
