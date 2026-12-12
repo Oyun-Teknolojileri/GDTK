@@ -218,11 +218,16 @@ vec3 SampleReflectionHalf(vec3 V, vec3 N, float alpha, vec2 Xi, float bias)
 }
 
 // Fades the reflection out towards the screen border, where the depth buffer stops holding the
-// geometry the ray would need.
+// geometry the ray would need. A border of zero turns the fade off: smoothstep with two equal edges is
+// undefined in GLSL, and a driver may answer it with zero or NaN rather than the one most of them return.
 float EdgeFade(vec2 uv)
 {
-	vec2 margin = ssrPass.screenParams.xy * (ssrPass.screenParams.z + ssrPass.screenParams.w) *
-	              max(ssrPass.fades.x, 0.0);
+	if (ssrPass.fades.x <= 0.0)
+	{
+		return 1.0;
+	}
+
+	vec2 margin = ssrPass.screenParams.xy * (ssrPass.screenParams.z + ssrPass.screenParams.w) * ssrPass.fades.x;
 	vec2 dist   = min(uv, vec2(1.0) - uv);
 	return smoothstep(0.0, margin.x, dist.x) * smoothstep(0.0, margin.y, dist.y);
 }
@@ -240,6 +245,11 @@ float EdgeFade(vec2 uv)
 // slot the panel has to show as unavailable.
 #define SSR_DEBUG_MARCH_COST 6
 #define SSR_DEBUG_SAMPLE     7
+
+// View space distance the Ray Length debug view maps to white. A fixed range rather than the march's own
+// limit: the limit is the camera's far plane, and a view scaled by it is black for every reflection a scene
+// actually has.
+#define SSR_DEBUG_LENGTH_RANGE 50.0
 
 // Depth a screen pixel spans, for the adaptive thickness of the hit test.
 #define SSR_THICKNESS_PIXELS 4.0
@@ -611,7 +621,7 @@ void main()
 		}
 		if (mode == SSR_DEBUG_LENGTH)
 		{
-			fragColor = vec4(vec3(hitDistance / max(maxDistance, 0.001)), 1.0);
+			fragColor = vec4(vec3(clamp(hitDistance / SSR_DEBUG_LENGTH_RANGE, 0.0, 1.0)), 1.0);
 			return;
 		}
 		if (mode == SSR_DEBUG_MARCH_COST)
