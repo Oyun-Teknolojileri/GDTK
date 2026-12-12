@@ -383,6 +383,9 @@ void main()
 	// depth of the g buffer, so the pyramid only decides how far a step may jump - it never says "hit".
 	int mip = 0;
 
+	// Set once a step that left the screen has been pulled back to the border.
+	bool screenClipped = false;
+
 	for (int i = 0; i < SSR_STEP_COUNT; ++i)
 	{
 		if (float(i) >= stepCount)
@@ -412,7 +415,15 @@ void main()
 
 		marchedIterations += 1.0;
 		prevPos = rayPos;
-		rayPos += rayDir * (pixelScale * (-rayPos.z) * stepPixels * exp2(float(mip)));
+
+		// A coarse level vouches only for the tile it was read at, 2^(mip + 1) pixels wide: the step may cover
+		// that tile, not more. Scaling the base step by 2^mip instead let one step at the top level cover
+		// stepPixels * 32 pixels - several hundred at a high step count - and a ray heading for the top of a
+		// wall jumped over it into the sky or off the screen, which left a ragged hole in the reflection of
+		// the near floor where the far floor still had it. The base step stays the floor of the step: it is
+		// what the full resolution crossing test below already covers.
+		float stepScreen = mip > 0 ? max(stepPixels, exp2(float(mip + 1))) : stepPixels;
+		rayPos += rayDir * (pixelScale * (-rayPos.z) * stepScreen);
 
 		vec3 rayOffset = rayPos - viewPos;
 		if (dot(rayOffset, rayOffset) > maxDistance * maxDistance)
@@ -423,7 +434,33 @@ void main()
 		vec2 rayUV;
 		if (!SsrProjectToUV(rayPos, rayUV))
 		{
-			break;
+			// The step left the screen, but the part of it still on screen can cross a surface: a ray aimed at
+			// the top of a wall near the frame border. Pull the end back to the last position that projects on
+			// screen and test that one; the next step leaves for good.
+			if (screenClipped || !SsrProjectToUV(prevPos, rayUV))
+			{
+				break;
+			}
+
+			vec3 onScreen  = prevPos;
+			vec3 offScreen = rayPos;
+			for (int k = 0; k < 5; ++k)
+			{
+				vec3 mid = (onScreen + offScreen) * 0.5;
+				vec2 midUV;
+				if (SsrProjectToUV(mid, midUV))
+				{
+					onScreen = mid;
+				}
+				else
+				{
+					offScreen = mid;
+				}
+			}
+
+			rayPos        = onScreen;
+			screenClipped = true;
+			SsrProjectToUV(rayPos, rayUV);
 		}
 
 		float sceneDepth = SceneLinearDepth(rayUV);
