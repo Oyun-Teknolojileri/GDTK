@@ -412,7 +412,6 @@ namespace ToolKit
     /////////////////////
     TKDeclareParam(bool, SSREnabled);
     TKDeclareParam(float, SSRIntensity);
-    TKDeclareParam(float, SSRMaxDistance);
     TKDeclareParam(float, SSRThickness);
     TKDeclareParam(int, SSRStepCount);
     TKDeclareParam(float, SSRRoughnessCutoff);
@@ -422,16 +421,6 @@ namespace ToolKit
      * worth trusting.
      */
     TKDeclareParam(float, SSREdgeFade);
-    /**
-     * Where the fade along the ray's screen length starts, as a fraction of the length the march can reach.
-     * The last reachable pixel of a ray ends in a hard edge without it.
-     */
-    TKDeclareParam(float, SSRScreenFadeStart);
-    /**
-     * Where the fade along the hit distance starts, as a fraction of SSRMaxDistance. Distance is the length
-     * the ray travelled in view space, so this keeps the far end of the range from ending in a hard edge.
-     */
-    TKDeclareParam(float, SSRRangeFadeStart);
     /**
      * How far the sampled reflection direction is bent towards the mirror direction, 0 leaves the pure
      * GGX lobe and 1 makes every pixel shoot the mirror ray. A bias trades the width of the blur for a
@@ -455,11 +444,6 @@ namespace ToolKit
      * frame. Low settles onto the forward shading quickly, high holds the last reflection longer.
      */
     TKDeclareParam(float, SSRHistoryHold);
-    /**
-     * How much of the roughness blur the mip gather carries, as a multiplier on the cone it derives from the
-     * lobe. Lower leaves the blur to the sampled rays, which is sharper and noisier.
-     */
-    TKDeclareParam(float, SSRReflectionBlur);
     /**
      * Multiplier on the lobe the reflection samples. One is the physical roughness, larger spreads the
      * samples wider: the hit pattern becomes grain instead of a coherent field, which costs noise where a

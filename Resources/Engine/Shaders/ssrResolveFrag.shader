@@ -204,8 +204,7 @@ void main()
 	}
 
 	// Hit candidate: the point the ray ended at, projected with the previous frame's view projection. A
-	// miss ends at the last position the march reached, so it has a candidate too - the environment sample
-	// stands along that direction.
+	// miss ends at the last position the march reached, so it has a candidate too.
 	vec4  hitSample = texture(s_hit, uv);
 	vec2  hitPrevUV = surfacePrevUV;
 	vec4  hitPrev   = vec4(0.0);

@@ -5,7 +5,6 @@
 	<include name = "ssrCommonInc.shader" />
 	<texture slot = "0" name = "s_diffuseColor" />
 	<texture slot = "1" name = "s_normalDepth" />
-	<texture slot = "2" name = "s_envSpecular" />
 	<texture slot = "3" name = "s_pyramid0" />
 	<texture slot = "4" name = "s_pyramid1" />
 	<texture slot = "5" name = "s_pyramid2" />
@@ -22,19 +21,17 @@ precision highp int;
 
 TK_LOC(2) in vec2 v_texture;
 
-// rg: the reflection radiance, a: coverage - one where this pixel is a reflective surface, zero where
-// it is not. The reflection itself is complete: a ray that misses its screen space target falls back to
-// the environment cubemap, so there is no such thing as a pixel the pass "knows nothing about".
+// rgb: the reflection radiance, a: coverage - the hit's trust, zero where the ray found nothing. A pixel
+// with no coverage keeps the forward pass's own reflection.
 layout (location = 0) out vec4 fragColor;
 
 // xy: where the ray ended on screen, z: its view depth there, w: how far along the ray that was. The
 // resolve reprojects the ray end for the parallax candidate, and a miss ends at the last position it
-// reached rather than at zero: that is the direction the environment sample stands in for.
+// reached rather than at zero, so its history is carried along the direction the ray went.
 layout (location = 1) out vec4 fragHit;
 
 TK_SAMPLER_BINDING(0) uniform sampler2D s_diffuseColor; // Scene color, HDR and pre tonemap.
 TK_SAMPLER_BINDING(1) uniform sampler2D s_normalDepth;  // rg: world normal, b: linear depth, a: roughness.
-TK_SAMPLER_BINDING(2) uniform samplerCube s_envSpecular; // Pre filtered sky radiance, roughness in the mips.
 
 // The min depth hierarchy, level 0 half the screen and each level after it half of the one before. The
 // march reads it to skip whole tiles at once; separate samplers because a fragment shader can not index
@@ -235,15 +232,14 @@ float EdgeFade(vec2 uv)
 // march, a striped confidence points at the depth test, a low mip points at the gather.
 #define SSR_DEBUG_REFLECTION 0
 #define SSR_DEBUG_CONFIDENCE 1
-#define SSR_DEBUG_MIP        2
-#define SSR_DEBUG_DEPTH      3
-#define SSR_DEBUG_HIT_UV     4
-#define SSR_DEBUG_LENGTH     5
-#define SSR_DEBUG_HIT_ERROR  6
+#define SSR_DEBUG_DEPTH      2
+#define SSR_DEBUG_HIT_UV     3
+#define SSR_DEBUG_LENGTH     4
+#define SSR_DEBUG_HIT_ERROR  5
 // The modes are the numbers the editor's list is indexed with, so they are consecutive: a gap here is a
 // slot the panel has to show as unavailable.
-#define SSR_DEBUG_MARCH_COST 7
-#define SSR_DEBUG_SAMPLE      8
+#define SSR_DEBUG_MARCH_COST 6
+#define SSR_DEBUG_SAMPLE     7
 
 // Depth a screen pixel spans, for the adaptive thickness of the hit test.
 #define SSR_THICKNESS_PIXELS 4.0
@@ -258,53 +254,6 @@ bool DebugViewEnabled()
 int DebugViewMode()
 {
 	return int(ssrPass.flags.z + 0.5);
-}
-
-// Mip level the hit color is gathered from. The lobe is sampled stochastically, so the directions
-// already cover the cone; what the gather has to cover is the part of the cone the BRDF bias left
-// out plus the footprint the surface has at the hit distance. Without that the residual spread of
-// the samples stays in the image as noise the temporal resolve can only partly average out.
-//
-// `rayPixels` is the screen space length of the ray: the footprint grows with it.
-float ReflectionLod(float roughness, float rayPixels, float brdfBias)
-{
-	float cone   = max(roughness * roughness * (1.0 - clamp(brdfBias, 0.0, 0.99)) *
-	                     max(ssrPass.quality.z, 0.0), 0.0001);
-	float maxLod = log2(max(max(ssrPass.screenParams.z, ssrPass.screenParams.w), 2.0));
-
-	return clamp(log2(max(cone * rayPixels, 1.0)), 0.0, maxLod);
-}
-
-// Gathers the reflection at the given mip. The mip chain carries the cone blur, the cross of taps
-// only smooths the trilinear transition between levels so they do not show up as rings.
-vec3 SampleReflection(vec2 uv, float lod)
-{
-	vec2 offset = ssrPass.screenParams.xy * exp2(lod) * 0.5;
-
-	vec3 sum = textureLod(s_diffuseColor, uv, lod).rgb;
-	sum += textureLod(s_diffuseColor, uv + vec2(offset.x, 0.0), lod).rgb;
-	sum += textureLod(s_diffuseColor, uv - vec2(offset.x, 0.0), lod).rgb;
-	sum += textureLod(s_diffuseColor, uv + vec2(0.0, offset.y), lod).rgb;
-	sum += textureLod(s_diffuseColor, uv - vec2(0.0, offset.y), lod).rgb;
-
-	return sum * 0.2;
-}
-
-// Radiance the environment provides along a world space direction, at the mip that matches the lobe the
-// sample stands for. The sky cubemap is pre filtered exactly the way the material IBL uses it, so
-// roughness selects the mip here too. This is where a ray that leaves the screen ends up: the reflection
-// keeps a value it can be accumulated instead of falling back to "no data".
-vec3 EnvironmentRadiance(vec3 worldDir, float roughness)
-{
-	if (ssrPass.environment.z < 0.5)
-	{
-		return vec3(0.0);
-	}
-
-	vec3  envDir = mat3(ssrPass.envRotation) * worldDir;
-	float mip    = clamp(roughness, 0.0, 1.0) * ssrPass.environment.y;
-
-	return textureLod(s_envSpecular, envDir, mip).rgb * ssrPass.environment.x;
 }
 
 void main()
@@ -326,9 +275,8 @@ void main()
 		return;
 	}
 
-	// This pass produces one sample of the reflection per pixel and the coverage the resolve needs. The
-	// sample is complete: where the screen space march finds nothing the environment cubemap stands in,
-	// so a pixel is either not reflective at all (coverage zero) or carries a reflection.
+	// This pass produces one sample of the reflection per pixel and the coverage the resolve needs. Where the
+	// screen space march finds nothing the coverage is zero and the pixel keeps the forward pass's reflection.
 	//
 	// No geometry here (sky, background) or a surface too rough to mirror anything: no reflection.
 	if (linearDepth <= 0.0 || roughness >= ssrPass.params.w)
@@ -349,7 +297,7 @@ void main()
 	vec2 Xi     = SampleSequence(gl_FragCoord.xy, ssrPass.flags.w);
 	// The lobe the pixel samples. The width multiplier is the artist's handle on how much of the roughness
 	// shows up as noise in a frame rather than as blur over the frames.
-	float alpha = clamp(roughness * roughness * max(ssrPass.quality.w, 0.01), 0.0001, 1.0);
+	float alpha = clamp(roughness * roughness * max(ssrPass.quality.z, 0.01), 0.0001, 1.0);
 	vec3 H      = SampleReflectionHalf(V, normal, alpha, Xi, clamp(ssrPass.temporal.x, 0.0, 1.0));
 	vec3 rayDir = reflect(V, H);
 	float pdf   = ReflectionPdf(-V, normal, H, alpha);
@@ -391,7 +339,8 @@ void main()
 	// The view plane projection of the ray direction is what turns a screen movement into a world
 	// step: a steep ray (a floor right in front of the camera) moves less screen distance per world
 	// unit, so without it such a ray covers only a fraction of the screen and the reflection drops to
-	// the environment map with a hard edge. MaxDistance stays the range limit, checked per iteration.
+	// the forward pass's with a hard edge. The camera's far plane is the range limit, checked per iteration:
+	// nothing past it is in the depth buffer for a ray to find.
 	//
 	// The requested step count is a uniform used exactly as given; SSR_STEP_COUNT is only the
 	// compile time bound of the loop, so the setting never gets rounded to a shader variant.
@@ -584,9 +533,8 @@ void main()
 		break;
 	}
 
-	// Where the ray ended, crossed a surface or not. A miss ends at the last position the march reached:
-	// the environment sample stands in for the reflection in that direction, and the reprojection needs a
-	// position to carry the history with, exactly as a hit does.
+	// Where the ray ended, crossed a surface or not. A miss ends at the last position the march reached: the
+	// reprojection needs a position to carry the history with, exactly as a hit does.
 	vec2  rayEndUV    = uv;
 	float rayEndDepth = max(-rayPos.z, 0.001);
 	float rayLength   = ssrPass.params.y;
@@ -599,23 +547,16 @@ void main()
 		rayLength = max(length(rayPos - viewPos), 0.001);
 	}
 
-	// The march can only reach `stepCount * stepPixels` pixels, and past that the reflection is the
-	// forward pass's. Fading between the two instead of cutting is what keeps the last reachable row from
-	// ending in a hard edge: without it a hit sits directly next to a miss, which is a visible cut in the
-	// middle of the floor. Where each fade starts is a setting, so both are kept off the unreachable end
-	// (a start equal to the limit is a smoothstep between two equal edges, undefined).
+	// No fade along the ray. The march covers the screen diagonal and its range is the far plane, so neither
+	// limit falls inside the frame where a fade could hide it; the screen border fade is the one edge a hit
+	// can actually run into.
 	//
 	// No fade on the incidence angle. A shallow surface is exactly where a reflection is wanted, and a
 	// threshold there is a threshold on a camera dependent value: lowering the camera puts a large part of
 	// a floor below it at once, and the reflection disappears in a single frame. No gloss fade either: a
-	// rough surface keeps its reflection, the blur it needs comes from the sampled direction and the cone
-	// mip, not from fading the whole reflection out.
-	float reachable       = stepCount * stepPixels;
-	float hitPixels       = length(hitUV - uv) * max(ssrPass.screenParams.z, ssrPass.screenParams.w);
-	float screenFadeStart = clamp(ssrPass.fades.y, 0.0, 0.95);
-	float rangeFadeStart  = clamp(ssrPass.fades.z, 0.0, 0.95);
-	float screenFade      = 1.0 - smoothstep(reachable * screenFadeStart, reachable, hitPixels);
-	float rangeFade       = 1.0 - smoothstep(ssrPass.params.y * rangeFadeStart, ssrPass.params.y, hitDistance);
+	// rough surface keeps its reflection, the blur it needs comes from the sampled direction and the
+	// temporal resolve, not from fading the whole reflection out.
+	float hitPixels = length(hitUV - uv) * max(ssrPass.screenParams.z, ssrPass.screenParams.w);
 
 	// A hit on the pixel's own neighbourhood is the surface reflecting itself: the march starts a fraction
 	// of a step along the ray, so an immediate crossing is a depth test artifact and not a reflection.
@@ -624,21 +565,21 @@ void main()
 	float trust = 0.0;
 	if (confidence > 0.0)
 	{
-		trust = clamp(confidence * EdgeFade(hitUV) * screenFade * rangeFade * minAdvance, 0.0, 1.0);
+		trust = clamp(confidence * EdgeFade(hitUV) * minAdvance, 0.0, 1.0);
 	}
 
-	// Confidence, the screen border and the two ray length limits all hand the pixel back to the forward
-	// pass's own reflection, the one that knows about the scene's probes. They do it through the coverage
-	// written below, not by blending the radiance towards the sky: a faded hit mixed with the sky and written
-	// with full coverage is what turned the screen border and the end of the ray into a sky coloured band
-	// over a probe lit floor. Losing the screen space hit never loses the reflection: it only makes it coarser.
-	float lod         = 0.0;
-	vec3  hitRadiance = vec3(0.0);
+	// Confidence and the screen border both hand the pixel back to the forward pass's own reflection, the one
+	// that knows about the scene's probes. They do it through the coverage written below, not by blending the
+	// radiance towards the sky: a faded hit mixed with the sky and written with full coverage is what turned
+	// the screen border into a sky coloured band over a probe lit floor. Losing the screen space hit never
+	// loses the reflection: it only makes it coarser.
+	//
+	// The hit color is read at full resolution. A rough surface gets its blur from the sampled lobe and the
+	// temporal resolve; a mip picked from the reflection cone on top of that showed no visible difference.
+	vec3 hitRadiance = vec3(0.0);
 	if (confidence > 0.0)
 	{
-		// The reflection cone picks the mip, the mip chain does the blur.
-		lod         = ReflectionLod(roughness, hitPixels, ssrPass.temporal.x);
-		hitRadiance = SampleReflection(hitUV, lod);
+		hitRadiance = textureLod(s_diffuseColor, hitUV, 0.0).rgb;
 		fragHit     = vec4(hitUV, hitDepthOut, hitDistance);
 	}
 	else
@@ -661,11 +602,6 @@ void main()
 		if (mode == SSR_DEBUG_CONFIDENCE)
 		{
 			fragColor = vec4(vec3(trust), 1.0);
-			return;
-		}
-		if (mode == SSR_DEBUG_MIP)
-		{
-			fragColor = vec4(vec3(lod / 6.0), 1.0);
 			return;
 		}
 		if (mode == SSR_DEBUG_HIT_UV)

@@ -218,12 +218,6 @@ namespace ToolKit
           pps->SetSSRIntensityVal(ssrIntensity);
         }
 
-        float ssrMaxDistance = pps->GetSSRMaxDistanceVal();
-        if (ImGui::DragFloat("Max Distance", &ssrMaxDistance, 0.1f, 0.1f, 500.0f))
-        {
-          pps->SetSSRMaxDistanceVal(ssrMaxDistance);
-        }
-
         float ssrThickness = pps->GetSSRThicknessVal();
         if (ImGui::DragFloat("Thickness", &ssrThickness, 0.01f, 0.01f, 5.0f))
         {
@@ -262,36 +256,16 @@ namespace ToolKit
           pps->SetSSRRoughnessCutoffVal(ssrRoughnessCutoff);
         }
 
-        // The three fades the composite applies. Each one is where a reflection stop being trustworthy, so
-        // they trade reflection area for the artifacts at the edges of that area.
+        // The screen border fade. The depth buffer stops holding the geometry a ray needs at the border, so it
+        // trades reflection area for the artifacts at the edge of the frame.
         float ssrEdgeFade = pps->GetSSREdgeFadeVal();
         if (ImGui::DragFloat("Edge Fade", &ssrEdgeFade, 0.005f, 0.0f, 0.5f))
         {
           pps->SetSSREdgeFadeVal(ssrEdgeFade);
         }
 
-        float ssrScreenFadeStart = pps->GetSSRScreenFadeStartVal();
-        if (ImGui::DragFloat("Screen Fade Start", &ssrScreenFadeStart, 0.01f, 0.0f, 0.95f))
-        {
-          pps->SetSSRScreenFadeStartVal(ssrScreenFadeStart);
-        }
-
-        float ssrRangeFadeStart = pps->GetSSRRangeFadeStartVal();
-        if (ImGui::DragFloat("Range Fade Start", &ssrRangeFadeStart, 0.01f, 0.0f, 0.95f))
-        {
-          pps->SetSSRRangeFadeStartVal(ssrRangeFadeStart);
-        }
-
-        // How far the sampled lobe is bent towards the mirror direction: a high bias is quieter, a low one
-        // keeps the blur a rough surface needs.
-        //
-        // The two response bounds a scene still carries are no longer shown: the accumulation is driven by
-        // how many samples a pixel holds now, not by a fixed share of the history, and a control that does
-        // nothing is worse than one that is not there. The parameters stay in the settings so existing
-        // scenes keep loading and the pass keeps accepting them.
         // How the reflection trades a still frame against a moving one: the history response is the length of
-        // the accumulation window, the hold is how long a pixel the ray no longer answers keeps its reflection,
-        // and the blur is how much of the roughness blur the mip gather carries instead of the sampled rays.
+        // the accumulation window, the hold is how long a pixel the ray no longer answers keeps its reflection.
         float ssrHistoryResponse = pps->GetSSRHistoryResponseVal();
         if (ImGui::SliderFloat("History Response", &ssrHistoryResponse, 0.5f, 0.99f, "%.2f"))
         {
@@ -310,12 +284,8 @@ namespace ToolKit
           pps->SetSSRLobeWidthVal(ssrLobeWidth);
         }
 
-        float ssrReflectionBlur = pps->GetSSRReflectionBlurVal();
-        if (ImGui::SliderFloat("Reflection Blur", &ssrReflectionBlur, 0.0f, 1.0f, "%.2f"))
-        {
-          pps->SetSSRReflectionBlurVal(ssrReflectionBlur);
-        }
-
+        // How far the sampled lobe is bent towards the mirror direction: a high bias is quieter, a low one
+        // keeps the blur a rough surface needs.
         float ssrBrdfBias = pps->GetSSRBRDFBiasVal();
         if (ImGui::DragFloat("BRDF Bias", &ssrBrdfBias, 0.01f, 0.0f, 1.0f))
         {
@@ -335,7 +305,6 @@ namespace ToolKit
           // list and the SSR_DEBUG_* defines in ssrFrag.shader have to stay aligned and equally long.
           static const char* ssrDebugModes[] = {"Reflection",
                                                "Confidence",
-                                               "Mip Level",
                                                "Scene Depth",
                                                "Hit UV",
                                                "Ray Length",

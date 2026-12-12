@@ -248,20 +248,17 @@ namespace ToolKit
     }
 
     // The pass reads the scene color and writes a target of its own, so it samples a single sample copy
-    // of the frame (the same trick DoFPass uses). Beyond keeping the read and the write apart, the copy
-    // carries a mip chain: the reflection is gathered from it, and a mip chosen from the reflection cone
-    // is what keeps a mirror reflection of a slanted surface from aliasing into stripes.
+    // of the frame (the same trick DoFPass uses), which keeps the read and the write apart.
     TextureSettings copySet = m_params.ColorRt->Settings();
     copySet.msaaCount       = MsaaSampleCount::x0;
-    copySet.GenerateMipMap  = true;
-    copySet.MinFilter       = GraphicTypes::SampleLinearMipmapLinear;
+    copySet.GenerateMipMap  = false;
+    copySet.MinFilter       = GraphicTypes::SampleLinear;
     copySet.MagFilter       = GraphicTypes::SampleLinear;
     copySet.WarpS           = GraphicTypes::UVClampToEdge;
     copySet.WarpT           = GraphicTypes::UVClampToEdge;
     m_copyTexture->ReconstructIfNeeded(m_params.ColorRt->m_width, m_params.ColorRt->m_height, &copySet);
 
     GetRenderer()->CopyTexture(m_params.ColorRt, m_copyTexture);
-    m_copyTexture->GenerateMipMaps();
 
     m_quadPass->SetFragmentShader(m_ssrShader, GetRenderer());
     m_avgPass->SetFragmentShader(m_avgShader, GetRenderer());
@@ -277,25 +274,22 @@ namespace ToolKit
 
     const Mat4& proj                           = m_params.Cam->GetProjectionMatrix();
     const Mat4& view                           = m_params.Cam->GetViewMatrix();
-    const Mat4 viewProjection                  = proj * view;
     const IVec2 size(m_copyTexture->m_width, m_copyTexture->m_height);
 
     m_passDataBuffer.m_data.view               = view;
     m_passDataBuffer.m_data.inverseProjection  = glm::inverse(proj);
     m_passDataBuffer.m_data.inverseView        = glm::inverse(view);
     m_passDataBuffer.m_data.prevViewProjection = m_prevViewProjection;
-    m_passDataBuffer.m_data.envRotation        = m_params.EnvRotation;
 
     // clip.x = P00 * x + P20 * z, clip.y = P11 * y + P21 * z, clip.w = -z
     m_passDataBuffer.m_data.projParams        = Vec4(proj[0][0], proj[1][1], proj[2][0], proj[2][1]);
 
     m_passDataBuffer.m_data.params            = Vec4(glm::max(m_params.Intensity, 0.0f),
-                                                     glm::max(m_params.MaxDistance, 0.01f),
+                                                     glm::max(m_params.Cam->Far(), 0.01f),
                                                      glm::max(m_params.Thickness, 0.001f),
                                                      glm::clamp(m_params.RoughnessCutoff, 0.0f, 1.0f));
 
-    // Texel and screen size: the shader needs both for the hit gather, the screen edge fade and the
-    // ray length fade in pixels.
+    // Texel and screen size: the shader needs both for the hit gather and the screen edge fade.
     m_passDataBuffer.m_data.screenParams      = Vec4(1.0f / float(size.x),
                                                       1.0f / float(size.y),
                                                       float(size.x),
@@ -307,33 +301,9 @@ namespace ToolKit
     m_passDataBuffer.m_data.flags =
         Vec4(m_params.DebugView ? 1.0f : 0.0f, float(marchedSteps), float(m_params.DebugViewMode), m_frameIndex);
 
-    // The three fades, each with the fraction it starts at. They live in the pass data rather than in the
-    // shader so the border and the two lengths can be tuned per project without a recompile. The fourth
-    // component flags a moving view, which the resolve reads to widen its kernel and lean on the history
-    // less: a reprojected reflection follows the surface, not the reflected content, so it is stale exactly
-    // while the camera moves.
-    //
-    // The tolerance is a tenth of a millimetre in world units, not the smallest float step a matrix cell
-    // can carry: a host that recomputes the camera from its transform every frame ends up with cells that
-    // differ in the last bits, and treating that as motion pins the flag on forever - the accumulation
-    // never holds and a still surface keeps crawling.
-    const float viewMotionEpsilon = 1e-4f;
-
-    m_viewMoved                   = false;
-    for (int column = 0; column < 4 && !m_viewMoved; ++column)
-    {
-      for (int row = 0; row < 4; ++row)
-      {
-        if (glm::abs(viewProjection[column][row] - m_prevViewProjection[column][row]) > viewMotionEpsilon)
-        {
-          m_viewMoved = true;
-          break;
-        }
-      }
-    }
-
-    m_passDataBuffer.m_data.fades =
-        Vec4(m_params.EdgeFade, m_params.ScreenFadeStart, m_params.RangeFadeStart, m_viewMoved ? 1.0f : 0.0f);
+    // The screen border the reflections fade out across. It lives in the pass data rather than in the shader
+    // so it can be tuned per project without a recompile.
+    m_passDataBuffer.m_data.fades = Vec4(m_params.EdgeFade, 0.0f, 0.0f, 0.0f);
 
     // The resolution the reflection itself is built at. The targets are the bandwidth, so a level down is
     // a quarter of the traffic (a level is a halving in each axis). The composite stays at frame resolution
@@ -440,26 +410,17 @@ namespace ToolKit
     const bool hasVelocity = m_params.VelocityCurrent != nullptr && m_params.VelocityPrevious != nullptr;
     m_passDataBuffer.m_data.velocity = Vec4(hasVelocity ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
 
-    // Environment: the sky's pre filtered radiance. The mip a sample reads is roughness scaled, so the
-    // shader needs the highest mip the cubemap carries and whether it is there at all.
-    const float envIntensity = m_params.EnvSpecular != nullptr ? glm::max(m_params.EnvIntensity, 0.0f) : 0.0f;
-    const float envMaxMip    = float(RHIConstants::SpecularIBLLods - 1);
-    m_passDataBuffer.m_data.environment = Vec4(envIntensity, envMaxMip, envIntensity > 0.0f ? 1.0f : 0.0f, 0.0f);
-
     m_passDataBuffer.m_data.denoiser =
         Vec4(glm::max(m_params.MaxSamples, 1.0f),
              glm::max(m_params.HistoryClipWeight, 0.0f),
              glm::clamp(m_params.HistoryResponse, 0.0f, 0.99f),
              glm::clamp(m_params.HistoryHold, 0.0f, 0.99f));
 
-    // Quality: how many taps the spatial filter may use, and the scale the reflection was traced at so a
-    // shader that needs to know the grid can ask.
+    // Quality: how many taps the spatial filter may use, the scale the reflection was traced at so a shader
+    // that needs to know the grid can ask, and the width of the lobe the trace samples.
     const int   taps  = m_params.Quality >= 1 ? SSR_FILTER_TAPS_HIGH : SSR_FILTER_TAPS_LOW;
     const float scale = 1.0f / float(divisor);
-    m_passDataBuffer.m_data.quality = Vec4(float(taps),
-                                           scale,
-                                           glm::max(m_params.ReflectionBlur, 0.0f),
-                                           glm::max(m_params.LobeWidth, 0.01f));
+    m_passDataBuffer.m_data.quality = Vec4(float(taps), scale, glm::max(m_params.LobeWidth, 0.01f), 0.0f);
 
     m_quadPass->m_params.frameBuffer->ReconstructIfNeeded({ssrSize.x, ssrSize.y, false, false});
     m_quadPass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_traceTexture);
@@ -563,8 +524,8 @@ namespace ToolKit
       RenderSubPass(m_pyramidPass);
     }
 
-    // Phase 1: one ray per pixel. Where the march finds nothing the environment fills in, so every
-    // reflective pixel leaves with a complete reflection and a coverage of one.
+    // Phase 1: one ray per pixel. A hit leaves with its radiance and its trust as the coverage, a miss with
+    // no coverage, which leaves the pixel to the forward pass's reflection.
     m_requirements = PassRequirements();
     GatherRequirements(m_requirements);
     m_requirements.fragmentShader                     = m_ssrShader;
@@ -573,10 +534,6 @@ namespace ToolKit
     m_requirements.frameBuffer                        = m_quadPass->m_params.frameBuffer;
     m_requirements.semanticTextures["s_diffuseColor"] = m_copyTexture;
     m_requirements.semanticTextures["s_normalDepth"]  = normalDepth;
-    if (m_params.EnvSpecular != nullptr)
-    {
-      m_requirements.semanticTextures["s_envSpecular"] = m_params.EnvSpecular;
-    }
     if (m_blueNoise != nullptr)
     {
       m_requirements.semanticTextures["s_blueNoise"] = m_blueNoise;

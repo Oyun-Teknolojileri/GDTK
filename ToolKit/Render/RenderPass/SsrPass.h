@@ -25,29 +25,25 @@ namespace ToolKit
     Mat4 inverseView;
     /** Previous frame's view projection, for the reprojection of the reflection history. */
     Mat4 prevViewProjection;
-    /** World -> environment space: the sky cubemap's orientation, inverted. */
-    Mat4 envRotation;
     /** (P00, P11, P20, P21) - turns a view position into a UV without a matrix multiply. */
     Vec4 projParams;
-    /** .x = intensity, .y = maxDistance, .z = thickness, .w = roughness cutoff. */
+    /** .x = intensity, .y = max distance (the camera's far plane), .z = thickness, .w = roughness cutoff. */
     Vec4 params;
     /** .xy = 1 / size (texel size), .zw = size in pixels. */
     Vec4 screenParams;
     /** .x = debug view, .y = march step count (the requested count clamped to the loop bound),
      *  .z = debug view mode (see SSR_DEBUG_* in ssrFrag.shader), .w = frame index (sample seed). */
     Vec4 flags;
-    /** .x = screen border fade, .y = screen length fade start, .z = hit distance fade start. */
+    /** .x = screen border fade. */
     Vec4 fades;
     /** .x = brdf bias (how far the sampled lobe is bent towards the mirror), .y = 1 when the history
      *  must be dropped. */
     Vec4 temporal;
     /** .x = 1 when the object motion targets are bound. */
     Vec4 velocity;
-    /** .x = environment intensity, .y = highest mip the cubemap carries, .z = 1 when it is bound. */
-    Vec4 environment;
     /** .x = sample cap, .y = history clip weight, .z = history response, .w = history hold. */
     Vec4 denoiser;
-    /** .x = spatial filter taps, .y = resolution the reflection is traced at (1 or 0.5). */
+    /** .x = spatial filter taps, .y = resolution the reflection is traced at (1, 0.5 or 0.25), .z = lobe width. */
     Vec4 quality;
   };
 
@@ -69,26 +65,17 @@ namespace ToolKit
     /** How much of the hit color replaces the forward shaded reflection. */
     float Intensity                    = 0.5f;
 
-    /** Ray march length along the reflection direction, in view space units. */
-    float MaxDistance                  = 50.0f;
-
     /** Depth window around a surface hit that still counts as the same surface. */
     float Thickness                    = 0.4f;
 
     /** March steps. Used exactly as given; the shader's SSR_MAX_STEPS only bounds the loop. */
     int StepCount                      = 32;
 
-    /** Surfaces rougher than this keep the environment / sky reflection only. */
+    /** Surfaces rougher than this keep the forward pass's reflection only. */
     float RoughnessCutoff              = 0.6f;
 
     /** Screen border the reflections fade out across, as a fraction of the frame's width plus height. */
     float EdgeFade                     = 0.05f;
-
-    /** Where the fade along the ray's screen length starts, as a fraction of the length it can reach. */
-    float ScreenFadeStart              = 0.5f;
-
-    /** Where the fade along the hit distance starts, as a fraction of MaxDistance. */
-    float RangeFadeStart               = 0.6f;
 
     /** Screen space motion of the objects, from the velocity pass. Null when the frame has none. */
     TexturePtr VelocityCurrent         = nullptr;
@@ -96,19 +83,6 @@ namespace ToolKit
 
     /** How far the sampled lobe is bent towards the mirror direction. 0 = pure GGX, 1 = mirror. */
     float BrdfBias                     = 0.7f;
-
-    /**
-     * Pre filtered sky radiance, the reflection a ray falls back to when screen space can not answer it.
-     * Without it every miss is a hole the accumulation has to work around; with it the reflection is
-     * complete and a miss is simply a coarser answer.
-     */
-    TexturePtr EnvSpecular             = nullptr;
-
-    /** Orientation of the environment cubemap, as the sky entity carries it. */
-    Mat4 EnvRotation                   = Mat4(1.0f);
-
-    /** Intensity of the environment contribution; 0 skips the cubemap. */
-    float EnvIntensity                 = 1.0f;
 
     /** Cap on the samples the accumulation holds, before the roughness scaling. */
     float MaxSamples                   = 32.0f;
@@ -121,9 +95,6 @@ namespace ToolKit
 
     /** Share kept when the ray did not answer the pixel, per frame. */
     float HistoryHold                  = 0.85f;
-
-    /** Multiplier on the cone the mip gather derives from the lobe. */
-    float ReflectionBlur               = 0.35f;
 
     /** Multiplier on the alpha of the sampled lobe. 1 is the physical roughness. */
     float LobeWidth                    = 1.0f;
@@ -146,11 +117,10 @@ namespace ToolKit
    * Screen space reflections: one ray per pixel, sampled from the surface's reflection lobe, marched
    * against the pre process g buffer.
    *
-   * The reflection a pixel ends up with is complete. A ray that finds a surface takes that surface's
-   * radiance, a ray that leaves the screen or finds nothing falls back to the environment cubemap, and
-   * the confidence of the hit decides how much of each. That is the reference's (FidelityFX SSSR)
-   * arrangement and it is what a pixel that misses needs: there is no "no data" state the history has to
-   * paper over, so an old reflection can not be kept alive by a ray that no longer finds anything.
+   * A ray that finds a surface takes that surface's radiance, and the hit's trust (its confidence and the
+   * screen border fade) is the coverage the composite weighs it by. A ray that leaves the screen or finds
+   * nothing writes no coverage: the pixel keeps the forward pass's own reflection, the one that knows about
+   * the scene's reflection probes, and the history lets go of it over a few frames.
    *
    * The accumulation follows the same split as the reference. A mirror is traced along the exact mirror
    * direction and takes this frame's sample as it is - nothing to average, nothing to ghost. A glossy
@@ -187,7 +157,7 @@ namespace ToolKit
     SsrPassParams m_params;
 
    private:
-    /** Phase one: one ray per pixel, with the environment filling in whatever the march did not find. */
+    /** Phase one: one ray per pixel, and the coverage of what the march found. */
     FullQuadPassPtr m_quadPass        = nullptr;
     ShaderPtr m_ssrShader             = nullptr;
 
@@ -256,9 +226,6 @@ namespace ToolKit
 
     /** View projection of the last frame that accumulated, for the reprojection. */
     Mat4 m_prevViewProjection         = Mat4(1.0f);
-
-    /** Set when the view changed since the last accumulated frame: re-rolls the samples and widens the resolve. */
-    bool m_viewMoved                  = false;
 
     /** Seed of this frame's sample sequence. Wraps, so the offset stays exact in a float. */
     float m_frameIndex                = 0.0f;

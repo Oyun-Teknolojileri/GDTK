@@ -403,11 +403,10 @@ It runs in four phases. The trace phase shoots one ray per pixel sampled from th
 visible normal distribution, bent towards the mirror direction by `SSRBRDFBias`), marches it against the
 pre process g buffer, refines the hit by intersecting the ray with the surface plane, and writes
 `rgb = reflection, a = coverage` plus a second target holding where the ray ended (`xy` uv, `z` depth,
-`w` length). The reflection it writes is *complete*: the confidence of the hit blends the hit radiance
-with the sky's pre filtered specular cubemap (`s_envSpecular`, the same IBL image the forward pass
-shades with, sampled at the mip the roughness selects), so a ray that leaves the screen or finds nothing
-still carries the environment's answer. There is no "no data" state for the accumulation to paper over,
-which is what a previous version needed and what left old reflections on a mirror. The average phase
+`w` length). The hit color is read from the scene copy at full resolution; the roughness blur comes from the
+sampled lobe and the temporal resolve (a mip gather picked from the reflection cone, once tuned by a
+Reflection Blur setting, made no visible difference and is gone). The march's range is the camera's far
+plane, since nothing past it is in the depth buffer for a ray to find. The average phase
 writes a 1/8 resolution, luminance weighted average of the trace - the low frequency anchor the temporal
 clip leans on. The resolve phase is the denoiser: a 15 tap Halton window with normal/depth/radiance edge
 stopping, the *two* candidate reprojections the reference uses (the surface through the frame's motion,
@@ -433,10 +432,10 @@ aware - it is what a roughness only g buffer allows, so a rough metal keeps more
 should.
 
 A pixel the ray could not answer is left to the forward pass. The trace writes the hit's trust as the
-coverage - its confidence times the screen border, screen length and range fades, zero where it did not hit -
+coverage - its confidence times the screen border fade, zero where it did not hit -
 and the bare hit radiance (zero on a miss), so a faded hit lets go of the pixel instead of blending towards
 the sky: mixing the radiance towards the sky cubemap under a coverage of one is what put a sky coloured band
-along the screen border and the end of the ray on a probe lit floor. On a miss nothing of the pass reaches the
+along the screen border on a probe lit floor. On a miss nothing of the pass reaches the
 pixel; a ray that points back at the camera is one of those misses, and treating it as an environment answer
 with full coverage is what painted the middle of a probe lit sphere with the sky. A miss writes the reflection it was already holding back into
 the history with its coverage decayed, so the pixel settles onto the shading model's own reflection over
@@ -446,10 +445,9 @@ next. That matters because the shading model is the part that knows about the sc
 makes the fallback the same algorithm a surface would have used anyway.
 Coverage rides in the counter target's green channel and the composite weighs the reflection by it.
 
-Four knobs tune the trade, all in the post processing panel: History Response (the length of the
-accumulation window), History Hold (how fast a pixel that stops being answered lets go), Reflection Blur
-(how much of the roughness blur the mip gather carries instead of the rays) and Lobe Width (a multiplier on
-the sampled lobe's alpha). Their defaults are the ones a scene was tuned with: 0.7, 0.6, 0.1 and 1.5.
+Three knobs tune the trade, all in the post processing panel: History Response (the length of the
+accumulation window), History Hold (how fast a pixel that stops being answered lets go) and Lobe Width (a
+multiplier on the sampled lobe's alpha). Their defaults: 0.55, 0.3 and 1.5.
 
 The sample sequence itself had two faults that made neighbouring pixels share almost the same two random
 numbers: the tile was loaded as sRGB, so its uniform values were gamma decoded, and it was read without the
@@ -522,13 +520,13 @@ The step count selects *density*, never reach: the shader sizes a step so that t
 the screen diagonal, and the loop bound is a compile time `SSR_STEP_COUNT` variant from {8, 16, 32, 64}
 (`SsrPass::PreRender` picks the variant, then hands the count the bound can honor). The two disagreeing is
 what made a higher count shorten the reflections instead of refining them - `Shader::Init` has to run before
-`SetDefine`, because Init is what builds the define selection. The three fades around that march are settings
-now (`SSREdgeFade`, `SSRScreenFadeStart`, `SSRRangeFadeStart`, in `SsrPassData.fades`): the screen border
-margin, where the fade along the ray's screen length starts (as a fraction of the reachable length), and
-where the hit distance fade starts (as a fraction of `SSRMaxDistance`).
+`SetDefine`, because Init is what builds the define selection. The only fade is the screen border margin
+(`SSREdgeFade`, in `SsrPassData.fades.x`): the march reaches the screen diagonal and its range is the far
+plane, so neither end of the ray falls inside the frame where a fade could hide it, and the screen length
+and hit distance fades that used to be settings are gone.
 
 `SSRDebugView` / `SSRDebugViewMode` (Post Processing settings) switch the pass to a debug view:
-reflection, confidence, mip level, scene depth, hit uv, ray length or hit error. The resolve phase hands
+reflection, confidence, scene depth, hit uv, ray length, hit error, march cost or sample. The resolve phase hands
 debug views through unfiltered.
 
 `ForwardSceneRenderPath::PreRender` settles the MSAA resolve target **before** `SetPassParams` runs, and
