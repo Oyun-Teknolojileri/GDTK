@@ -566,7 +566,7 @@ void main()
 	// a floor below it at once, and the reflection disappears in a single frame. No gloss fade either: a
 	// rough surface keeps its reflection, the blur it needs comes from the sampled direction and the
 	// temporal resolve, not from fading the whole reflection out.
-	float hitPixels = length(hitUV - uv) * max(ssrPass.screenParams.z, ssrPass.screenParams.w);
+	float hitPixels = length((hitUV - uv) * ssrPass.screenParams.zw);
 
 	// A hit on the pixel's own neighbourhood is the surface reflecting itself: the march starts a fraction
 	// of a step along the ray, so an immediate crossing is a depth test artifact and not a reflection.

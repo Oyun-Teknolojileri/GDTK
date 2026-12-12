@@ -38,8 +38,10 @@ void main()
 				continue;
 			}
 
+			// Luminance weighted to hold a firefly back, and by the hit's trust: a hit the screen border faded
+			// out is a reflection the composite barely shows, so it should not anchor the average either.
 			float luminance = max(dot(sampleValue.rgb, vec3(0.299, 0.587, 0.114)), 0.001);
-			float w         = 1.0 / (1.0 + luminance);
+			float w         = sampleValue.a / (1.0 + luminance);
 
 			sum    += sampleValue.rgb * w;
 			weight += w;

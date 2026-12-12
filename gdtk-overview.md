@@ -408,8 +408,8 @@ sampled lobe and the temporal resolve (a mip gather picked from the reflection c
 Reflection Blur setting, made no visible difference and is gone). The march's range is the camera's far
 plane, since nothing past it is in the depth buffer for a ray to find. The average phase
 writes a 1/8 resolution, luminance weighted average of the trace - the low frequency anchor the temporal
-clip leans on. The resolve phase is the denoiser: a 15 tap Halton window with normal/depth/radiance edge
-stopping, the *two* candidate reprojections the reference uses (the surface through the frame's motion,
+clip leans on. The resolve phase is the denoiser: a 15 tap Halton window (in texels of the traced resolution)
+with normal/depth/radiance edge stopping and each tap weighted by its coverage, misses skipped, the *two* candidate reprojections the reference uses (the surface through the frame's motion,
 and the point the ray ended at, projected with the previous view projection) picked by how well the
 history g buffer's normal and roughness match, a smooth disocclusion factor from the same history, a
 sample count carried across frames, and a variance clipped blend whose history share comes from the
@@ -443,7 +443,9 @@ a handful of frames instead of jumping between a screen space colour and the sky
 next. That matters because the shading model is the part that knows about the scene's reflection sources:
 `IBLPBR` already blends the two local volumes' specular against the sky, so letting a miss alone is what
 makes the fallback the same algorithm a surface would have used anyway.
-Coverage rides in the counter target's green channel and the composite weighs the reflection by it.
+Coverage rides in the counter target's green channel and the composite weighs the reflection by it. It is
+read at the reprojected position, like the reflection, and scaled by the disocclusion factor; read at the
+pixel itself it stayed on the screen while the camera moved.
 
 Three knobs tune the trade, all in the post processing panel: History Response (the length of the
 accumulation window), History Hold (how fast a pixel that stops being answered lets go) and Lobe Width (a

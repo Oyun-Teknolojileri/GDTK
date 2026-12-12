@@ -66,7 +66,7 @@ namespace ToolKit
     /** Depth window around a surface hit that still counts as the same surface. */
     float Thickness                    = 0.4f;
 
-    /** March steps. Used exactly as given; the shader's SSR_MAX_STEPS only bounds the loop. */
+    /** March steps. Used exactly as given; the shader's SSR_STEP_COUNT variant only bounds the loop. */
     int StepCount                      = 32;
 
     /** Surfaces rougher than this keep the forward pass's reflection only. */
@@ -233,10 +233,10 @@ namespace ToolKit
     /** Set once a fragment shader is known to not compile, so the pass stays out of the frame. */
     bool m_shaderUnavailable          = false;
 
-    /** Highest SSR_MAX_STEPS the fragment shader is compiled with. */
-    static constexpr int m_maxStepCount = 512;
+    /** Highest SSR_STEP_COUNT variant the fragment shader is compiled with. */
+    static constexpr int m_maxStepCount = 64;
 
-    /** SSR_MAX_STEPS the fragment shader was last compiled with (-1 = never). */
+    /** SSR_STEP_COUNT the fragment shader was last compiled with (-1 = never). */
     int m_currentMaxSteps             = -1;
   };
 

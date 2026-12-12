@@ -215,11 +215,6 @@ namespace ToolKit
       TK_LOG("SsrPass: step count %d, compile time loop bound %d.", steps, maxSteps);
     }
 
-    // The shader sizes a step so that `stepCount` of them cross the screen diagonal, so the count it marches
-    // by has to be one the loop can run. A request above the loop bound - the 256 default is above it -
-    // divides the screen into more steps than the loop has and the rays stop a fraction of the way to the
-    // edge; the marched count is the one the bound can honor.
-    const int marchedSteps = glm::min(steps, m_currentMaxSteps);
 
     // A shader that carries defines leaves Init without gpu data on purpose: Init only sets up the variant
     // selection, and the variant itself is compiled when a program first asks for it. Judging this one by its
@@ -295,11 +290,12 @@ namespace ToolKit
                                                       float(size.x),
                                                       float(size.y));
 
-    // Step count: the count the loop bound can honor, as a uniform, because the shader divides the screen
-    // diagonal by it. The bound itself was selected in PreRender, before the shader was built. The frame
-    // index seeds the sample sequence, so consecutive frames sample different parts of the lobe.
+    // Step count: the requested count, as a uniform, because the shader divides the screen diagonal by it. The
+    // clamp above keeps it within the highest variant and the variant was selected above, before the shader
+    // was built, so the loop can always run all of it. The frame index seeds the sample sequence, so
+    // consecutive frames sample different parts of the lobe.
     m_passDataBuffer.m_data.flags =
-        Vec4(m_params.DebugView ? 1.0f : 0.0f, float(marchedSteps), float(m_params.DebugViewMode), m_frameIndex);
+        Vec4(m_params.DebugView ? 1.0f : 0.0f, float(steps), float(m_params.DebugViewMode), m_frameIndex);
 
     // The screen border the reflections fade out across. It lives in the pass data rather than in the shader
     // so it can be tuned per project without a recompile.

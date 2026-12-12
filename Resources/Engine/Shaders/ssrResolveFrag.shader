@@ -60,16 +60,6 @@ TK_SAMPLER_BINDING(6) uniform sampler2D s_hit;             // xy: ray end uv, z:
 // less, low enough that it does not reject the frame outright.
 #define SSR_DEFAULT_VARIANCE 1.0
 
-// Weight of a pixel whose ray answered nothing, per frame: 0.85 fades a reflection out over about fifteen
-// frames. The rise is what a hit climbs at, so a pixel that answers again comes back over the same span.
-#define SSR_COVERAGE_DECAY 0.85
-#define SSR_COVERAGE_RISE 0.15
-
-// How much of the accumulated history a pixel keeps when its reprojection matches perfectly. It trades
-// convergence against how fast the reflection follows a change: 0.98 is a fifty frame equivalent, which is
-// what a single sampled ray needs before it stops crawling.
-#define SSR_HISTORY_RESPONSE_MAX 0.98
-
 // Share of the 1/8 resolution average mixed into every new sample. It used to be 1 / (count + 1), which with
 // a counter stuck at one meant half; a fixed five percent holds a firefly without blurring the reflection.
 #define SSR_AVG_RADIANCE_PULL 0.05
@@ -152,36 +142,9 @@ void main()
 		return;
 	}
 
-	// Coverage is carried across frames: how much of this pixel the ray answers, smoothed so that one
-	// sampled direction cannot switch the whole pixel on and off. It rides in the counter target's green
-	// channel, which nothing else uses.
-	vec4  previous  = texture(s_history, uv);
-	float prevCover = texture(s_historyCount, uv).g;
-
-	// A pixel the ray did not answer keeps the reflection it already had and only loses weight. Writing the
-	// environment's radiance here instead is what made a pixel jump between a screen space reflection and the
-	// sky from one frame to the next; decaying the weight lets the same pixel settle onto the forward pass's
-	// own probe or sky over a handful of frames, and the accumulation it left behind is still in place when
-	// the ray answers again.
-	if (center.a <= 0.0)
-	{
-		fragColor = vec4(previous.rgb, previous.a);
-		fragCount = vec4(1.0, prevCover * clamp(ssrPass.denoiser.w, 0.0, 0.99), 0.0, 0.0);
-		return;
-	}
-
-	// How fast a pixel that answers again comes back, and how fast one that stops answering lets go, both
-	// from the settings: the pair is what a project tunes between a still and a moving camera. A hit moves the
-	// coverage towards its trust, not towards one: a hit the screen border or the end of the ray has faded out
-	// lets go of the pixel the way a miss does, so the forward pass's reflection shows there instead of the
-	// sky. A miss is the same blend with a target of zero.
-	float coverageRise = 1.0 - clamp(ssrPass.denoiser.w, 0.0, 0.99);
-	float coverage     = mix(prevCover, clamp(center.a, 0.0, 1.0), coverageRise);
-
 	// A mirror is sampled along the exact mirror direction, so there is no stochastic noise to accumulate
-	// and nothing to ghost: keeping a history for it is what put bands on a moving mirror. It is filtered
-	// in screen space only, which is what removes the single pixel hit/miss speckle a mirror shows at a
-	// grazing silhouette while leaving the reflection itself sharp.
+	// and nothing to ghost: keeping a history for it is what put bands on a moving mirror. It takes this
+	// frame's sample as it is, see the end of the resolve.
 	bool isMirror = roughness < SSR_MIRROR_ROUGHNESS;
 
 	// --- reprojection --------------------------------------------------------------------------------
@@ -267,11 +230,44 @@ void main()
 	float count     = clamp(texture(s_historyCount, clampedUV).r * disocclusion + 1.0, 1.0, cap);
 	float variance  = mix(SSR_DEFAULT_VARIANCE, history.a, clamp(disocclusion, 0.0, 1.0));
 
+	// Coverage is carried across frames: how much of this pixel the ray answers, smoothed so that one sampled
+	// direction cannot switch the whole pixel on and off. It rides in the counter target's green channel and is
+	// read at the reprojected position like the reflection it weighs, scaled by the disocclusion: read at the
+	// pixel itself it stayed on the screen while the camera moved, so a reflection's strength trailed behind
+	// its surface and leaked onto whatever moved under that pixel.
+	float prevCover = texture(s_historyCount, clampedUV).g * disocclusion;
+
+	// How fast a pixel that answers again comes back, and how fast one that stops answering lets go, both from
+	// the settings: the pair is what a project tunes between a still and a moving camera.
+	float coverageHold = clamp(ssrPass.denoiser.w, 0.0, 0.99);
+
+	// A pixel the ray did not answer keeps the reflection it already had and only loses weight. Writing the
+	// environment's radiance here instead is what made a pixel jump between a screen space reflection and the
+	// sky from one frame to the next; decaying the weight lets the same pixel settle onto the forward pass's
+	// own probe or sky over a handful of frames, and the accumulation it left behind is still in place when
+	// the ray answers again.
+	if (center.a <= 0.0)
+	{
+		fragColor = history;
+		fragCount = vec4(1.0, prevCover * coverageHold, 0.0, 0.0);
+		return;
+	}
+
+	// A hit moves the coverage towards its trust, not towards one: a hit the screen border has faded out lets
+	// go of the pixel the way a miss does, so the forward pass's reflection shows there instead of the sky. A
+	// miss above is the same blend with a target of zero.
+	float coverage = mix(prevCover, clamp(center.a, 0.0, 1.0), 1.0 - coverageHold);
+
 	// --- spatial filter of this frame's sample --------------------------------------------------------
-	vec2 texel        = ssrPass.screenParams.xy;
+	// The window is in texels of the resolution the reflection was traced at: in full resolution texels a
+	// half or quarter resolution trace filtered over a half or a quarter of the window it is meant to.
+	vec2 texel        = ssrPass.screenParams.xy / max(ssrPass.quality.y, 0.001);
 	vec3 avgRadiance  = texture(s_avgRadiance, uv).rgb;
 
-	float weightSum   = RadianceWeight(avgRadiance, center.rgb, variance);
+	// Every sample votes by its trust. A miss carries no radiance - its rgb is zero, not a reflection - and
+	// taken at face value it pulled the average towards black, hardest in a dark scene where the radiance
+	// weight of a zero is high: reflections darkened at their edges and wherever the hits were sparse.
+	float weightSum   = RadianceWeight(avgRadiance, center.rgb, variance) * center.a;
 	vec3  filtered    = center.rgb * weightSum;
 	float squareSum   = dot(center.rgb, center.rgb) * weightSum;
 
@@ -294,7 +290,12 @@ void main()
 		}
 
 		vec4 tapTrace = texture(s_trace, tapUV);
-		weight       *= RadianceWeight(avgRadiance, tapTrace.rgb, variance);
+		if (tapTrace.a <= 0.0)
+		{
+			continue;
+		}
+
+		weight *= RadianceWeight(avgRadiance, tapTrace.rgb, variance) * tapTrace.a;
 
 		weightSum += weight;
 		filtered  += weight * tapTrace.rgb;
