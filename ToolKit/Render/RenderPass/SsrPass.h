@@ -39,8 +39,6 @@ namespace ToolKit
     /** .x = brdf bias (how far the sampled lobe is bent towards the mirror), .y = 1 when the history
      *  must be dropped. */
     Vec4 temporal;
-    /** .x = 1 when the object motion targets are bound. */
-    Vec4 velocity;
     /** .x = sample cap, .y = history clip weight, .z = history response, .w = history hold. */
     Vec4 denoiser;
     /** .x = spatial filter taps, .y = resolution the reflection is traced at (1, 0.5 or 0.25), .z = lobe width. */
@@ -76,10 +74,6 @@ namespace ToolKit
 
     /** Screen border the reflections fade out across, as a fraction of the frame's width plus height. */
     float EdgeFade                     = 0.05f;
-
-    /** Screen space motion of the objects, from the velocity pass. Null when the frame has none. */
-    TexturePtr VelocityCurrent         = nullptr;
-    TexturePtr VelocityPrevious        = nullptr;
 
     /** How far the sampled lobe is bent towards the mirror direction. 0 = pure GGX, 1 = mirror. */
     float BrdfBias                     = 0.7f;

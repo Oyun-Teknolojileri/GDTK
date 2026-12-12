@@ -504,11 +504,12 @@ frame's sample as it is and keep a sample count of one; the spatial filter and t
 only run for glossy surfaces. A mirror therefore cannot shimmer or ghost by construction - it can only
 alias, which is a sampling problem the trace has to answer, not the denoiser.
 
-`VelocityPass` writes the screen motion of the objects whose transform changed - it draws the same
-geometry twice, once with this frame's transform and once with the one it had a frame ago, both with the
-current camera, into two targets cleared to zero every frame, alpha marking that an object was drawn.
-The resolve subtracts that motion from the surface reprojection, so an object's own movement is followed
-in the history instead of being read as a disocclusion.
+The surface reprojection follows the camera only; there is no velocity buffer. A `VelocityPass` used to
+draw moved objects twice into two position targets that the resolve subtracted at the same pixel, which
+gives zero inside an object and a meaningless offset on its edges, so it never followed an object's motion
+and was removed. A moving object's history is dropped by the disocclusion test and picked up again through
+the ray end candidate. A real motion vector pass (per vertex current minus previous position, depth tested)
+is what TAA or motion blur would need.
 
 The composite goes into a target of the pass's own (`SsrPass::GetOutputFramebuffer`), not back into the
 frame it read: the frame is read only for the rest of the frame, and DoF, the tone curve and a host that

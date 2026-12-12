@@ -407,9 +407,6 @@ namespace ToolKit
     m_passDataBuffer.m_data.temporal =
         Vec4(glm::clamp(m_params.BrdfBias, 0.0f, 1.0f), resetHistory ? 1.0f : 0.0f, 0.0f, 0.0f);
 
-    const bool hasVelocity = m_params.VelocityCurrent != nullptr && m_params.VelocityPrevious != nullptr;
-    m_passDataBuffer.m_data.velocity = Vec4(hasVelocity ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
-
     m_passDataBuffer.m_data.denoiser =
         Vec4(glm::max(m_params.MaxSamples, 1.0f),
              glm::max(m_params.HistoryClipWeight, 0.0f),
@@ -576,12 +573,6 @@ namespace ToolKit
     m_requirements.semanticTextures["s_normalDepth"]     = normalDepth;
     m_requirements.semanticTextures["s_normalDepthPrev"] = m_prevNormalDepth;
     m_requirements.semanticTextures["s_hit"]             = m_hitTexture[m_hitIndex];
-
-    if (m_params.VelocityCurrent != nullptr && m_params.VelocityPrevious != nullptr)
-    {
-      m_requirements.semanticTextures["s_velCur"]  = m_params.VelocityCurrent;
-      m_requirements.semanticTextures["s_velPrev"] = m_params.VelocityPrevious;
-    }
     m_requirements.customUbos[7] = &m_passDataBuffer.GetBuffer();
 
     ApplyRequirements(renderer);

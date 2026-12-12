@@ -10,8 +10,6 @@
 	<texture slot = "4" name = "s_normalDepth" />
 	<texture slot = "5" name = "s_normalDepthPrev" />
 	<texture slot = "6" name = "s_hit" />
-	<texture slot = "7" name = "s_velCur" />
-	<texture slot = "8" name = "s_velPrev" />
 	<source>
 	<!--
 
@@ -35,8 +33,6 @@ TK_SAMPLER_BINDING(3) uniform sampler2D s_historyCount;    // r: accumulated sam
 TK_SAMPLER_BINDING(4) uniform sampler2D s_normalDepth;     // rg: world normal, b: depth, a: roughness.
 TK_SAMPLER_BINDING(5) uniform sampler2D s_normalDepthPrev; // The same g buffer, one frame ago.
 TK_SAMPLER_BINDING(6) uniform sampler2D s_hit;             // xy: ray end uv, z: its depth, w: ray length.
-TK_SAMPLER_BINDING(7) uniform sampler2D s_velCur;          // xy: this frame's screen position of the object.
-TK_SAMPLER_BINDING(8) uniform sampler2D s_velPrev;         // xy: the previous frame's screen position of it.
 
 // Samples the accumulation may hold, as a share of the configured maximum. A rough surface needs many
 // samples to settle and a smooth one settles in a couple, so the cap follows the roughness: without it a
@@ -189,7 +185,8 @@ void main()
 	bool isMirror = roughness < SSR_MIRROR_ROUGHNESS;
 
 	// --- reprojection --------------------------------------------------------------------------------
-	// Surface candidate: where this pixel was last frame, plus the object's own motion.
+	// Surface candidate: where this pixel was last frame, through the camera motion. An object's own motion is
+	// not followed; its history fails the disocclusion test and the ray end candidate below covers it.
 	vec3 viewPos     = SsrViewPos(uv, depth);
 	vec4 worldPos    = ssrPass.inverseView * vec4(viewPos, 1.0);
 	vec4 prevClip    = ssrPass.prevViewProjection * worldPos;
@@ -197,11 +194,6 @@ void main()
 #ifdef VULKAN
 	surfacePrevUV.y = 1.0 - surfacePrevUV.y;
 #endif
-
-	if (ssrPass.velocity.x > 0.5)
-	{
-		surfacePrevUV -= texture(s_velCur, uv).xy - texture(s_velPrev, uv).xy;
-	}
 
 	// Hit candidate: the point the ray ended at, projected with the previous frame's view projection. A
 	// miss ends at the last position the march reached, so it has a candidate too.

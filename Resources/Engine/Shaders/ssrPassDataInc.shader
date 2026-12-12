@@ -21,7 +21,6 @@ TK_UBO_BINDING(7) uniform SsrPassData
   vec4 flags;              // x: debug view, y: march step count, z: debug view mode, w: frame index
   vec4 fades;              // x: screen border fade
   vec4 temporal;           // x: brdf bias, y: reset the history
-  vec4 velocity;           // x: 1 when the object motion targets are bound
   vec4 denoiser;           // x: sample cap, y: history clip weight, z: history response, w: history hold
   vec4 quality;            // x: filter taps, y: resolution scale, z: lobe width
 } ssrPass;
