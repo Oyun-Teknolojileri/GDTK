@@ -181,8 +181,12 @@ namespace ToolKit
 
   GpuProgramPtr ForwardRenderPass::ProgramFor(const RenderJob& job, bool instanced)
   {
+    // Renderer marks a draw skinned exactly when its mesh is (Renderer::FeedUniforms), and a
+    // skinned mesh never shares an instanced draw.
+    const bool skinned     = !instanced && job.Mesh->IsSkinned();
+    const int vertex       = instanced ? 1 : (skinned ? 2 : 0);
     const int indirect     = IndirectLightOf(job);
-    GpuProgramPtr& program = m_programs[instanced ? 1 : 0][indirect];
+    GpuProgramPtr& program = m_programs[vertex][indirect];
     if (program != nullptr)
     {
       return program;
@@ -195,6 +199,7 @@ namespace ToolKit
     ShaderPtr vert = m_programConfigMat->GetVertexShaderVal();
 
     frag->SetDefine("IndirectLight", std::to_string(indirect));
+    vert->SetDefine("Skinned", skinned ? "1" : "0");
     if (instanced)
     {
       vert->SetDefine("INSTANCE_TABLE", "1");
@@ -206,6 +211,7 @@ namespace ToolKit
     {
       vert->SetDefine("INSTANCE_TABLE", "0");
     }
+    vert->SetDefine("Skinned", "1");
     frag->SetDefine("IndirectLight", IndirectRuntime);
 
     return program;

@@ -70,9 +70,10 @@ namespace ToolKit
     void BuildPrograms();
 
     /**
-     * The forward program a job draws with: per object or instanced, and compiled for the job's
-     * baked indirect light (IndirectLight in defaultFragment.shader). Built on first use per range,
-     * so a scene without lightmaps or probe volumes never compiles those variants.
+     * The forward program a job draws with: per object or instanced, with or without skinning
+     * (Skinned in defaultVertex.shader), and compiled for the job's baked indirect light
+     * (IndirectLight in defaultFragment.shader). Built on first use per range, so a scene without
+     * skinned meshes, lightmaps or probe volumes never compiles those variants.
      * @param job The job, or the first job of an instanced run (a run never mixes indirect sources).
      * @param instanced True for the instance table variant of the vertex shader.
      * @return The program, or null when it failed to build.
@@ -118,12 +119,15 @@ namespace ToolKit
     /** Values of the IndirectLight define in defaultFragment.shader that ProgramFor() selects. */
     static constexpr int IndirectVariantCount = 3;
 
+    /** Vertex variants ProgramFor() selects: per object, instanced (INSTANCE_TABLE), skinned. */
+    static constexpr int VertexVariantCount   = 3;
+
     /**
-     * Programs of the current job range, by [instanced][IndirectLight]. Instanced is the config
-     * material's vertex shader with INSTANCE_TABLE set. Filled lazily by ProgramFor(), dropped by
-     * BuildPrograms().
+     * Programs of the current job range, by [vertex variant][IndirectLight]. A skinned mesh is never
+     * instanced (CanShareDraw), so there is no instanced skinned variant. Filled lazily by
+     * ProgramFor(), dropped by BuildPrograms().
      */
-    GpuProgramPtr m_programs[2][IndirectVariantCount];
+    GpuProgramPtr m_programs[VertexVariantCount][IndirectVariantCount];
 
     /** The table the instanced draws read their transforms from. */
     DataTexturePtr m_instanceTable    = nullptr;

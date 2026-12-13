@@ -867,6 +867,9 @@ device's largest texture is split into segments, each uploaded before its first 
 A view keeps four run lists (opaque, opaque skinned, masked, masked skinned), each drawn with its own
 variant of the depth shaders (`DrawAlphaMasked`, `Skinned`): the skinning path compiled into every
 caster's vertex shader cost the directional depth pass 7-11 % even though no draw took it.
+`defaultVertex.shader` has the same `Skinned` define for the forward pass: `ForwardRenderPass::ProgramFor`
+builds the `Skinned 0` variant for every job whose mesh is not skinned (48 instead of 80 VGPR on a
+Radeon 660M); its default `1` keeps the runtime check for every other user of the shader.
 
 `ShadowSettings::CastShadow` is the master switch, off by default in a project that does not need
 shadows. Off, `ShadowPass::PreRender` clears its light list and `ShadowPass::Render` returns before

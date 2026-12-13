@@ -7,6 +7,7 @@
     <include name = "perDrawDataInc.shader" />
     <include name = "instanceDataInc.shader" />
     <define name = "INSTANCE_TABLE" val = "0,1" />
+    <define name = "Skinned" val = "1,0" />
 	<source>
 	<!--
   
@@ -35,7 +36,11 @@
 	  vec3 T = vTangent.xyz;
 	  float bitangentSign = vTangent.w;
 
-	  // Skinning
+	  // Skinning. ForwardRenderPass builds the Skinned 0 variant for every job whose mesh is not
+	  // skinned, so those programs do not carry the skinning path: 80 VGPR and up to 26 KB of code with
+	  // it, 48 VGPR and 2.4 KB without on a Radeon 660M. The default (1) keeps the runtime check for
+	  // every other user of the shader, and it stays inside the variant as a guard.
+#if Skinned
 	  if (isSkinned)
 	  {
 		  if (normalMapInUse)
@@ -47,6 +52,7 @@
 			skin(localPos, N, localPos, N);
 			  }
 	  }
+#endif
 
 	  // World-space normal / TBN. The normal is resolved on both paths: an out that is never written
 	  // is undefined to the spec, and the branch that samples the normal map used to leave this one
