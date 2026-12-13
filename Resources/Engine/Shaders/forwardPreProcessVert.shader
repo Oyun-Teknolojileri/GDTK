@@ -22,7 +22,8 @@
   TK_LOC(0) out float v_linearDepth;
   TK_LOC(1) out vec3 v_normal;
   TK_LOC(2) out highp vec2 v_texture;
-  TK_LOC(3) out highp mat3 TBN;
+  TK_LOC(3) out highp vec3 v_tangent; // Tangent frame for the normal map; its normal is v_normal.
+  TK_LOC(4) out highp vec3 v_bitangent;
 
   void main()
   {
@@ -58,8 +59,8 @@
       {
           vec3 wT = normalize(normalMatrix * T);
           wT      = normalize(wT - dot(wT, wN) * wN); // Re orthogonalize.
-          vec3 wB = cross(wN, wT) * bitangentSign;
-          TBN     = mat3(wT, wB, wN);
+          v_tangent   = wT;
+          v_bitangent = cross(wN, wT) * bitangentSign;
       }
 
       // Position

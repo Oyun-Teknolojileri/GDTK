@@ -17,7 +17,8 @@
 	TK_LOC(0) in float v_linearDepth;
 	TK_LOC(1) in vec3 v_normal;
 	TK_LOC(2) in vec2 v_texture;
-	TK_LOC(3) in mat3 TBN;
+	TK_LOC(3) in vec3 v_tangent; // Written only when the material has a normal map.
+	TK_LOC(4) in vec3 v_bitangent;
 
 	layout (location = 0) out vec4 fragNormalDepth;
 
@@ -51,7 +52,7 @@ TK_SAMPLER_BINDING(10) uniform sampler2D s_metallicRoughness; // g: roughness, b
 		{
 			normal = texture(s_normalMap, v_texture).xyz;
 			normal = normal * 2.0 - 1.0;
-			normal = TBN * normal;
+			normal = mat3(v_tangent, v_bitangent, v_normal) * normal;
 			normal = normalize(normal);
 		}
 		else

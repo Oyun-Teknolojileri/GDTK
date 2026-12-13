@@ -97,7 +97,9 @@ namespace ToolKit
     ForwardRenderPassParams m_params;
 
    private:
-    int m_shadowPCF    = 0;
+    /** Whether the range being drawn binds the occlusion map; selects SSAO in defaultFragment.shader. */
+    bool m_occlusionInRange = false;
+    int m_shadowPCF         = 0;
 
     /** Cascade blend state the fragment shader was built for. -1 so the first frame always sets it. */
     int m_cascadeBlend = -1;

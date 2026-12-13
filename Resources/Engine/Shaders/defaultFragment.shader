@@ -12,6 +12,7 @@
 	<define name = "highlightCascades" val="0,1" />
 	<define name = "ShadingMode" val="0,1,2,3,4,5" />
 	<define name = "IndirectLight" val="3,0,1,2" />
+	<define name = "SSAO" val="1,0" />
 	<texture slot = "0" name = "s_diffuseColor" />
 	<texture slot = "1" name = "s_emissiveColor" />
 	<texture slot = "4" name = "s_metallicRoughness" />
@@ -57,8 +58,9 @@
 	TK_LOC(1) in vec3 v_worldNormal;
 	TK_LOC(2) in vec2 v_texture;
 	TK_LOC(3) in float v_viewDepth;
-	TK_LOC(4) in mat3 TBN;
-	TK_LOC(7) in highp vec2 v_lightmapUV;
+	TK_LOC(4) in vec3 v_worldTangent;   // Written only when the material has a normal map.
+	TK_LOC(5) in vec3 v_worldBitangent;
+	TK_LOC(6) in highp vec2 v_lightmapUV;
 
 	layout (location = 0) out vec4 fragColor;
 
@@ -137,7 +139,7 @@
 		{
 			n = texture(s_normalMap, v_texture).xyz;
 			n = n * 2.0 - 1.0;
-			n = TBN * n;
+			n = mat3(v_worldTangent, v_worldBitangent, v_worldNormal) * n;
 			n = normalize(n);
 		}
 		else

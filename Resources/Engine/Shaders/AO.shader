@@ -10,8 +10,16 @@
 
 TK_SAMPLER_BINDING(5) uniform sampler2D s_ambientOcclusion; // ambient occlusion.
 
+// SSAO 0 compiles the lookup out, for a program that is known to draw without an occlusion map
+// (ForwardRenderPass: the translucent range, or any frame with SSAO off). The default keeps the run
+// time check of the per draw block.
+#ifndef SSAO
+	#define SSAO 1
+#endif
+
 float AmbientOcclusion()
 {
+#if SSAO
 	if (IsAmbientOcculusionInUse())
 	{
 		vec2 coords = gl_FragCoord.xy / perDraw._viewportSizeAndPad.xy;
@@ -23,6 +31,7 @@ float AmbientOcclusion()
 		// how strongly it is painted on is a separate decision from how it is sampled.
 		return clamp(1.0 - (1.0 - ao) * perDraw._drawCommand.global0.w, 0.0, 1.0);
 	}
+#endif
 
 	return 1.0;
 }

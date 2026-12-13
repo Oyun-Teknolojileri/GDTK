@@ -199,6 +199,7 @@ namespace ToolKit
     ShaderPtr vert = m_programConfigMat->GetVertexShaderVal();
 
     frag->SetDefine("IndirectLight", std::to_string(indirect));
+    frag->SetDefine("SSAO", m_occlusionInRange ? "1" : "0");
     vert->SetDefine("Skinned", skinned ? "1" : "0");
     if (instanced)
     {
@@ -212,6 +213,7 @@ namespace ToolKit
       vert->SetDefine("INSTANCE_TABLE", "0");
     }
     vert->SetDefine("Skinned", "1");
+    frag->SetDefine("SSAO", "1");
     frag->SetDefine("IndirectLight", IndirectRuntime);
 
     return program;
@@ -225,7 +227,10 @@ namespace ToolKit
     ConfigureProgram();
 
     // Render opaque.
-    ShaderPtr frag = m_programConfigMat->GetFragmentShaderVal();
+    ShaderPtr frag     = m_programConfigMat->GetFragmentShaderVal();
+
+    // RenderOpaqueHelper binds this map for both opaque ranges; without one the lookup is compiled out.
+    m_occlusionInRange = m_params.SsaoTexture != nullptr;
 
     frag->SetDefine("DrawAlphaMasked", "0");
     BuildPrograms();
@@ -254,6 +259,7 @@ namespace ToolKit
     // background AO to bleed onto transparent objects (e.g. glass).
     Renderer* renderer = GetRenderer();
     renderer->SetAmbientOcclusionTexture(nullptr);
+    m_occlusionInRange = false;
 
     ShaderPtr frag = m_programConfigMat->GetFragmentShaderVal();
     frag->SetDefine("DrawAlphaMasked", "0");

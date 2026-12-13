@@ -24,8 +24,11 @@
   TK_LOC(1) out vec3 v_worldNormal;
   TK_LOC(3) out float v_viewDepth;
   TK_LOC(2) out highp vec2 v_texture;
-  TK_LOC(4) out highp mat3 TBN; // Takes locations 4, 5 and 6.
-  TK_LOC(7) out highp vec2 v_lightmapUV;
+  // Tangent frame for the normal map; its normal is v_worldNormal. Two vectors instead of a mat3: the
+  // third column was the same normal a second time, three more floats per vertex for every draw.
+  TK_LOC(4) out highp vec3 v_worldTangent;
+  TK_LOC(5) out highp vec3 v_worldBitangent;
+  TK_LOC(6) out highp vec2 v_lightmapUV;
 
     void main()
     {
@@ -38,7 +41,7 @@
 
 	  // Skinning. ForwardRenderPass builds the Skinned 0 variant for every job whose mesh is not
 	  // skinned, so those programs do not carry the skinning path: 80 VGPR and up to 26 KB of code with
-	  // it, 48 VGPR and 2.4 KB without on a Radeon 660M. The default (1) keeps the runtime check for
+	  // it, 32 VGPR and 1.7 KB without (48 VGPR and 2.3 KB instanced) on a Radeon 660M. The default (1) keeps the runtime check for
 	  // every other user of the shader, and it stays inside the variant as a guard.
 #if Skinned
 	  if (isSkinned)
@@ -66,8 +69,8 @@
 		{
 			vec3 wT = normalize(normalMatrix * T);
 			wT = normalize(wT - dot(wT, wN) * wN); // Re orthogonalize.
-			vec3 wB = cross(wN, wT) * bitangentSign;
-			TBN = mat3(wT, wB, wN);
+			v_worldTangent   = wT;
+			v_worldBitangent = cross(wN, wT) * bitangentSign;
 		}
 
       vec4 worldPos = INSTANCE_MODEL_MATRIX * localPos;

@@ -868,7 +868,7 @@ A view keeps four run lists (opaque, opaque skinned, masked, masked skinned), ea
 variant of the depth shaders (`DrawAlphaMasked`, `Skinned`): the skinning path compiled into every
 caster's vertex shader cost the directional depth pass 7-11 % even though no draw took it.
 `defaultVertex.shader` has the same `Skinned` define for the forward pass: `ForwardRenderPass::ProgramFor`
-builds the `Skinned 0` variant for every job whose mesh is not skinned (48 instead of 80 VGPR on a
+builds the `Skinned 0` variant for every job whose mesh is not skinned (32 VGPR, 48 instanced, instead of 80 on a
 Radeon 660M); its default `1` keeps the runtime check for every other user of the shader.
 
 `ShadowSettings::CastShadow` is the master switch, off by default in a project that does not need
@@ -1680,7 +1680,9 @@ lightmap, does not carry the probe code. Every other user of the shader keeps th
 decides at run time from the per draw block as before. An instanced run never mixes sources
 (`CanShareDraw` keeps probe volumes apart and never batches a lightmapped job). `probeGI.shader` keeps
 the normal offset's second lookup behind `PROBE_NORMAL_SHIFT` (0): with the offset at zero it read the
-point the first lookup had already read.
+point the first lookup had already read. The same programs compile the occlusion lookup out (`SSAO 0` in
+`AO.shader`) for a range drawn without an occlusion map: the translucent range, and both opaque ranges
+when SSAO is off.
 
 - **Data.** `LightmapData` (`ToolKit/Resources/LightmapData.h`, file `.lmp`, magic `TKLM`, read
   through `FileManager` so it travels in the pak) holds the RGBA16F atlases (alpha = coverage) and one
