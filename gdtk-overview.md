@@ -858,6 +858,13 @@ walks every entity in the scene and measured 2.8 ms a frame, so they are rebuilt
 scene version moves, the light set changes, or the render path sets `ShadowPassParams::castersDirty`
 on a frame where an entity's geometry changed.
 
+Each frame `ShadowPass::CullShadowViews` culls the casters of every shadow map (each cascade, point
+light map and spot) before the atlas pass opens, in the order `RenderShadowMaps` draws them, and packs
+the surviving matrices back to back into one instance table upload (`UploadShadowSegment`).
+`RenderShadowCasters` then only draws the runs its view recorded. An upload per cascade made Mesa's
+GL thread drain everything queued before it, four times a frame; a frame whose views outgrow the
+device's largest texture is split into segments, each uploaded before its first view.
+
 `ShadowSettings::CastShadow` is the master switch, off by default in a project that does not need
 shadows. Off, `ShadowPass::PreRender` clears its light list and `ShadowPass::Render` returns before
 touching the atlas, and `ForwardRenderPass` hands the fragment shader `CastShadow 0`, which compiles

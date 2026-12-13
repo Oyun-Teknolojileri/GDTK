@@ -133,6 +133,11 @@ namespace ToolKit
     Renderer* renderer        = GetRenderer();
     const Vec4 lastClearColor = renderer->m_clearColor;
 
+    // Every shadow map is culled first so their instance tables go up in one upload, before any
+    // shadow draw. An upload per cascade made the driver drain everything queued before it, four
+    // times a frame, which showed up as frame time spikes and as GPU time spent on the copies.
+    CullShadowViews();
+
     // Clear every atlas layer to the VSM neutral value. Per-layer FB + LOAD_OP_CLEAR variant
     // - each iteration opens an empty render pass for that layer's view, the GPU clears at RP
     // entry (free with HiZ/HiS), no SetColorAttachment churn.
@@ -162,7 +167,6 @@ namespace ToolKit
 
       for (int i = begin; i < end; i++)
       {
-        m_lights[i]->UpdateShadowCamera();
         RenderShadowMaps(m_lights[i]);
       }
 
@@ -314,9 +318,9 @@ namespace ToolKit
     {
       Stats::BeginGpuScope("Directioal Shadow Map");
       DirectionalLight* dLight = static_cast<DirectionalLight*>(light);
-      dLight->UpdateShadowFrustum(m_params.viewCamera, m_params.scene);
 
-      int cascadeCount = shadows->GetCascadeCountVal();
+      // The cascade cameras were fitted by CullShadowViews.
+      int cascadeCount         = shadows->GetCascadeCountVal();
       for (int i = 0; i < cascadeCount; i++)
       {
         switchToLayer(dLight->m_shadowAtlasLayers[i]);
@@ -324,7 +328,7 @@ namespace ToolKit
         UVec2 coord = dLight->m_shadowAtlasCoords[i];
         renderer->SetViewportRect(coord.x, coord.y, resolution, resolution);
 
-        RenderShadowCasters(light, dLight->m_cascadeShadowCameras[i], dLight->m_cascadeCullCameras[i]);
+        RenderShadowCasters(light, dLight->m_cascadeShadowCameras[i]);
       }
 
       Stats::EndGpuScope();
@@ -333,11 +337,8 @@ namespace ToolKit
     {
       Stats::BeginGpuScope("Point Shadow Map");
 
-      // Two layouts, same camera, different maps. A paraboloid light renders one map per hemisphere
-      // and the camera looks along -Z for the half where a fragment's z is negative and is turned
-      // around for the other half. A cube light renders the six face orientations instead, which is
-      // the same camera one face at a time. Either way the split the lighting shader mirrors when it
-      // samples is exactly this count and these orientations, so the two must not drift apart.
+      // The split the lighting shader mirrors when it samples is exactly this count and the
+      // orientations SetPointShadowCamera sets, so the two must not drift apart.
       const bool cube    = UseCubeShadowMap(light);
       const int mapCount = ShadowSlotCount(light, cube);
 
@@ -345,28 +346,12 @@ namespace ToolKit
       {
         switchToLayer(light->m_shadowAtlasLayers[i]);
 
-        light->m_shadowCamera->m_node->SetTranslation(light->m_node->GetTranslation());
-
-        if (cube)
-        {
-          light->m_shadowCamera->m_node->SetOrientation(m_cubeMapRotations[i]);
-        }
-        else
-        {
-          light->m_shadowCamera->m_node->SetOrientation(i == 0 ? Quaternion(1.0f, 0.0f, 0.0f, 0.0f)
-                                                               : m_paraboloidBackRotation);
-        }
-
-        // The camera hands the renderer a cached view matrix and only rebuilds it once something has
-        // invalidated the cache, which the node update does - but too late, after SetCamera has already
-        // decided there is nothing new to upload. A light that moved, or the second hemisphere of the
-        // same light, would then render with the previous view.
-        light->m_shadowCamera->InvalidateCacheItem();
+        SetPointShadowCamera(light, i, cube);
 
         UVec2 coord = light->m_shadowAtlasCoords[i];
         renderer->SetViewportRect(coord.x, coord.y, resolution, resolution);
 
-        RenderShadowCasters(light, light->m_shadowCamera, light->m_shadowCamera);
+        RenderShadowCasters(light, light->m_shadowCamera);
       }
       Stats::EndGpuScope();
     }
@@ -380,7 +365,7 @@ namespace ToolKit
       UVec2 coord = light->m_shadowAtlasCoords[0];
 
       renderer->SetViewportRect(coord.x, coord.y, resolution, resolution);
-      RenderShadowCasters(light, light->m_shadowCamera, light->m_shadowCamera);
+      RenderShadowCasters(light, light->m_shadowCamera);
       Stats::EndGpuScope();
     }
   }
@@ -639,7 +624,6 @@ namespace ToolKit
     const int rows       = glm::max(1, (texelCount + InstanceTexWidth - 1) / InstanceTexWidth);
 
     m_instanceData.assign(size_t(rows) * size_t(InstanceTexWidth) * 4, 0.0f);
-    m_cascadeInstanceData.assign(m_instanceData.size(), 0.0f);
 
     for (int i = 0; i < jobCount; i++)
     {
@@ -659,8 +643,137 @@ namespace ToolKit
         out[16 + c * 4 + 3] = normal[c].w;
       }
     }
+  }
 
-    if (m_instanceTable == nullptr || m_instanceTable->m_height != rows)
+  void ShadowPass::SetPointShadowCamera(Light* light, int map, bool cube)
+  {
+    light->m_shadowCamera->m_node->SetTranslation(light->m_node->GetTranslation());
+
+    // Two layouts, same camera, different maps. A paraboloid light renders one map per hemisphere
+    // and the camera looks along -Z for the half where a fragment's z is negative and is turned
+    // around for the other half. A cube light renders the six face orientations instead, which is
+    // the same camera one face at a time.
+    if (cube)
+    {
+      light->m_shadowCamera->m_node->SetOrientation(m_cubeMapRotations[map]);
+    }
+    else
+    {
+      light->m_shadowCamera->m_node->SetOrientation(map == 0 ? Quaternion(1.0f, 0.0f, 0.0f, 0.0f)
+                                                             : m_paraboloidBackRotation);
+    }
+
+    // The camera hands the renderer a cached view matrix and only rebuilds it once something has
+    // invalidated the cache, which the node update does - but too late, after SetCamera has already
+    // decided there is nothing new to upload. A light that moved, or the second hemisphere of the
+    // same light, would then render with the previous view.
+    light->m_shadowCamera->InvalidateCacheItem();
+  }
+
+  void ShadowPass::CullShadowViews()
+  {
+    TK_PROFILE_FUNCTION();
+
+    m_shadowViewCount    = 0;
+    m_nextShadowView     = 0;
+    m_frameInstanceCount = 0;
+    m_uploadedSegment    = -1;
+    m_keptJobs.clear();
+    m_segmentStarts.assign(1, 0);
+
+    ShadowSettingsPtr shadows = GetEngineSettings().m_graphics->m_shadows;
+
+    // The same lights, maps and order the render loop below walks; RenderShadowCasters takes the
+    // views in the order they are recorded here.
+    for (int layerIndex = 0; layerIndex < (int) m_atlasLayerSwitchIndices.size(); layerIndex++)
+    {
+      const int begin = m_atlasLayerSwitchIndices[layerIndex];
+      int end         = (int) m_lights.size();
+      if (layerIndex + 1 < (int) m_atlasLayerSwitchIndices.size())
+      {
+        end = m_atlasLayerSwitchIndices[layerIndex + 1];
+      }
+
+      for (int i = begin; i < end; i++)
+      {
+        Light* light = m_lights[i];
+        light->UpdateShadowCamera();
+        if (!light->HasValidShadowSlot())
+        {
+          continue;
+        }
+
+        if (light->GetLightType() == Light::LightType::Directional)
+        {
+          DirectionalLight* dLight = static_cast<DirectionalLight*>(light);
+          dLight->UpdateShadowFrustum(m_params.viewCamera, m_params.scene);
+
+          const int cascadeCount = shadows->GetCascadeCountVal();
+          for (int cascade = 0; cascade < cascadeCount; cascade++)
+          {
+            CullShadowCasters(light, dLight->m_cascadeShadowCameras[cascade], dLight->m_cascadeCullCameras[cascade]);
+          }
+        }
+        else if (light->GetLightType() == Light::LightType::Point)
+        {
+          const bool cube    = UseCubeShadowMap(light);
+          const int mapCount = ShadowSlotCount(light, cube);
+          for (int map = 0; map < mapCount; map++)
+          {
+            SetPointShadowCamera(light, map, cube);
+            CullShadowCasters(light, light->m_shadowCamera, light->m_shadowCamera);
+          }
+        }
+        else
+        {
+          CullShadowCasters(light, light->m_shadowCamera, light->m_shadowCamera);
+        }
+      }
+    }
+
+    m_segmentStarts.push_back(m_frameInstanceCount);
+
+    // The first segment goes up before the atlas pass opens, so no draw of this pass waits on it.
+    if (GetEngineSettings().m_graphics->GetInstancedBatchingVal())
+    {
+      UploadShadowSegment(0);
+    }
+  }
+
+  void ShadowPass::UploadShadowSegment(int segment)
+  {
+    if (segment == m_uploadedSegment || segment + 1 >= (int) m_segmentStarts.size())
+    {
+      return;
+    }
+
+    m_uploadedSegment     = segment;
+    const int first       = m_segmentStarts[segment];
+    const int count       = m_segmentStarts[segment + 1] - first;
+    const int itemsPerRow = InstanceTexWidth / InstanceTexelsPerItem;
+    const size_t itemSize = size_t(InstanceTexelsPerItem) * 4;
+    const int rows        = glm::max(1, (count + itemsPerRow - 1) / itemsPerRow);
+
+    // The table only grows, and with some headroom, so a camera that moves does not recreate it
+    // every time a few casters more come into view.
+    int tableRows         = m_instanceTable != nullptr ? m_instanceTable->m_height : 0;
+    if (tableRows < rows)
+    {
+      tableRows = glm::min(rows + rows / 4 + 8, glm::max(rows, GetRenderer()->GetMaxTextureSize()));
+    }
+
+    // The whole table goes up, not only the rows this segment fills. A full upload lets the driver
+    // give the texture fresh storage while the previous frame may still read the old one; a partial
+    // one into a texture in use became a copy on the GPU, which cost the depth pass 0.1 ms on a
+    // Radeon 660M. Init and Map read the whole table, so the source has to reach that far.
+    const size_t needed = (size_t(first) + size_t(glm::max(rows, tableRows)) * itemsPerRow) * itemSize;
+    if (m_frameInstanceData.size() < needed)
+    {
+      m_frameInstanceData.resize(needed, 0.0f);
+    }
+
+    float* data = m_frameInstanceData.data() + size_t(first) * itemSize;
+    if (m_instanceTable == nullptr || m_instanceTable->m_height < rows)
     {
       TextureSettings settings;
       settings.Target         = GraphicTypes::Target2D;
@@ -670,35 +783,18 @@ namespace ToolKit
       settings.Format         = GraphicTypes::FormatRGBA;
       settings.Type           = GraphicTypes::TypeFloat;
 
-      m_instanceTable = MakeNewPtr<DataTexture>(InstanceTexWidth, rows, settings, "ShadowInstanceTable");
-      m_instanceTable->Init(m_instanceData.data());
+      m_instanceTable         = MakeNewPtr<DataTexture>(InstanceTexWidth, tableRows, settings, "ShadowInstanceTable");
+      m_instanceTable->Init(data);
     }
     else
     {
-      m_instanceTable->Map(m_instanceData.data());
+      m_instanceTable->Map(data);
     }
   }
 
-  namespace
-  {
-    /** One instanced draw: which job supplies the state, and where its instances start. */
-    struct ShadowDrawRun
-    {
-      int firstJob      = 0;
-      int firstInstance = 0;
-      int firstKept     = 0;
-      int count         = 0;
-    };
-  } // namespace
-
-  void ShadowPass::RenderShadowCasters(Light* light, CameraPtr shadowCamera, CameraPtr cullCamera)
+  void ShadowPass::CullShadowCasters(Light* light, CameraPtr shadowCamera, CameraPtr cullCamera)
   {
     TK_PROFILE_FUNCTION();
-
-    Renderer* renderer = GetRenderer();
-
-    // Adjust light's camera.
-    renderer->SetCamera(shadowCamera, false);
 
     Light::LightType lightType = light->GetLightType();
     if (lightType == Light::LightType::Directional)
@@ -775,15 +871,147 @@ namespace ToolKit
       }
     }
 
-    const auto isVisible = [&](const BoundingBox& box) -> bool
+    // Inside means the box is entirely within the volume, which lets a batch skip the test of its casters.
+    const auto classify = [&](const BoundingBox& box) -> IntersectResult
     {
       if (hemisphereCull)
       {
-        return BoxBoxIntersection(hemisphereBox, box) != IntersectResult::Outside;
+        return BoxBoxIntersection(hemisphereBox, box);
       }
 
-      return FrustumBoxIntersection(frustum, box) != IntersectResult::Outside;
+      return FrustumBoxIntersection(frustum, box);
     };
+
+    // Only the casters of a batch which survive this view are packed into the instance table.
+    // Culling on the batch bounding box instead drew whole batches whose union box merely touched
+    // the frustum, which was about seven times the geometry the per object path submitted.
+    const RenderJobArray& jobs = m_shadowRenderData.jobs;
+    const size_t itemFloats    = size_t(InstanceTexelsPerItem) * 4;
+
+    // The batches index into the job array they were built from. A frame where that array shrank
+    // (casters removed, the scene emptied) can leave a batch pointing past the end, and indexing
+    // with it reads a transform that is not there. The index is checked against the array it
+    // addresses, and nothing else.
+    const int jobCount         = (int) jobs.size();
+
+    if (m_shadowViewCount == (int) m_shadowViews.size())
+    {
+      m_shadowViews.emplace_back();
+    }
+
+    ShadowView& view = m_shadowViews[m_shadowViewCount++];
+    view.opaqueRuns.clear();
+    view.maskedRuns.clear();
+
+    // A view keeps at most every caster, so this is the most it can append.
+    const int viewStart = m_frameInstanceCount;
+    int instance        = viewStart;
+    const size_t needed = size_t(viewStart + jobCount) * itemFloats;
+    if (m_frameInstanceData.size() < needed)
+    {
+      m_frameInstanceData.resize(needed + needed / 2, 0.0f);
+    }
+
+    const auto cullBatches = [&](bool maskedPass, std::vector<ShadowDrawRun>& runs) -> void
+    {
+      for (const ShadowBatch& batch : m_shadowBatches)
+      {
+        if (batch.masked != maskedPass)
+        {
+          continue;
+        }
+
+        const IntersectResult batchHit = classify(batch.bbox);
+        if (batchHit == IntersectResult::Outside)
+        {
+          continue;
+        }
+
+        const int firstInstance = instance;
+
+        for (int k = 0; k < batch.jobCount; k++)
+        {
+          const int jobIndex = batch.firstJob + k;
+          if (jobIndex < 0 || jobIndex >= jobCount)
+          {
+            continue;
+          }
+
+          // A batch entirely inside the volume needs no per caster test.
+          if (batchHit != IntersectResult::Inside && classify(jobs[jobIndex].BoundingBox) == IntersectResult::Outside)
+          {
+            continue;
+          }
+
+          const float* src = m_instanceData.data() + size_t(jobIndex) * itemFloats;
+          float* dst       = m_frameInstanceData.data() + size_t(instance) * itemFloats;
+          std::memcpy(dst, src, itemFloats * sizeof(float));
+          m_keptJobs.push_back(jobIndex);
+          instance++;
+        }
+
+        const int count = instance - firstInstance;
+        if (count > 0)
+        {
+          runs.push_back({batch.firstJob, firstInstance, int(m_keptJobs.size()) - count, count});
+        }
+      }
+    };
+
+    cullBatches(false, view.opaqueRuns);
+    cullBatches(true, view.maskedRuns);
+    m_frameInstanceCount  = instance;
+
+    // The views share one table upload. A frame whose views together outgrow the largest texture the
+    // device takes is split into segments, each uploaded before its first view draws; the run offsets
+    // are kept relative to the segment they are uploaded with.
+    const int itemsPerRow = InstanceTexWidth / InstanceTexelsPerItem;
+    const int capacity    = GetRenderer()->GetMaxTextureSize() * itemsPerRow;
+    int segmentStart      = m_segmentStarts.back();
+    if (instance - segmentStart > capacity && viewStart > segmentStart)
+    {
+      m_segmentStarts.push_back(viewStart);
+      segmentStart = viewStart;
+    }
+
+    view.segment = (int) m_segmentStarts.size() - 1;
+    for (ShadowDrawRun& run : view.opaqueRuns)
+    {
+      run.firstInstance -= segmentStart;
+    }
+    for (ShadowDrawRun& run : view.maskedRuns)
+    {
+      run.firstInstance -= segmentStart;
+    }
+  }
+
+  void ShadowPass::RenderShadowCasters(Light* light, CameraPtr shadowCamera)
+  {
+    TK_PROFILE_FUNCTION();
+
+    // The views were culled in CullShadowViews, in the order this pass draws them.
+    assert(m_nextShadowView < m_shadowViewCount && "Shadow map drawn that was not culled.");
+    if (m_nextShadowView >= m_shadowViewCount)
+    {
+      return;
+    }
+
+    const ShadowView& view = m_shadowViews[m_nextShadowView++];
+
+    Renderer* renderer     = GetRenderer();
+    renderer->SetCamera(shadowCamera, false);
+
+    const RenderJobArray& jobs     = m_shadowRenderData.jobs;
+    const int jobCount             = (int) jobs.size();
+    const bool mayBatch            = GetEngineSettings().m_graphics->GetInstancedBatchingVal();
+    Light::LightType lightType     = light->GetLightType();
+    const bool orthogonalShadowMap = lightType == Light::LightType::Directional;
+    const bool cubeShadowMap       = UseCubeShadowMap(light);
+
+    if (mayBatch)
+    {
+      UploadShadowSegment(view.segment);
+    }
 
     // Set material and program.
     // A paraboloid point light projects each hemisphere rather than rendering six cube faces, and the
@@ -837,78 +1065,11 @@ namespace ToolKit
     m_passState.depthClampEnabled = orthogonalShadowMap;
     renderer->SetPassState(m_passState);
 
-    // One draw per batch, but only the casters of that batch which survive this cascade are packed
-    // into the instance table. Culling on the batch bounding box instead drew whole batches whose
-    // union box merely touched the frustum, which was about seven times the geometry the per object
-    // path submitted.
-    std::vector<ShadowDrawRun> runs;
-
-    /** Job indices that survived the per caster test, in the order their matrices were packed. */
-    std::vector<int> keptJobs;
-
-    const auto drawBatches = [this, &isVisible, renderer, &runs, &keptJobs](bool maskedPass) -> void
+    const auto drawRuns = [&](const std::vector<ShadowDrawRun>& runs) -> void
     {
-      runs.clear();
-      keptJobs.clear();
-
-      const RenderJobArray& jobs = m_shadowRenderData.jobs;
-      const bool mayBatch        = GetEngineSettings().m_graphics->GetInstancedBatchingVal();
-      std::fill(m_cascadeInstanceData.begin(), m_cascadeInstanceData.end(), 0.0f);
-
-      const size_t itemFloats = size_t(InstanceTexelsPerItem) * 4;
-      int instance            = 0;
-
-      // The batches index into the job array they were built from. A frame where that array shrank
-      // (casters removed, the scene emptied) can leave a batch pointing past the end, and indexing
-      // with it reads a transform that is not there. The index is checked against the array it
-      // addresses, and nothing else.
-      const int jobCount = (int) jobs.size();
-
-      for (const ShadowBatch& batch : m_shadowBatches)
+      if (runs.empty())
       {
-        if (batch.masked != maskedPass)
-        {
-          continue;
-        }
-
-        const IntersectResult batchHit =
-            isVisible(batch.bbox) ? IntersectResult::Intersect : IntersectResult::Outside;
-        if (batchHit == IntersectResult::Outside)
-        {
-          continue;
-        }
-
-        const int firstInstance = instance;
-
-        for (int k = 0; k < batch.jobCount; k++)
-        {
-          const int jobIndex = batch.firstJob + k;
-          if (jobIndex < 0 || jobIndex >= jobCount)
-          {
-            continue;
-          }
-
-          // A batch entirely inside the volume needs no per caster test.
-          if (batchHit != IntersectResult::Inside)
-          {
-            if (!isVisible(jobs[jobIndex].BoundingBox))
-            {
-              continue;
-            }
-          }
-
-          const float* src = m_instanceData.data() + size_t(jobIndex) * itemFloats;
-          float* dst       = m_cascadeInstanceData.data() + size_t(instance) * itemFloats;
-          std::memcpy(dst, src, itemFloats * sizeof(float));
-          keptJobs.push_back(jobIndex);
-          instance++;
-        }
-
-        const int count = instance - firstInstance;
-        if (count > 0)
-        {
-          runs.push_back({batch.firstJob, firstInstance, int(keptJobs.size()) - count, count});
-        }
+        return;
       }
 
       // With instanced batching off the casters go out one draw each, with the plain program, which is
@@ -924,12 +1085,12 @@ namespace ToolKit
           for (int k = 0; k < run.count; k++)
           {
             const size_t kept = size_t(run.firstKept) + size_t(k);
-            if (kept >= keptJobs.size())
+            if (kept >= m_keptJobs.size())
             {
               continue;
             }
 
-            const int jobIndex = keptJobs[kept];
+            const int jobIndex = m_keptJobs[kept];
             if (jobIndex < 0 || jobIndex >= jobCount)
             {
               continue;
@@ -942,12 +1103,6 @@ namespace ToolKit
         return;
       }
 
-      if (runs.empty())
-      {
-        return;
-      }
-
-      m_instanceTable->Map(m_cascadeInstanceData.data());
       renderer->SetInstanceData(m_instanceTable);
 
       for (const ShadowDrawRun& run : runs)
@@ -964,18 +1119,21 @@ namespace ToolKit
     };
 
     // Draw opaque.
-    drawBatches(false);
+    drawRuns(view.opaqueRuns);
 
     // Draw alpha masked.
-    frag->SetDefine("DrawAlphaMasked", "1");
-    vert->SetDefine("DrawAlphaMasked", "1");
-    m_program = gpuProgramManager->CreateProgram(vert, frag);
-    vert->SetDefine("INSTANCE_TABLE", "0");
-    m_plainProgram = gpuProgramManager->CreateProgram(vert, frag);
-    vert->SetDefine("INSTANCE_TABLE", "1");
-    renderer->BindProgram(m_program);
+    if (!view.maskedRuns.empty())
+    {
+      frag->SetDefine("DrawAlphaMasked", "1");
+      vert->SetDefine("DrawAlphaMasked", "1");
+      m_program = gpuProgramManager->CreateProgram(vert, frag);
+      vert->SetDefine("INSTANCE_TABLE", "0");
+      m_plainProgram = gpuProgramManager->CreateProgram(vert, frag);
+      vert->SetDefine("INSTANCE_TABLE", "1");
+      renderer->BindProgram(m_program);
 
-    drawBatches(true);
+      drawRuns(view.maskedRuns);
+    }
 
     // Translucent shadow is not supported.
   }

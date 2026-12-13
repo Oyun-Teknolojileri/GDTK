@@ -67,8 +67,23 @@ namespace ToolKit
     /** Perform all renderings to generate all shadow maps for the given light. */
     void RenderShadowMaps(Light* light);
 
-    /** Renders all shadow casters to light's slot in the atlas. */
-    void RenderShadowCasters(Light* light, CameraPtr shadowCamera, CameraPtr cullCamera);
+    /**
+     * Culls the casters of every shadow map of the frame, in the order RenderShadowMaps draws them,
+     * and uploads the instance table they share before the atlas pass opens.
+     */
+    void CullShadowViews();
+
+    /** Culls the casters of one shadow map and records them as the next view; see CullShadowViews. */
+    void CullShadowCasters(Light* light, CameraPtr shadowCamera, CameraPtr cullCamera);
+
+    /** Points the shadow camera of a point light at one of its maps. */
+    void SetPointShadowCamera(Light* light, int map, bool cube);
+
+    /** Uploads the instance table segment a view reads, unless it is the one already in the table. */
+    void UploadShadowSegment(int segment);
+
+    /** Renders the casters recorded for the next view to light's slot in the atlas. */
+    void RenderShadowCasters(Light* light, CameraPtr shadowCamera);
 
     /**
      * Builds the caster job list for this frame, once.
@@ -192,14 +207,46 @@ namespace ToolKit
     /** Batched runs of m_shadowRenderData.jobs; see ShadowBatch. */
     std::vector<ShadowBatch> m_shadowBatches;
 
-    /** Per instance model matrices, eight texels per job, in job order. */
-    DataTexturePtr m_instanceTable = nullptr;
+    /** Per instance model matrices, eight texels per job, in job order. The source the views copy from. */
     std::vector<float> m_instanceData;
 
-    /** Same size as m_instanceData. Per cascade, only the casters that survive the cascade
-     *  frustum are packed into it and uploaded, so a batch no longer drags in its off screen
-     *  instances. */
-    std::vector<float> m_cascadeInstanceData;
+    /** One instanced draw: which job supplies the state, and where its instances start. */
+    struct ShadowDrawRun
+    {
+      int firstJob      = 0;
+      int firstInstance = 0; //!< Relative to the start of the view's segment.
+      int firstKept     = 0; //!< Index of the run's first job in m_keptJobs.
+      int count         = 0;
+    };
+
+    /** The draws of one shadow map, culled ahead of the atlas pass by CullShadowViews. */
+    struct ShadowView
+    {
+      std::vector<ShadowDrawRun> opaqueRuns;
+      std::vector<ShadowDrawRun> maskedRuns;
+      int segment = 0; //!< Instance table segment the runs read.
+    };
+
+    /** Views of this frame, in draw order. Only the first m_shadowViewCount are live; the rest keep
+     *  their storage for the next frame. */
+    std::vector<ShadowView> m_shadowViews;
+    int m_shadowViewCount = 0;
+    int m_nextShadowView  = 0;
+
+    /** Job indices that survived the culling of each view, in the order their matrices were packed. */
+    std::vector<int> m_keptJobs;
+
+    /** The matrices of every view of the frame, back to back, and how many there are. */
+    std::vector<float> m_frameInstanceData;
+    int m_frameInstanceCount = 0;
+
+    /** First instance of each table segment, followed by the end of the last one. A frame fits one
+     *  segment unless its views outgrow the largest texture the device can create. */
+    std::vector<int> m_segmentStarts;
+    int m_uploadedSegment          = -1;
+
+    /** The instance table the shadow programs read, holding the segment last uploaded. */
+    DataTexturePtr m_instanceTable = nullptr;
 
     /** Must match INSTANCE_TEX_WIDTH and INSTANCE_TEXELS_PER_ITEM in instanceDataInc.shader. */
     static constexpr int InstanceTexWidth       = 256;
