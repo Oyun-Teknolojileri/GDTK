@@ -1523,8 +1523,8 @@ namespace ToolKit
     m_globalGpuBuffers->perDrawBuffer.Invalidate();
     m_globalGpuBuffers->perDrawBuffer.Map();
 
-    // Hand the same blob to the backend. Vulkan, and GL where it has buffer storage, copy it into a
-    // per draw ring and skip the Map above; GL without buffer storage already uploaded it in Map.
+    // Hand the same blob to the backend. GL is a no-op (UBO is already bound + mapped); Vulkan
+    // copies it into the per-frame dynamic-offset ring slot the descriptor set points at.
     m_backend->SubmitPerDrawData(&ubo, sizeof(ubo));
   }
 

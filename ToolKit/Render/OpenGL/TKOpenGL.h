@@ -122,26 +122,6 @@ namespace ToolKit
 #undef GL_DEPTH_CLAMP_EXT
 #define GL_DEPTH_CLAMP_EXT 0x864F
 
-  // GL_ARB_buffer_storage (core in 4.4)
-  //////////////////////////////////////////
-  //
-  // Immutable buffer storage that can stay mapped while the gpu reads it; the per draw uniform ring
-  // is built on it (see GLBackend::SubmitPerDrawData). Desktop only: GL ES has it as
-  // EXT_buffer_storage from 3.1 on, and WebGL 2 cannot map a buffer at all. Null when the driver
-  // does not offer it.
-
-  typedef void(TK_STDCAL* TKGL_BufferStorage)(GLenum target, GLsizeiptr size, const void* data, GLbitfield flags);
-
-  extern TKGL_BufferStorage tk_glBufferStorage;
-
-#ifndef GL_MAP_PERSISTENT_BIT
-  #define GL_MAP_PERSISTENT_BIT 0x0040
-#endif
-
-#ifndef GL_MAP_COHERENT_BIT
-  #define GL_MAP_COHERENT_BIT 0x0080
-#endif
-
   // GL_EXT_Invalidate_subdata
   //////////////////////////////////////////
 

@@ -950,7 +950,7 @@ Heavyweight class that drives the GPU. Key responsibilities:
 - **Cubemap utilities** (`GenerateCubemapFrom2DTexture`, `GenerateEquiRectengularProjection`, `CopyCubeMapToMipLevel`, `GenerateSpecularEnvMap`, `GenerateDiffuseEnvMap`, `RenderToCubeMap`).
 - **Gaussian blur helpers** (`ApplyGaussianBlur`; `ApplyGaussianBlurToArrayLayerSlots` for the shadow atlas: every slot of one layer in one horizontal and one vertical draw, a quad per slot placed from a UBO rect array and clamped to its own slot, the VSM blur tap count folded into one binomial kernel with bilinear tap pairs; `shadowAtlasBlurVert/Frag.shader`).
 - **BRDF LUT** generation (`GenerateBRDFLutTexture`).
-- **Per-draw UBO** (`PerDrawData`, slot 2): `FeedUniforms` fills it for every draw and hands it to `SubmitPerDrawData`. Vulkan, and GL where the driver has buffer storage (desktop 4.4 or `ARB_buffer_storage`), copy the block into a per draw ring and bind its offset (a dynamic offset on Vulkan, `glBindBufferRange` on GL). The GL ring stays persistently mapped, is fenced once a frame with three frames in flight, and doubles when the frames do not fit. GL ES and WebGL still upload through `UniformBuffer::Map`, which orphans the buffer on every draw.
+- **Per-draw UBO** (`SubmitPerDrawData` to backend slot 2 - currently mostly empty, in active migration).
 - **Timer queries** (`StartTimerQuery`/`EndTimerQuery`/`GetElapsedTime` for CPU/GPU profiling).
 
 #### Renderer global UBO layout

@@ -230,44 +230,6 @@ namespace ToolKit
 
     /** Frames spent waiting for a result that never arrives, to give up instead of stalling forever. */
     uint m_timerQueryWaited  = 0;
-
-   private:
-    /** Creates the per draw ring with the given size. Leaves the ring off when the driver refuses. */
-    void CreatePerDrawRing(uint64 size);
-
-    /** Unmaps and deletes the ring buffer and drops every fence. */
-    void DestroyPerDrawRing();
-
-    /** Marks the end of the frame's per draw data with a fence and retires the frames past the limit. */
-    void FencePerDrawFrame();
-
-    /** Reserves an aligned slot for one per draw block and returns its offset in the ring buffer. */
-    uint64 AllocatePerDrawSlot(uint64 size);
-
-    /**
-     * Per draw uniform ring, used where the driver has buffer storage (desktop GL 4.4 or
-     * ARB_buffer_storage). Every draw's PerDrawData block is copied into a buffer that stays mapped
-     * and bound with glBindBufferRange, where the fallback orphans a 1 KB buffer with glBufferData on
-     * every draw. Orphaning made the driver allocate fresh storage for each draw: on Mesa the ring took
-     * about 19 ms a frame off the driver threads in a scene of 11k draws.
-     *
-     * Positions are counted in bytes written since the buffer was created, so a wrap needs no special
-     * case: a slot may be reused once everything written a full ring earlier is no longer read.
-     */
-    struct PerDrawFrameFence
-    {
-      void* fence = nullptr; //!< GLsync of the commands that read the frame's blocks.
-      uint64 end  = 0;       //!< Ring position right after the frame's last block.
-    };
-
-    uint m_perDrawRingBuffer      = 0;
-    uint8* m_perDrawRingData      = nullptr; //!< Persistent, coherent mapping. Null when off.
-    uint64 m_perDrawRingSize      = 0;
-    uint64 m_perDrawRingLimit     = 256ull * 1024ull * 1024ull; //!< Largest size it grows to.
-    uint64 m_perDrawRingAlignment = 1;
-    uint64 m_perDrawRingHead      = 0;              //!< Position of the next block.
-    uint64 m_perDrawRingFree      = 0;              //!< Blocks before this position are no longer read.
-    std::vector<PerDrawFrameFence> m_perDrawFrames; //!< Oldest first.
   };
 
 } // namespace ToolKit
