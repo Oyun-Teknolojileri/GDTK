@@ -210,6 +210,8 @@ namespace ToolKit
 
   GLBackend::~GLBackend()
   {
+    DestroyPerDrawBuffers();
+
     if (m_gpuTimerQuery)
     {
       glDeleteQueries(1, &m_gpuTimerQuery);
@@ -347,7 +349,31 @@ namespace ToolKit
 
   const std::vector<CompressedFormat>& GLBackend::GetSupportedCompressedFormats() const { return m_compressedFormats; }
 
-  void GLBackend::BeginFrame() { m_firstBind = true; }
+  void GLBackend::BeginFrame()
+  {
+    m_firstBind = true;
+
+    // Fence the blocks the frame that ended wrote, then wait until the gpu is done with the set this
+    // frame writes. Only a cpu more than PerDrawBufferSets frames ahead of the gpu waits here.
+    if (m_perDrawNext > 0)
+    {
+      m_perDrawFences[m_perDrawSet] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    }
+
+    m_perDrawSet  = (m_perDrawSet + 1) % PerDrawBufferSets;
+    m_perDrawNext = 0;
+
+    if (GLsync fence = (GLsync) m_perDrawFences[m_perDrawSet])
+    {
+#if !defined(TK_WEB)
+      // WebGL 2 cannot block here (MAX_CLIENT_WAIT_TIMEOUT_WEBGL is 0 in the browsers), and does not need
+      // to: requestAnimationFrame already keeps the page from running frames ahead of the gpu.
+      glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+#endif
+      glDeleteSync(fence);
+      m_perDrawFences[m_perDrawSet] = nullptr;
+    }
+  }
 
   void GLBackend::EndFrame() {}
 
@@ -624,13 +650,50 @@ namespace ToolKit
 
   void GLBackend::SubmitPerDrawData(const void* data, size_t size)
   {
-    // No-op on GL: every per-draw payload now lives in `GlobalGpuBuffers::perDrawBuffer`
-    // (slot 6, `PerDrawData` UBO). Renderer::FeedUniforms updates that buffer + calls
-    // glBindBufferBase via the GpuProgram path, so by the time the next Draw fires the
-    // shader sees fresh data straight from the UBO. Vulkan still uses this entry point to
-    // copy the same blob into its per-frame dynamic-offset ring.
-    (void) data;
-    (void) size;
+    if (data == nullptr || size == 0)
+    {
+      return;
+    }
+
+    // The block layout is fixed, so every buffer is created at the size of the first one.
+    assert((m_perDrawDataSize == 0 || size == m_perDrawDataSize) && "Per draw block changed size.");
+    m_perDrawDataSize      = size;
+
+    std::vector<uint>& set = m_perDrawBuffers[m_perDrawSet];
+    if (m_perDrawNext == set.size())
+    {
+      GLuint buffer = 0;
+      glGenBuffers(1, &buffer);
+      glBindBuffer(GL_UNIFORM_BUFFER, buffer);
+      glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr) size, nullptr, GL_DYNAMIC_DRAW);
+      set.push_back(buffer);
+    }
+
+    // Binding the slot also makes the buffer the generic GL_UNIFORM_BUFFER binding the upload writes.
+    const GLuint buffer = set[m_perDrawNext++];
+    glBindBufferBase(GL_UNIFORM_BUFFER, (GLuint) ReservedUniformBufferSlots::PerDrawData, buffer);
+    glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr) size, data);
+  }
+
+  void GLBackend::DestroyPerDrawBuffers()
+  {
+    for (void*& fence : m_perDrawFences)
+    {
+      if (fence != nullptr)
+      {
+        glDeleteSync((GLsync) fence);
+        fence = nullptr;
+      }
+    }
+
+    for (std::vector<uint>& set : m_perDrawBuffers)
+    {
+      if (!set.empty())
+      {
+        glDeleteBuffers((GLsizei) set.size(), set.data());
+        set.clear();
+      }
+    }
   }
 
   void GLBackend::BindTexture(ubyte slot, TexturePtr tex)
@@ -863,6 +926,12 @@ namespace ToolKit
 
   void GLBackend::UpdateUniformBuffer(UniformBuffer* ub, const void* data, uint64 size)
   {
+    // The per draw block goes up through SubmitPerDrawData, one buffer per draw.
+    if (ub->m_slot == ReservedUniformBufferSlots::PerDrawData)
+    {
+      return;
+    }
+
     auto* gl = static_cast<GLUniformBufferData*>(ub->m_gpuData.get());
     glBindBuffer(GL_UNIFORM_BUFFER, gl->uboId);
     // Orphan the old allocation and upload into a fresh one to avoid implicit sync.

@@ -1520,11 +1520,8 @@ namespace ToolKit
       ubo.lightmapParams      = Vec4(0.0f);
     }
 
-    m_globalGpuBuffers->perDrawBuffer.Invalidate();
-    m_globalGpuBuffers->perDrawBuffer.Map();
-
-    // Hand the same blob to the backend. GL is a no-op (UBO is already bound + mapped); Vulkan
-    // copies it into the per-frame dynamic-offset ring slot the descriptor set points at.
+    // The block never goes through perDrawBuffer.Map: GL uploads it into a buffer of its own for this
+    // draw, Vulkan copies it into the per frame dynamic offset ring slot the descriptor set points at.
     m_backend->SubmitPerDrawData(&ubo, sizeof(ubo));
   }
 

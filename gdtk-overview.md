@@ -950,7 +950,13 @@ Heavyweight class that drives the GPU. Key responsibilities:
 - **Cubemap utilities** (`GenerateCubemapFrom2DTexture`, `GenerateEquiRectengularProjection`, `CopyCubeMapToMipLevel`, `GenerateSpecularEnvMap`, `GenerateDiffuseEnvMap`, `RenderToCubeMap`).
 - **Gaussian blur helpers** (`ApplyGaussianBlur`; `ApplyGaussianBlurToArrayLayerSlots` for the shadow atlas: every slot of one layer in one horizontal and one vertical draw, a quad per slot placed from a UBO rect array and clamped to its own slot, the VSM blur tap count folded into one binomial kernel with bilinear tap pairs; `shadowAtlasBlurVert/Frag.shader`).
 - **BRDF LUT** generation (`GenerateBRDFLutTexture`).
-- **Per-draw UBO** (`SubmitPerDrawData` to backend slot 2 - currently mostly empty, in active migration).
+- **Per-draw UBO** (`Renderer::FeedUniforms` fills `PerDrawUboLayout` and hands it to `SubmitPerDrawData`, slot 2;
+  `UpdateUniformBuffer` skips slot 2 on both backends). GL gives every draw of a frame a buffer of its own from a pool of
+  three frame sets (`glBufferSubData` + `glBindBufferBase`), fences each set when its frame ends and waits on that fence
+  before the set is written again, so the upload always lands in an idle buffer. Orphaning one shared buffer with
+  `glBufferData` per draw made the driver allocate storage on every draw. GL ES 3.0 / WebGL 2 core only; a persistent
+  mapped ring (`glBufferStorage`) was measured and dropped for that reason. Vulkan copies the block into its per frame
+  dynamic offset ring.
 - **Timer queries** (`StartTimerQuery`/`EndTimerQuery`/`GetElapsedTime` for CPU/GPU profiling).
 
 #### Renderer global UBO layout

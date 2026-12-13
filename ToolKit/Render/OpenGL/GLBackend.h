@@ -154,11 +154,33 @@ namespace ToolKit
     /** Queries the driver once, at context creation, for the block formats it can upload. */
     void ProbeCompressedTextureFormats();
 
+    /** Deletes every per draw uniform buffer of every frame set. */
+    void DestroyPerDrawBuffers();
+
     /**
      * Block formats this driver accepts, in preference order. Filled by InitBackend and only read
      * afterwards, so a loading thread can ask without touching the GL context.
      */
     std::vector<CompressedFormat> m_compressedFormats;
+
+    /**
+     * Per draw uniform blocks. Each draw of a frame takes the next buffer of the frame's set, so a
+     * buffer is written only after the gpu has had PerDrawBufferSets - 1 frames to finish reading it,
+     * and the upload is a plain glBufferSubData into an idle buffer. Orphaning one shared buffer with
+     * glBufferData made the driver allocate fresh storage on every draw. The sets grow to the most
+     * draws a frame has made and are reused from then on.
+     *
+     * Each set is fenced when its frame ends and BeginFrame waits for that fence before the set is
+     * written again. Without it a cpu running more than PerDrawBufferSets frames ahead (nothing
+     * presents, or the gpu is idle) writes buffers the gpu still reads, and the driver copies the
+     * upload aside instead of writing it.
+     */
+    static constexpr int PerDrawBufferSets = 3;
+    std::vector<uint> m_perDrawBuffers[PerDrawBufferSets];
+    void* m_perDrawFences[PerDrawBufferSets] = {};
+    int m_perDrawSet                         = 0;
+    size_t m_perDrawNext                     = 0;
+    size_t m_perDrawDataSize                 = 0;
 
     RenderState m_lastAppliedState;
     bool m_firstBind = true;
