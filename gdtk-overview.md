@@ -864,6 +864,9 @@ the surviving matrices back to back into one instance table upload (`UploadShado
 `RenderShadowCasters` then only draws the runs its view recorded. An upload per cascade made Mesa's
 GL thread drain everything queued before it, four times a frame; a frame whose views outgrow the
 device's largest texture is split into segments, each uploaded before its first view.
+A view keeps four run lists (opaque, opaque skinned, masked, masked skinned), each drawn with its own
+variant of the depth shaders (`DrawAlphaMasked`, `Skinned`): the skinning path compiled into every
+caster's vertex shader cost the directional depth pass 7-11 % even though no draw took it.
 
 `ShadowSettings::CastShadow` is the master switch, off by default in a project that does not need
 shadows. Off, `ShadowPass::PreRender` clears its light list and `ShadowPass::Render` returns before

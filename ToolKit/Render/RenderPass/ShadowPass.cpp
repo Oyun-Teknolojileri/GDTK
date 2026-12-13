@@ -581,6 +581,7 @@ namespace ToolKit
         batch.mesh          = jobs[i].Mesh;
         batch.material      = jobs[i].Material;
         batch.masked        = masked;
+        batch.skinned       = jobs[i].Mesh->IsSkinned();
         batch.firstJob      = i;
         batch.bbox          = jobs[i].BoundingBox;
 
@@ -596,8 +597,7 @@ namespace ToolKit
         // group is also the granularity the culling works at: a per caster batch is a per caster box,
         // and a caster that stands behind the shadow camera still casts (the shader pancakes it), so
         // culling it one at a time loses shadows that the coarser box keeps.
-        const bool skinned = jobs[i].Mesh->IsSkinned();
-        while (!skinned && j < end && jobs[j].Mesh == batch.mesh && jobs[j].Material == batch.material &&
+        while (!batch.skinned && j < end && jobs[j].Mesh == batch.mesh && jobs[j].Material == batch.material &&
                jobs[j].requireCullFlip == jobs[i].requireCullFlip)
         {
           batch.bbox.min = glm::min(batch.bbox.min, jobs[j].BoundingBox.min);
@@ -901,7 +901,9 @@ namespace ToolKit
 
     ShadowView& view = m_shadowViews[m_shadowViewCount++];
     view.opaqueRuns.clear();
+    view.opaqueSkinnedRuns.clear();
     view.maskedRuns.clear();
+    view.maskedSkinnedRuns.clear();
 
     // A view keeps at most every caster, so this is the most it can append.
     const int viewStart = m_frameInstanceCount;
@@ -912,11 +914,11 @@ namespace ToolKit
       m_frameInstanceData.resize(needed + needed / 2, 0.0f);
     }
 
-    const auto cullBatches = [&](bool maskedPass, std::vector<ShadowDrawRun>& runs) -> void
+    const auto cullBatches = [&](bool maskedPass, bool skinnedPass, std::vector<ShadowDrawRun>& runs) -> void
     {
       for (const ShadowBatch& batch : m_shadowBatches)
       {
-        if (batch.masked != maskedPass)
+        if (batch.masked != maskedPass || batch.skinned != skinnedPass)
         {
           continue;
         }
@@ -958,8 +960,11 @@ namespace ToolKit
       }
     };
 
-    cullBatches(false, view.opaqueRuns);
-    cullBatches(true, view.maskedRuns);
+    // The lists are filled in the order RenderShadowCasters draws them.
+    cullBatches(false, false, view.opaqueRuns);
+    cullBatches(false, true, view.opaqueSkinnedRuns);
+    cullBatches(true, false, view.maskedRuns);
+    cullBatches(true, true, view.maskedSkinnedRuns);
     m_frameInstanceCount  = instance;
 
     // The views share one table upload. A frame whose views together outgrow the largest texture the
@@ -975,13 +980,13 @@ namespace ToolKit
     }
 
     view.segment = (int) m_segmentStarts.size() - 1;
-    for (ShadowDrawRun& run : view.opaqueRuns)
+    for (std::vector<ShadowDrawRun>* runs :
+         {&view.opaqueRuns, &view.opaqueSkinnedRuns, &view.maskedRuns, &view.maskedSkinnedRuns})
     {
-      run.firstInstance -= segmentStart;
-    }
-    for (ShadowDrawRun& run : view.maskedRuns)
-    {
-      run.firstInstance -= segmentStart;
+      for (ShadowDrawRun& run : *runs)
+      {
+        run.firstInstance -= segmentStart;
+      }
     }
   }
 
@@ -1027,38 +1032,40 @@ namespace ToolKit
       shadowMaterial = m_shadowMatPersp;
     }
 
-    ShaderPtr frag = shadowMaterial->GetFragmentShaderVal();
-    frag->SetDefine("DrawAlphaMasked", "0");
-    ShaderPtr vert = shadowMaterial->GetVertexShaderVal();
-    vert->SetDefine("DrawAlphaMasked", "0");
-
-    // Casters are drawn as instanced batches, so the vertex shader takes the model matrix
-    // from the instance table instead of the per draw block. The plain variant exists for the frames
-    // where the editor has instanced batching switched off: it reads the per draw block again, which
-    // is the path the batching replaced.
+    ShaderPtr frag                       = shadowMaterial->GetFragmentShaderVal();
+    ShaderPtr vert                       = shadowMaterial->GetVertexShaderVal();
     GpuProgramManager* gpuProgramManager = renderer->GetGpuProgramManager();
 
-    vert->SetDefine("INSTANCE_TABLE", "1");
-    m_program = gpuProgramManager->CreateProgram(vert, frag);
-    vert->SetDefine("INSTANCE_TABLE", "0");
-    m_plainProgram = gpuProgramManager->CreateProgram(vert, frag);
-    vert->SetDefine("INSTANCE_TABLE", "1");
-
-    renderer->BindProgram(m_program);
-
+    // Pancake is set before any program of this view is built: it used to be set after the opaque
+    // programs, which then took the value the previous directional view had left on the shader.
     if (orthogonalShadowMap)
     {
-      if (renderer->IsDepthClampSupported())
-      {
-        vert->SetDefine("Pancake", "0");
-        frag->SetDefine("Pancake", "0");
-      }
-      else
-      {
-        vert->SetDefine("Pancake", "1");
-        frag->SetDefine("Pancake", "1");
-      }
+      const char* pancake = renderer->IsDepthClampSupported() ? "0" : "1";
+      vert->SetDefine("Pancake", pancake);
+      frag->SetDefine("Pancake", pancake);
     }
+
+    // Builds and binds the programs of one caster list. Casters are drawn as instanced batches, so the
+    // vertex shader takes the model matrix from the instance table instead of the per draw block. The
+    // plain variant exists for the frames where the editor has instanced batching switched off: it
+    // reads the per draw block again, which is the path the batching replaced.
+    const auto bindVariant = [&](bool masked, bool skinned) -> void
+    {
+      frag->SetDefine("DrawAlphaMasked", masked ? "1" : "0");
+      vert->SetDefine("DrawAlphaMasked", masked ? "1" : "0");
+      vert->SetDefine("Skinned", skinned ? "1" : "0");
+
+      vert->SetDefine("INSTANCE_TABLE", "1");
+      m_program = gpuProgramManager->CreateProgram(vert, frag);
+      vert->SetDefine("INSTANCE_TABLE", "0");
+      m_plainProgram = gpuProgramManager->CreateProgram(vert, frag);
+      vert->SetDefine("INSTANCE_TABLE", "1");
+
+      renderer->BindProgram(m_program);
+    };
+
+    // The opaque program is bound even when the view has no opaque casters, as before.
+    bindVariant(false, false);
 
     // Refresh the param-dependent passive field on the pass-owned state before the loop:
     // depth clamp is on only for orthogonal (directional) shadow cameras.
@@ -1118,21 +1125,25 @@ namespace ToolKit
       renderer->SetInstanceData(nullptr);
     };
 
-    // Draw opaque.
+    // Opaque first, then alpha masked; each with its skinned casters last.
     drawRuns(view.opaqueRuns);
 
-    // Draw alpha masked.
+    if (!view.opaqueSkinnedRuns.empty())
+    {
+      bindVariant(false, true);
+      drawRuns(view.opaqueSkinnedRuns);
+    }
+
     if (!view.maskedRuns.empty())
     {
-      frag->SetDefine("DrawAlphaMasked", "1");
-      vert->SetDefine("DrawAlphaMasked", "1");
-      m_program = gpuProgramManager->CreateProgram(vert, frag);
-      vert->SetDefine("INSTANCE_TABLE", "0");
-      m_plainProgram = gpuProgramManager->CreateProgram(vert, frag);
-      vert->SetDefine("INSTANCE_TABLE", "1");
-      renderer->BindProgram(m_program);
-
+      bindVariant(true, false);
       drawRuns(view.maskedRuns);
+    }
+
+    if (!view.maskedSkinnedRuns.empty())
+    {
+      bindVariant(true, true);
+      drawRuns(view.maskedSkinnedRuns);
     }
 
     // Translucent shadow is not supported.

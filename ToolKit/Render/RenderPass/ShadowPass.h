@@ -52,6 +52,7 @@ namespace ToolKit
       Mesh* mesh         = nullptr;
       Material* material = nullptr;
       bool masked        = false;
+      bool skinned       = false; //!< Drawn with the Skinned variant of the depth vertex shader.
       int firstJob       = 0;
       int jobCount       = 0;
       BoundingBox bbox   = BoundingBox(Vec3(FLT_MAX), Vec3(-FLT_MAX));
@@ -219,11 +220,17 @@ namespace ToolKit
       int count         = 0;
     };
 
-    /** The draws of one shadow map, culled ahead of the atlas pass by CullShadowViews. */
+    /**
+     * The draws of one shadow map, culled ahead of the atlas pass by CullShadowViews. Each list is
+     * drawn with its own shader variant, so skinned casters are kept apart from the rest: only they
+     * run the depth vertex shader's skinning path.
+     */
     struct ShadowView
     {
       std::vector<ShadowDrawRun> opaqueRuns;
+      std::vector<ShadowDrawRun> opaqueSkinnedRuns;
       std::vector<ShadowDrawRun> maskedRuns;
+      std::vector<ShadowDrawRun> maskedSkinnedRuns;
       int segment = 0; //!< Instance table segment the runs read.
     };
 
