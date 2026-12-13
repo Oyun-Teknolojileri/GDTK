@@ -11,6 +11,7 @@
 	<define name = "CascadeBlend" val="0,1" />
 	<define name = "highlightCascades" val="0,1" />
 	<define name = "ShadingMode" val="0,1,2,3,4,5" />
+	<define name = "IndirectLight" val="3,0,1,2" />
 	<texture slot = "0" name = "s_diffuseColor" />
 	<texture slot = "1" name = "s_emissiveColor" />
 	<texture slot = "4" name = "s_metallicRoughness" />
@@ -36,6 +37,21 @@
 	#define SHADE_NORMAL_ONLY 3
 	#define SHADE_METALLIC_ONLY 4
 	#define SHADE_ROUGHNESS_ONLY 5
+
+	// Which baked indirect light this draw reads, chosen per job by ForwardRenderPass. The probe and
+	// lightmap lookups are the register peak of this shader (96 VGPR with them, 64 without on a
+	// Radeon 660M), so a draw that has neither must not carry them even as a skipped branch.
+	#define INDIRECT_NONE 0     // Sky / volume cubemaps only.
+	#define INDIRECT_LIGHTMAP 1 // The job is lightmapped: the probe volume is never read.
+	#define INDIRECT_PROBE 2    // The job sits in a probe volume and is not lightmapped.
+	#define INDIRECT_ANY 3      // Decided at run time from the per draw block; any other user of the shader.
+
+	#ifndef IndirectLight
+		#define IndirectLight INDIRECT_ANY
+	#endif
+
+	#define INDIRECT_HAS_LIGHTMAP (IndirectLight == INDIRECT_LIGHTMAP || IndirectLight == INDIRECT_ANY)
+	#define INDIRECT_HAS_PROBE (IndirectLight == INDIRECT_PROBE || IndirectLight == INDIRECT_ANY)
 
 	TK_LOC(0) in vec3 v_worldPos;
 	TK_LOC(1) in vec3 v_worldNormal;
@@ -174,7 +190,8 @@
 		// already contains the sky and the scene's light with the visibility the probe saw, so
 		// the sky's diffuse is replaced rather than corrected.
 		float probeWeight = 0.0;
-		vec3 probe;
+		vec3 probe = vec3(0.0);
+	#if INDIRECT_HAS_LIGHTMAP
 		if (perDraw._lightmapParams.x > 0.0)
 		{
 			// A lightmapped surface reads its baked indirect light instead of the probe volume. The
@@ -183,16 +200,22 @@
 			probe = texture(s_lightmap, v_lightmapUV).rgb * perDraw._lightmapParams.y;
 			probeWeight = 1.0;
 		}
+	#endif
+	#if INDIRECT_HAS_PROBE
+		#if INDIRECT_HAS_LIGHTMAP
 		else
+		#endif
 		{
 			probe = ProbeIrradiance(v_worldPos, n, v_worldNormal, probeWeight);
 		}
+	#endif
 
 	#if ProbeGIDensity
 		// A light probe volume's VisualiseDensity: the pixel shows the lattice level it read.
 		fragColor = vec4(ProbeGIDensityColor(n, e), 1.0);
 		return;
 	#endif
+	#if IndirectLight != INDIRECT_NONE
 		if (probeWeight > 0.0)
 		{
 			vec3 E = SpecularDFG(dfg, f0);
@@ -218,6 +241,7 @@
 			ibl = probeSpecular * ambientOcclusion +
 			      mix(iblDiffuse * ambientOcclusion, probeDiffuse, probeWeight);
 		}
+	#endif
 
 		irradiance += ibl;
 

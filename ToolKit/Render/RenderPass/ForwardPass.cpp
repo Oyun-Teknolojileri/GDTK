@@ -8,6 +8,7 @@
 #include "ForwardPass.h"
 
 #include "EngineSettings.h"
+#include "LightmapComponent.h"
 #include "Material.h"
 #include "Mesh.h"
 #include "Pass.h"
@@ -135,24 +136,79 @@ namespace ToolKit
     renderer->FinishPass();
   }
 
-  void ForwardRenderPass::BuildPrograms(GpuProgramPtr& perObjectProgram)
+  namespace
   {
-    Renderer* renderer = GetRenderer();
-    ShaderPtr frag     = m_programConfigMat->GetFragmentShaderVal();
-    ShaderPtr vert     = m_programConfigMat->GetVertexShaderVal();
+    /** IndirectLight values of defaultFragment.shader. */
+    constexpr int IndirectNone            = 0;
+    constexpr int IndirectLightmap        = 1;
+    constexpr int IndirectProbe           = 2;
+    constexpr const char* IndirectRuntime = "3"; // Decided in the shader; what every other user gets.
 
-    perObjectProgram   = renderer->GetGpuProgramManager()->CreateProgram(vert, frag);
+    /**
+     * The baked indirect light a job reads. Mirrors the per draw block Renderer fills: a lightmap with
+     * an atlas wins, otherwise the probe volume the job sits in. The shader still checks the per draw
+     * flags, so a probe volume whose textures are not ready yet reads as no probe, as before.
+     */
+    int IndirectLightOf(const RenderJob& job)
+    {
+      if (job.Lightmap != nullptr && job.Lightmap->GetAtlasTexture() != nullptr)
+      {
+        return IndirectLightmap;
+      }
+      if (job.ProbeVolume != nullptr)
+      {
+        return IndirectProbe;
+      }
+      return IndirectNone;
+    }
+  } // namespace
 
-    // The instanced variant differs only in the vertex shader define: the define is flipped on the shared
-    // shader, the program is created (and cached under that state), and the define is put back so every
-    // other user still builds the per object program. It is built here, next to the fragment program and
-    // therefore with the same defines, because the two are used interchangeably for the SAME range: the
-    // opaque range and the alpha masked range each draw through both. Building it once in ConfigureProgram
-    // left the masked range batched with DrawAlphaMasked = 0, so an instanced masked mesh filled the holes
-    // its mask cuts and wrote depth where it is transparent.
-    vert->SetDefine("INSTANCE_TABLE", "1");
-    m_instancedProgram = renderer->GetGpuProgramManager()->CreateProgram(vert, frag);
-    vert->SetDefine("INSTANCE_TABLE", "0");
+  void ForwardRenderPass::BuildPrograms()
+  {
+    // The programs are built where they are first needed, not here: the instanced and the per object
+    // program of a range must share its fragment defines, so the range's defines are set first and the
+    // programs of the previous range are dropped. Building the instanced one once in ConfigureProgram
+    // left the masked range batched with DrawAlphaMasked = 0, so an instanced masked mesh filled the
+    // holes its mask cuts and wrote depth where it is transparent.
+    for (GpuProgramPtr(&row)[IndirectVariantCount] : m_programs)
+    {
+      for (GpuProgramPtr& program : row)
+      {
+        program = nullptr;
+      }
+    }
+  }
+
+  GpuProgramPtr ForwardRenderPass::ProgramFor(const RenderJob& job, bool instanced)
+  {
+    const int indirect     = IndirectLightOf(job);
+    GpuProgramPtr& program = m_programs[instanced ? 1 : 0][indirect];
+    if (program != nullptr)
+    {
+      return program;
+    }
+
+    // The defines are flipped on the shared shaders, the program is created (and cached under that
+    // state), and the defines are put back so every other user of the shaders still builds the per
+    // object program that decides the indirect light at run time.
+    ShaderPtr frag = m_programConfigMat->GetFragmentShaderVal();
+    ShaderPtr vert = m_programConfigMat->GetVertexShaderVal();
+
+    frag->SetDefine("IndirectLight", std::to_string(indirect));
+    if (instanced)
+    {
+      vert->SetDefine("INSTANCE_TABLE", "1");
+    }
+
+    program = GetRenderer()->GetGpuProgramManager()->CreateProgram(vert, frag);
+
+    if (instanced)
+    {
+      vert->SetDefine("INSTANCE_TABLE", "0");
+    }
+    frag->SetDefine("IndirectLight", IndirectRuntime);
+
+    return program;
   }
 
   void ForwardRenderPass::RenderOpaque(RenderData* renderData)
@@ -163,23 +219,22 @@ namespace ToolKit
     ConfigureProgram();
 
     // Render opaque.
-    ShaderPtr frag           = m_programConfigMat->GetFragmentShaderVal();
-    GpuProgramPtr gpuProgram = nullptr;
+    ShaderPtr frag = m_programConfigMat->GetFragmentShaderVal();
 
     frag->SetDefine("DrawAlphaMasked", "0");
-    BuildPrograms(gpuProgram);
+    BuildPrograms();
 
     RenderJobItr begin = renderData->GetForwardOpaqueBegin();
     RenderJobItr end   = renderData->GetForwardAlphaMaskedBegin();
-    RenderOpaqueHelper(renderData, begin, end, gpuProgram);
+    RenderOpaqueHelper(renderData, begin, end);
 
     // Render alpha masked.
     frag->SetDefine("DrawAlphaMasked", "1");
-    BuildPrograms(gpuProgram);
+    BuildPrograms();
 
     begin = renderData->GetForwardAlphaMaskedBegin();
     end   = renderData->GetForwardTranslucentBegin();
-    RenderOpaqueHelper(renderData, begin, end, gpuProgram);
+    RenderOpaqueHelper(renderData, begin, end);
   }
 
   void ForwardRenderPass::RenderTranslucent(RenderData* renderData)
@@ -196,12 +251,7 @@ namespace ToolKit
 
     ShaderPtr frag = m_programConfigMat->GetFragmentShaderVal();
     frag->SetDefine("DrawAlphaMasked", "0");
-
-    ShaderPtr vert        = m_programConfigMat->GetVertexShaderVal();
-
-    GpuProgramPtr program = renderer->GetGpuProgramManager()->CreateProgram(vert, frag);
-
-    renderer->BindProgram(program);
+    BuildPrograms();
 
     RenderJobItr begin = renderData->GetForwardTranslucentBegin();
     RenderJobItr end   = renderData->jobs.end();
@@ -222,7 +272,7 @@ namespace ToolKit
         }
         else
         {
-          renderer->BindProgram(program);
+          renderer->BindProgram(ProgramFor(*job, false));
 
           if (job->Material->cullMode == CullingType::TwoSided)
           {
@@ -248,10 +298,7 @@ namespace ToolKit
     }
   }
 
-  void ForwardRenderPass::RenderOpaqueHelper(RenderData* renderData,
-                                             RenderJobItr begin,
-                                             RenderJobItr end,
-                                             GpuProgramPtr defaultGpuProgram)
+  void ForwardRenderPass::RenderOpaqueHelper(RenderData* renderData, RenderJobItr begin, RenderJobItr end)
   {
     TK_PROFILE_FUNCTION();
 
@@ -260,25 +307,7 @@ namespace ToolKit
 
     renderer->SetPassState(m_opaquePassState);
 
-    // Batching needs the instanced program; without it the pass falls back to the per object path.
-    if (m_instancedProgram != nullptr)
-    {
-      RenderOpaqueBatches(renderData, begin, end, defaultGpuProgram);
-      return;
-    }
-
-    for (RenderJobItr job = begin; job != end; job++)
-    {
-      if (job->Material->IsShaderMaterial())
-      {
-        renderer->RenderWithProgramFromMaterial(*job);
-      }
-      else
-      {
-        renderer->BindProgram(defaultGpuProgram);
-        renderer->Render(*job);
-      }
-    }
+    RenderOpaqueBatches(renderData, begin, end);
   }
 
   namespace
@@ -324,10 +353,7 @@ namespace ToolKit
     }
   } // namespace
 
-  void ForwardRenderPass::RenderOpaqueBatches(RenderData* renderData,
-                                              RenderJobItr begin,
-                                              RenderJobItr end,
-                                              GpuProgramPtr defaultGpuProgram)
+  void ForwardRenderPass::RenderOpaqueBatches(RenderData* renderData, RenderJobItr begin, RenderJobItr end)
   {
     TK_PROFILE_FUNCTION();
 
@@ -442,20 +468,29 @@ namespace ToolKit
     {
       if (draw.count > 1)
       {
-        renderer->BindProgram(m_instancedProgram);
-        renderer->RenderBatch(jobs[draw.begin], (uint) draw.count, draw.firstInstance);
-        continue;
+        // A run shares its probe volume and is never lightmapped (CanShareDraw), so its first job
+        // picks the indirect light variant for all of it.
+        if (GpuProgramPtr instanced = ProgramFor(jobs[draw.begin], true))
+        {
+          renderer->BindProgram(instanced);
+          renderer->RenderBatch(jobs[draw.begin], (uint) draw.count, draw.firstInstance);
+          continue;
+        }
       }
 
-      RenderJob& job = jobs[draw.begin];
-      if (job.Material->IsShaderMaterial())
+      // A lone job, or a run whose instanced program failed to build: per object draws, in order.
+      for (int k = 0; k < draw.count; k++)
       {
-        renderer->RenderWithProgramFromMaterial(job);
-      }
-      else
-      {
-        renderer->BindProgram(defaultGpuProgram);
-        renderer->Render(job);
+        RenderJob& job = jobs[draw.begin + k];
+        if (job.Material->IsShaderMaterial())
+        {
+          renderer->RenderWithProgramFromMaterial(job);
+        }
+        else
+        {
+          renderer->BindProgram(ProgramFor(job, false));
+          renderer->Render(job);
+        }
       }
     }
 

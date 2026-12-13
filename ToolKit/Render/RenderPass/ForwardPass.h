@@ -62,13 +62,22 @@ namespace ToolKit
     void RenderTranslucent(RenderData* renderData);
 
     /**
-     * Builds the per object and the instanced program from the defines the configuration material carries
-     * at this moment. Both are used for the same job range - opaque and alpha masked each draw through the
-     * two - so they have to be built together, per range, or the batched draws of a range run with another
-     * range's fragment defines.
-     * @param perObjectProgram receives the program the per object path draws with.
+     * Drops the programs ProgramFor() handed out, so the next ones are built from the defines the
+     * configuration material carries at this moment. Called once per job range after its fragment
+     * defines are set: the per object and the instanced programs of a range draw the same jobs, so
+     * they must come from the same defines or the batched draws of a range run with another range's.
      */
-    void BuildPrograms(GpuProgramPtr& perObjectProgram);
+    void BuildPrograms();
+
+    /**
+     * The forward program a job draws with: per object or instanced, and compiled for the job's
+     * baked indirect light (IndirectLight in defaultFragment.shader). Built on first use per range,
+     * so a scene without lightmaps or probe volumes never compiles those variants.
+     * @param job The job, or the first job of an instanced run (a run never mixes indirect sources).
+     * @param instanced True for the instance table variant of the vertex shader.
+     * @return The program, or null when it failed to build.
+     */
+    GpuProgramPtr ProgramFor(const RenderJob& job, bool instanced);
 
     /**
      * Draws a run of opaque jobs as instanced batches.
@@ -77,15 +86,9 @@ namespace ToolKit
      * light set and environment volumes become one draw with their transforms in the instance
      * table. Everything else falls back to the per object path.
      */
-    void RenderOpaqueBatches(RenderData* renderData,
-                             RenderJobItr begin,
-                             RenderJobItr end,
-                             GpuProgramPtr defaultGpuProgram);
+    void RenderOpaqueBatches(RenderData* renderData, RenderJobItr begin, RenderJobItr end);
 
-    void RenderOpaqueHelper(RenderData* renderData,
-                            RenderJobItr begin,
-                            RenderJobItr end,
-                            GpuProgramPtr defaultGpuProgram);
+    void RenderOpaqueHelper(RenderData* renderData, RenderJobItr begin, RenderJobItr end);
 
     void ConfigureProgram();
 
@@ -112,10 +115,17 @@ namespace ToolKit
     /** Pass-owned passive RenderState for the translucent path. */
     RenderState m_translucentPassState;
 
-    /** Instanced variant of the forward program, built from a copy of the config material's
-     *  vertex shader with INSTANCE_TABLE set, and the table its transforms live in. */
-    GpuProgramPtr m_instancedProgram  = nullptr;
-    ShaderPtr m_instancedVertexShader = nullptr;
+    /** Values of the IndirectLight define in defaultFragment.shader that ProgramFor() selects. */
+    static constexpr int IndirectVariantCount = 3;
+
+    /**
+     * Programs of the current job range, by [instanced][IndirectLight]. Instanced is the config
+     * material's vertex shader with INSTANCE_TABLE set. Filled lazily by ProgramFor(), dropped by
+     * BuildPrograms().
+     */
+    GpuProgramPtr m_programs[2][IndirectVariantCount];
+
+    /** The table the instanced draws read their transforms from. */
     DataTexturePtr m_instanceTable    = nullptr;
     std::vector<float> m_instanceData;
 

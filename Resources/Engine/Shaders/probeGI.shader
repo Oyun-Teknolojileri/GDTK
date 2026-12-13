@@ -58,6 +58,12 @@ const int PROBE_BRICK_BORDER = 1;
 // constant so the shift can be tried again without touching the lookup.
 const float PROBE_NORMAL_OFFSET = 0.0;
 
+// Compiles the shifted second lookup in. With the offset at zero that lookup lands on the point the
+// first one read and returns the same answer, so it stays out: it cost 2.9 ms of a 33.7 ms forward
+// pass on unity-horror-mantion (Radeon 660M) for an identical image. Set it to 1 together with a
+// non zero PROBE_NORMAL_OFFSET.
+#define PROBE_NORMAL_SHIFT 0
+
 // The level a pixel read, for the ProbeGIDensity view: -1 when it read nothing. Only that variant
 // writes it, so every other build carries no trace of the view.
 #ifndef ProbeGIDensity
@@ -215,6 +221,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 		return vec3(0.0);
 	}
 
+#if PROBE_NORMAL_SHIFT
 	vec3 nLocal = normalize((invTransform * vec4(geoNormal, 0.0)).xyz);
 	vec3 levelCell = size / (baseRes * float(ProbeLevelScale(level)));
 	float shift = PROBE_NORMAL_OFFSET * min(levelCell.x, min(levelCell.y, levelCell.z));
@@ -223,6 +230,9 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	{
 		return vec3(0.0);
 	}
+#else
+	vec3 clamped = clamp(uvw, 0.0, 1.0);
+#endif
 
 	vec3 res = baseRes * float(ProbeLevelScale(level));
 	ivec3 grid = ivec3(res);

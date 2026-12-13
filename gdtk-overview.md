@@ -1669,6 +1669,16 @@ the probes. Only indirect light, sky and emissive are baked, in the probe unit (
 cosine weighted radiance); direct lights and their shadows stay realtime, so moving a light does not
 need a rebake to look right, only to bounce right.
 
+`ForwardRenderPass` draws each job with the forward shader variant of its indirect source
+(`IndirectLight` in `defaultFragment.shader`: 0 none, 1 lightmap, 2 probe volume, picked from
+`RenderJob::Lightmap` / `ProbeVolume` in `ProgramFor`). The two lookups are the register peak of the
+shader (96 VGPR with them, 64 without on a Radeon 660M), so a job that reads neither, or reads the
+lightmap, does not carry the probe code. Every other user of the shader keeps the default `3`, which
+decides at run time from the per draw block as before. An instanced run never mixes sources
+(`CanShareDraw` keeps probe volumes apart and never batches a lightmapped job). `probeGI.shader` keeps
+the normal offset's second lookup behind `PROBE_NORMAL_SHIFT` (0): with the offset at zero it read the
+point the first lookup had already read.
+
 - **Data.** `LightmapData` (`ToolKit/Resources/LightmapData.h`, file `.lmp`, magic `TKLM`, read
   through `FileManager` so it travels in the pak) holds the RGBA16F atlases (alpha = coverage) and one
   unwrap per unique (mesh, scale shape): a remap of the source mesh (`xref`, uv in the mesh's unit
