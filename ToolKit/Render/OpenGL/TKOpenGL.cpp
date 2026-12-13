@@ -58,6 +58,8 @@ namespace ToolKit
 
   TKGL_GetQueryObjectui64vEXT tk_glGetQueryObjectui64vEXT                      = nullptr;
 
+  TKGL_BufferStorage tk_glBufferStorage                                        = nullptr;
+
   namespace
   {
     /** Kept so the program binary extension can be resolved on demand, after the host loaded GL. */
@@ -167,6 +169,17 @@ namespace ToolKit
     if (tk_glGetQueryObjectui64vEXT == nullptr)
     {
       tk_glGetQueryObjectui64vEXT = (TKGL_GetQueryObjectui64vEXT) procLoader("glGetQueryObjectui64v");
+    }
+
+    // Buffer storage is 4.4, past what glad loads here, so it is resolved by name as well; only when
+    // the driver reports it, because a loader may hand out a pointer for a function it cannot run.
+    GLint majorVersion = 0;
+    GLint minorVersion = 0;
+    glGetIntegerv(GL_MAJOR_VERSION, &majorVersion);
+    glGetIntegerv(GL_MINOR_VERSION, &minorVersion);
+    if (majorVersion * 10 + minorVersion >= 44 || HasGlExtension("ARB_buffer_storage"))
+    {
+      tk_glBufferStorage = (TKGL_BufferStorage) procLoader("glBufferStorage");
     }
 
   #ifdef GL_EXT_multisampled_render_to_texture

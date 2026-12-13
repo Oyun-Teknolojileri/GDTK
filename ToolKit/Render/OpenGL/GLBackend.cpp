@@ -206,10 +206,23 @@ namespace ToolKit
     return gl ? gl->programId : 0;
   }
 
+  namespace
+  {
+    /** First size of the per draw ring. It doubles whenever the frames in flight do not fit. */
+    constexpr uint64 PerDrawRingInitialSize = 4ull * 1024ull * 1024ull;
+
+    /** Frames whose per draw blocks the gpu may still read before BeginFrame waits for the oldest. */
+    constexpr size_t PerDrawFramesInFlight  = 3;
+
+    constexpr GLbitfield PerDrawRingFlags   = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+  } // namespace
+
   GLBackend::GLBackend() {}
 
   GLBackend::~GLBackend()
   {
+    DestroyPerDrawRing();
+
     if (m_gpuTimerQuery)
     {
       glDeleteQueries(1, &m_gpuTimerQuery);
@@ -231,6 +244,17 @@ namespace ToolKit
 #endif
 
     ProbeCompressedTextureFormats();
+
+    if (tk_glBufferStorage != nullptr)
+    {
+      GLint alignment = 1;
+      glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
+      m_perDrawRingAlignment = (uint64) glm::max(alignment, 1);
+      CreatePerDrawRing(PerDrawRingInitialSize);
+    }
+
+    TK_LOG("Per draw uniforms: %s.",
+           m_perDrawRingData != nullptr ? "persistent mapped ring" : "orphaned buffer, no buffer storage");
   }
 
   void GLBackend::ProbeCompressedTextureFormats()
@@ -347,7 +371,11 @@ namespace ToolKit
 
   const std::vector<CompressedFormat>& GLBackend::GetSupportedCompressedFormats() const { return m_compressedFormats; }
 
-  void GLBackend::BeginFrame() { m_firstBind = true; }
+  void GLBackend::BeginFrame()
+  {
+    m_firstBind = true;
+    FencePerDrawFrame();
+  }
 
   void GLBackend::EndFrame() {}
 
@@ -624,13 +652,187 @@ namespace ToolKit
 
   void GLBackend::SubmitPerDrawData(const void* data, size_t size)
   {
-    // No-op on GL: every per-draw payload now lives in `GlobalGpuBuffers::perDrawBuffer`
-    // (slot 6, `PerDrawData` UBO). Renderer::FeedUniforms updates that buffer + calls
-    // glBindBufferBase via the GpuProgram path, so by the time the next Draw fires the
-    // shader sees fresh data straight from the UBO. Vulkan still uses this entry point to
-    // copy the same blob into its per-frame dynamic-offset ring.
-    (void) data;
-    (void) size;
+    // Without the ring the block already went up through UpdateUniformBuffer, which orphans the
+    // PerDrawData buffer (Renderer::FeedUniforms maps it right before this call).
+    if (m_perDrawRingData == nullptr || data == nullptr || size == 0)
+    {
+      return;
+    }
+
+    const uint64 offset = AllocatePerDrawSlot((uint64) size);
+    if (m_perDrawRingData == nullptr)
+    {
+      return; // The ring was lost while growing; this draw keeps the previous block.
+    }
+
+    std::memcpy(m_perDrawRingData + offset, data, size);
+
+    // The mapping is coherent, so the copy is visible to every command issued after it.
+    glBindBufferRange(GL_UNIFORM_BUFFER,
+                      (GLuint) ReservedUniformBufferSlots::PerDrawData,
+                      m_perDrawRingBuffer,
+                      (GLintptr) offset,
+                      (GLsizeiptr) size);
+  }
+
+  void GLBackend::CreatePerDrawRing(uint64 size)
+  {
+    glGenBuffers(1, &m_perDrawRingBuffer);
+    glBindBuffer(GL_UNIFORM_BUFFER, m_perDrawRingBuffer);
+    tk_glBufferStorage(GL_UNIFORM_BUFFER, (GLsizeiptr) size, nullptr, PerDrawRingFlags);
+    m_perDrawRingData = (uint8*) glMapBufferRange(GL_UNIFORM_BUFFER, 0, (GLsizeiptr) size, PerDrawRingFlags);
+
+    if (m_perDrawRingData == nullptr)
+    {
+      TK_WRN("Per draw ring: mapping %llu bytes failed, per draw uniforms fall back to orphaning.",
+             (unsigned long long) size);
+      glDeleteBuffers(1, &m_perDrawRingBuffer);
+      m_perDrawRingBuffer = 0;
+      m_perDrawRingSize   = 0;
+      return;
+    }
+
+    m_perDrawRingSize = size;
+    m_perDrawRingHead = 0;
+    m_perDrawRingFree = 0;
+  }
+
+  void GLBackend::DestroyPerDrawRing()
+  {
+    for (PerDrawFrameFence& frame : m_perDrawFrames)
+    {
+      glDeleteSync((GLsync) frame.fence);
+    }
+    m_perDrawFrames.clear();
+
+    if (m_perDrawRingBuffer != 0)
+    {
+      // Draws already issued keep the storage alive until they finish; GL defers the deletion.
+      glBindBuffer(GL_UNIFORM_BUFFER, m_perDrawRingBuffer);
+      glUnmapBuffer(GL_UNIFORM_BUFFER);
+      glDeleteBuffers(1, &m_perDrawRingBuffer);
+    }
+
+    m_perDrawRingBuffer = 0;
+    m_perDrawRingData   = nullptr;
+    m_perDrawRingSize   = 0;
+    m_perDrawRingHead   = 0;
+    m_perDrawRingFree   = 0;
+  }
+
+  void GLBackend::FencePerDrawFrame()
+  {
+    if (m_perDrawRingData == nullptr)
+    {
+      return;
+    }
+
+    const uint64 fencedEnd = m_perDrawFrames.empty() ? m_perDrawRingFree : m_perDrawFrames.back().end;
+    if (m_perDrawRingHead > fencedEnd)
+    {
+      GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+      m_perDrawFrames.push_back({(void*) fence, m_perDrawRingHead});
+    }
+
+    // The driver keeps only a couple of frames queued, so the oldest of these has normally finished
+    // long ago and the wait returns at once.
+    while (m_perDrawFrames.size() > PerDrawFramesInFlight)
+    {
+      GLsync fence = (GLsync) m_perDrawFrames.front().fence;
+      glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+      glDeleteSync(fence);
+      m_perDrawRingFree = m_perDrawFrames.front().end;
+      m_perDrawFrames.erase(m_perDrawFrames.begin());
+    }
+  }
+
+  uint64 GLBackend::AllocatePerDrawSlot(uint64 size)
+  {
+    const uint64 stride = (size + m_perDrawRingAlignment - 1) / m_perDrawRingAlignment * m_perDrawRingAlignment;
+
+    while (true)
+    {
+      // A block never straddles the end of the buffer: the tail is skipped and the block starts over
+      // at offset zero.
+      uint64 start  = m_perDrawRingHead;
+      uint64 offset = start % m_perDrawRingSize;
+      if (offset + stride > m_perDrawRingSize)
+      {
+        start  += m_perDrawRingSize - offset;
+        offset  = 0;
+      }
+
+      // The slot overwrites what was written one ring earlier, which has to be read already.
+      if (start + stride <= m_perDrawRingFree + m_perDrawRingSize)
+      {
+        m_perDrawRingHead = start + stride;
+        return offset;
+      }
+
+      // Retire the oldest frame if the gpu is done with it.
+      if (!m_perDrawFrames.empty())
+      {
+        GLsync fence       = (GLsync) m_perDrawFrames.front().fence;
+        const GLenum state = glClientWaitSync(fence, 0, 0);
+        if (state == GL_ALREADY_SIGNALED || state == GL_CONDITION_SATISFIED)
+        {
+          glDeleteSync(fence);
+          m_perDrawRingFree = m_perDrawFrames.front().end;
+          m_perDrawFrames.erase(m_perDrawFrames.begin());
+          continue;
+        }
+      }
+
+      // The frames in flight do not fit: a bigger buffer, the old one dies once its draws finish.
+      if (m_perDrawRingSize < m_perDrawRingLimit)
+      {
+        const uint64 oldSize = m_perDrawRingSize;
+        uint64 newSize       = oldSize * 2;
+        while (newSize < stride)
+        {
+          newSize *= 2;
+        }
+        newSize = glm::min(newSize, m_perDrawRingLimit);
+
+        DestroyPerDrawRing();
+        CreatePerDrawRing(newSize);
+
+        if (m_perDrawRingData != nullptr)
+        {
+          TK_LOG("Per draw ring grew to %llu MB.", (unsigned long long) (newSize / (1024ull * 1024ull)));
+          continue;
+        }
+
+        // The driver would not map the bigger buffer: the previous size becomes the limit.
+        m_perDrawRingLimit = oldSize;
+        CreatePerDrawRing(oldSize);
+        if (m_perDrawRingData == nullptr)
+        {
+          // No ring at all; SubmitPerDrawData sees it and UpdateUniformBuffer takes over again.
+          return 0;
+        }
+        continue;
+      }
+
+      // At the largest size: wait for the oldest frame, or for everything issued so far when the
+      // current frame alone fills the ring.
+      GLsync fence = nullptr;
+      uint64 end   = m_perDrawRingHead;
+      if (!m_perDrawFrames.empty())
+      {
+        fence = (GLsync) m_perDrawFrames.front().fence;
+        end   = m_perDrawFrames.front().end;
+        m_perDrawFrames.erase(m_perDrawFrames.begin());
+      }
+      else
+      {
+        fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+      }
+
+      glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+      glDeleteSync(fence);
+      m_perDrawRingFree = end;
+    }
   }
 
   void GLBackend::BindTexture(ubyte slot, TexturePtr tex)
@@ -863,6 +1065,12 @@ namespace ToolKit
 
   void GLBackend::UpdateUniformBuffer(UniformBuffer* ub, const void* data, uint64 size)
   {
+    // With the ring the per draw block goes up through SubmitPerDrawData instead.
+    if (m_perDrawRingData != nullptr && ub->m_slot == ReservedUniformBufferSlots::PerDrawData)
+    {
+      return;
+    }
+
     auto* gl = static_cast<GLUniformBufferData*>(ub->m_gpuData.get());
     glBindBuffer(GL_UNIFORM_BUFFER, gl->uboId);
     // Orphan the old allocation and upload into a fresh one to avoid implicit sync.
@@ -1168,7 +1376,9 @@ namespace ToolKit
 
         glUniformBlockBinding(pid, (GLuint) loc, b.slot);
 
-        if (b.buffer && b.buffer->m_gpuData)
+        // The per draw slot is bound per draw, to the block SubmitPerDrawData wrote, when the ring is on.
+        const bool ringSlot = m_perDrawRingData != nullptr && b.slot == ReservedUniformBufferSlots::PerDrawData;
+        if (b.buffer && b.buffer->m_gpuData && !ringSlot)
         {
           GLuint uboId = static_cast<GLUniformBufferData*>(b.buffer->m_gpuData.get())->uboId;
           glBindBufferBase(GL_UNIFORM_BUFFER, b.slot, uboId);
