@@ -1,9 +1,9 @@
 <shader>
   <type name = "vertexShader" />
+  <define name = "PER_DRAW_GEOMETRY_ONLY" val="1" />
   <include name = "skinning.shader" />
   <include name = "cameraDataInc.shader" />
   <include name = "materialCacheInc.shader" />
-  <include name = "drawDataInc.shader" />
   <include name = "perDrawDataInc.shader" />
   <include name="vulkanCompatInc.shader" />
   <include name = "instanceDataInc.shader" />

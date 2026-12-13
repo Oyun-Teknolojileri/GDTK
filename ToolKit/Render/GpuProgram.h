@@ -67,6 +67,10 @@ namespace ToolKit
       return itr != m_textureSlotsByName.end() ? itr->second : -1;
     }
 
+    /** Bytes of PerDrawUboLayout the program's PerDrawData block holds, and so what each of its draws
+     *  uploads: the whole layout, or its geometry head for a PER_DRAW_GEOMETRY_ONLY program. */
+    size_t m_perDrawDataSize;
+
     /** Set when the program came from the backend's binary cache, so nothing compiled it this run. */
     bool m_loadedFromCache = false;
     IGraphicsBackend* m_backend = nullptr; //!< Set by GpuProgramManager on creation.

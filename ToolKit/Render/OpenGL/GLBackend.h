@@ -174,13 +174,15 @@ namespace ToolKit
      * written again. Without it a cpu running more than PerDrawBufferSets frames ahead (nothing
      * presents, or the gpu is idle) writes buffers the gpu still reads, and the driver copies the
      * upload aside instead of writing it.
+     *
+     * Every buffer holds the whole PerDrawUboLayout. A depth only program uploads its geometry head
+     * alone; the rest of the buffer keeps whatever an earlier draw wrote and its block never reads it.
      */
     static constexpr int PerDrawBufferSets = 3;
     std::vector<uint> m_perDrawBuffers[PerDrawBufferSets];
     void* m_perDrawFences[PerDrawBufferSets] = {};
     int m_perDrawSet                         = 0;
     size_t m_perDrawNext                     = 0;
-    size_t m_perDrawDataSize                 = 0;
 
     RenderState m_lastAppliedState;
     bool m_firstBind = true;

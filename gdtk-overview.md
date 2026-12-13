@@ -956,7 +956,10 @@ Heavyweight class that drives the GPU. Key responsibilities:
   before the set is written again, so the upload always lands in an idle buffer. Orphaning one shared buffer with
   `glBufferData` per draw made the driver allocate storage on every draw. GL ES 3.0 / WebGL 2 core only; a persistent
   mapped ring (`glBufferStorage`) was measured and dropped for that reason. Vulkan copies the block into its per frame
-  dynamic offset ring.
+  dynamic offset ring. The layout opens with `PerDrawGeometryLayout` (model, inverse transpose, instance, skin / anim and
+  material data). A program whose two stages declare the `PER_DRAW_GEOMETRY_ONLY` define (the shadow depth shaders and
+  the forward pre-process pair) ends its block after that head, and `GpuProgram::m_perDrawDataSize` makes its draws fill
+  and upload only those bytes; every other program takes the whole layout.
 - **Timer queries** (`StartTimerQuery`/`EndTimerQuery`/`GetElapsedTime` for CPU/GPU profiling).
 
 #### Renderer global UBO layout
@@ -970,7 +973,7 @@ All bind at fixed slots (0-6 are the global engine buffers, 7 and up are pass sp
 | `GraphicConstantsGpuBuffer` | 1 | every pass (shadow distance, atlas size, IBL lod, cascades, specular AA amount and limit) |
 | `DirectionalLightBuffer` | 3 | forward pass |
 | `PointLightCache` / `SpotLightCache` | 4 / 5 | forward pass |
-| `PerDrawUboBuffer` | 2 | per-draw (model matrix etc., mirror in `perDrawDataInc.shader`); ends with `lightmapScaleOffset` and `lightmapParams` (x enabled, y intensity) |
+| `PerDrawUboBuffer` | 2 | per-draw (model matrix etc., mirror in `perDrawDataInc.shader`); geometry head first, ends with `lightmapScaleOffset` and `lightmapParams` (x enabled, y intensity) |
 | `DilatePassDataLayout` | 7 | outline/dilate pass |
 | `GammaTonemapFxaaPassDataLayout` | 7 | gamma/tonemap/fxaa pass |
 | `BloomPassDataLayout` | 7 | bloom glow pass and composite (glow pyramid) |

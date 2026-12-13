@@ -192,13 +192,38 @@ namespace ToolKit
    * Shader-side mirror lives in `Resources/Engine/Shaders/perDrawDataInc.shader`. Any field added
    * here must be added to that file in the same order or the layouts drift.
    */
+  /**
+   * Head of PerDrawUboLayout: the fields every program reads, depth only programs included. A program
+   * whose shaders declare PER_DRAW_GEOMETRY_ONLY ends its PerDrawData block after these, and only
+   * this many bytes are uploaded for its draws (GpuProgram::m_perDrawDataSize).
+   */
+  struct PerDrawGeometryLayout
+  {
+    Mat4 model;
+    Mat4 inverseTransposeModel;
+
+    /** .x = first instance in the instance table, .y = 1 when the draw is instanced.
+        The vertex shader then reads the model matrix of instance i from the instance
+        texture at (firstInstance + gl_InstanceID) instead of from this block. */
+    IVec4 instanceParams;
+
+    Vec4 keyFrameData;
+    Vec4 blendFrameData;
+    Vec4 skinParams;
+    /** .x = animationBlendFactor. Padded to vec4 for std140 alignment. */
+    Vec4 animBlendFactorAndPad;
+
+    /** 4 vec4 - MaterialCacheItem::Data is documented std140 layout. Depth passes read the alpha
+        and the alpha mask threshold from it. */
+    MaterialCacheItem::Data materialData;
+  };
+
   struct PerDrawUboLayout
   {
-    // Transform matrices - 6x64 = 384 bytes
-    Mat4 model;
+    PerDrawGeometryLayout geometry;
+
+    // Everything below is read by the shading programs only.
     Mat4 modelWithoutTranslate;
-    Mat4 inverseModel;
-    Mat4 inverseTransposeModel;
     Mat4 iblRotation;
     Mat4 iblSecondaryRotation;
 
@@ -206,11 +231,8 @@ namespace ToolKit
         16-byte boundary without an implicit gap. */
     Vec4 viewportSizeAndPad;
 
-    /** 24 vec4 - already std140-clean. */
+    /** 32 vec4 - already std140-clean. */
     DrawCommand drawCommand;
-
-    /** 4 vec4 - MaterialCacheItem::Data is documented std140 layout. */
-    MaterialCacheItem::Data materialData;
 
     /** 24 ints packed as 6 ivec4 - std140 would otherwise waste 12 bytes per int. */
     IVec4 activePointLightIndices[6];
@@ -218,22 +240,16 @@ namespace ToolKit
     /** .x = activePointLightCount, .y = activeSpotLightCount. */
     IVec4 lightCounts;
 
-    Vec4 keyFrameData;
-    Vec4 blendFrameData;
-    Vec4 skinParams;
-    /** .x = animationBlendFactor. Padded to vec4 for std140 alignment. */
-    Vec4 animBlendFactorAndPad;
-    /** .x = first instance in the instance table, .y = 1 when the draw is instanced.
-        The vertex shader then reads the model matrix of instance i from the instance
-        texture at (firstInstance + gl_InstanceID) instead of from this block. */
-    IVec4 instanceParams;
-
     /** xy scale, zw offset from the mesh's lightmap square into the atlas. See LightmapComponent. */
     Vec4 lightmapScaleOffset;
 
     /** x: 1 when the draw is lightmapped, y: intensity, zw: unused. */
     Vec4 lightmapParams;
   };
+
+  // std140 places every member of the GLSL block on a 16 byte line; the C++ mirror must not differ.
+  static_assert(sizeof(PerDrawGeometryLayout) % 16 == 0, "PerDrawGeometryLayout must end on a vec4 boundary");
+  static_assert(sizeof(PerDrawUboLayout) % 16 == 0, "PerDrawUboLayout must end on a vec4 boundary");
 
   typedef GpuBufferBase<PerDrawUboLayout> PerDrawUboBuffer;
 
@@ -671,7 +687,6 @@ namespace ToolKit
 
     // Transform matrices.
     Mat4 m_model;
-    Mat4 m_inverseModel;
     Mat4 m_inverseTransposeModel;
     Mat4 m_modelWithoutTranslate;
     Mat4 m_iblRotation;

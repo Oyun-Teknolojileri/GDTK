@@ -69,38 +69,49 @@ struct MaterialDataLayout
 	vec4 textureFlags;      // x=emissiveInUse, y=normalInUse, z=metallicRoughInUse, w=pad
 };
 
+// A program whose two stages declare PER_DRAW_GEOMETRY_ONLY (the depth passes) ends the block after
+// the geometry head, PerDrawGeometryLayout in Renderer.h, and its draws upload only that much. Such a
+// program must not include anything that reads the rest; the compile fails if it does.
+#ifndef PER_DRAW_GEOMETRY_ONLY
+#define PER_DRAW_GEOMETRY_ONLY 0
+#endif
+
 TK_UBO_BINDING(2) uniform PerDrawData
 {
+	// Geometry head, read by every program.
 	mat4 _model;
-	mat4 _modelWithoutTranslate;
-	mat4 _inverseModel;
 	mat4 _inverseTransposeModel;
-	mat4 _iblRotation;
-	mat4 _iblSecondaryRotation;
-
-	vec4 _viewportSizeAndPad;          // .xy = viewportSize
-
-	DrawCommandLayout _drawCommand;
-	MaterialDataLayout _materialData;
-
-	ivec4 _activePointLightIndices[6]; // 24 ints packed
-	ivec4 _activeSpotLightIndices[6];
-	ivec4 _lightCounts;                // .x = pointCount, .y = spotCount
-
-	vec4 _keyFrameData;
-	vec4 _blendFrameData;
-	vec4 _skinParams;
-	vec4 _animBlendFactorAndPad;       // .x = animationBlendFactor
 
 	// .x = first instance index in the instance texture, .y = 1 when the draw is instanced.
 	// Instanced vertex shaders read the model matrix of their own instance from there, so a
 	// batch of N objects becomes one draw call.
 	ivec4 _instanceParams;
 
+	vec4 _keyFrameData;
+	vec4 _blendFrameData;
+	vec4 _skinParams;
+	vec4 _animBlendFactorAndPad;       // .x = animationBlendFactor
+
+	MaterialDataLayout _materialData;
+
+#if !PER_DRAW_GEOMETRY_ONLY
+	mat4 _modelWithoutTranslate;
+	mat4 _iblRotation;
+	mat4 _iblSecondaryRotation;
+
+	vec4 _viewportSizeAndPad;          // .xy = viewportSize
+
+	DrawCommandLayout _drawCommand;
+
+	ivec4 _activePointLightIndices[6]; // 24 ints packed
+	ivec4 _activeSpotLightIndices[6];
+	ivec4 _lightCounts;                // .x = pointCount, .y = spotCount
+
 	// Baked lightmap. Scale and offset take the mesh's lightmap uv into the atlas;
 	// params .x = 1 when the draw is lightmapped, .y = intensity.
 	vec4 _lightmapScaleOffset;
 	vec4 _lightmapParams;
+#endif
 } perDraw;
 
 #endif // PER_DRAW_DATA

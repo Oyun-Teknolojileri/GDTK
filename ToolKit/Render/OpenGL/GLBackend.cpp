@@ -655,9 +655,9 @@ namespace ToolKit
       return;
     }
 
-    // The block layout is fixed, so every buffer is created at the size of the first one.
-    assert((m_perDrawDataSize == 0 || size == m_perDrawDataSize) && "Per draw block changed size.");
-    m_perDrawDataSize      = size;
+    // The size is the program's block: the whole layout or its geometry head. A buffer is shared by
+    // both kinds of program, so it is always created at the whole layout.
+    assert(size <= sizeof(PerDrawUboLayout) && "Per draw block larger than PerDrawUboLayout.");
 
     std::vector<uint>& set = m_perDrawBuffers[m_perDrawSet];
     if (m_perDrawNext == set.size())
@@ -665,7 +665,7 @@ namespace ToolKit
       GLuint buffer = 0;
       glGenBuffers(1, &buffer);
       glBindBuffer(GL_UNIFORM_BUFFER, buffer);
-      glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr) size, nullptr, GL_DYNAMIC_DRAW);
+      glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr) sizeof(PerDrawUboLayout), nullptr, GL_DYNAMIC_DRAW);
       set.push_back(buffer);
     }
 
@@ -1236,6 +1236,17 @@ namespace ToolKit
           continue;
 
         glUniformBlockBinding(pid, (GLuint) loc, b.slot);
+
+#ifndef NDEBUG
+        // The draws of this program upload m_perDrawDataSize bytes; a block that reads further
+        // would see what another draw left in the buffer.
+        if (b.slot == (int) ReservedUniformBufferSlots::PerDrawData)
+        {
+          GLint blockSize = 0;
+          glGetActiveUniformBlockiv(pid, (GLuint) loc, GL_UNIFORM_BLOCK_DATA_SIZE, &blockSize);
+          assert((size_t) blockSize <= program->m_perDrawDataSize && "PerDrawData block outgrows the upload.");
+        }
+#endif
 
         if (b.buffer && b.buffer->m_gpuData)
         {

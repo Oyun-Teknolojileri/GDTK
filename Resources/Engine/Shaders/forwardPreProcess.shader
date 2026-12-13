@@ -1,8 +1,8 @@
 <shader>
 	<type name = "fragmentShader" />
+	<define name = "PER_DRAW_GEOMETRY_ONLY" val="1" />
 	<include name = "vulkanCompatInc.shader" />
 	<include name = "materialCacheInc.shader" />
-	<include name = "drawDataInc.shader" />
 	<include name = "normalEncodingInc.shader" />
 	<define name = "DrawAlphaMasked" val="0,1" />
 	<texture slot = "0" name = "s_diffuseColor" />

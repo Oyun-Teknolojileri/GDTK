@@ -76,12 +76,31 @@ namespace ToolKit
   // GpuProgram
   //////////////////////////////////////////
 
-  GpuProgram::GpuProgram() {}
+  GpuProgram::GpuProgram() : m_perDrawDataSize(sizeof(PerDrawUboLayout)) {}
 
-  GpuProgram::GpuProgram(ShaderPtr vertex, ShaderPtr fragment)
+  GpuProgram::GpuProgram(ShaderPtr vertex, ShaderPtr fragment) : m_perDrawDataSize(sizeof(PerDrawUboLayout))
   {
     m_shaders.push_back(vertex);
     m_shaders.push_back(fragment);
+
+    // A depth only program declares PER_DRAW_GEOMETRY_ONLY in both stages, which ends its PerDrawData
+    // block after the geometry head. Both stages have to agree: GL refuses to link two different
+    // blocks, but Vulkan would not, and a stage reading past the head would see another draw's data.
+    const auto declaresGeometryOnly = [](const ShaderPtr& shader)
+    {
+      const ShaderDefineArray& defines = shader->m_defineArray;
+      return std::any_of(defines.begin(),
+                         defines.end(),
+                         [](const ShaderDefine& def) { return def.define == "PER_DRAW_GEOMETRY_ONLY"; });
+    };
+
+    const bool vertexGeometryOnly = vertex != nullptr && declaresGeometryOnly(vertex);
+    const bool fragGeometryOnly   = fragment != nullptr && declaresGeometryOnly(fragment);
+    assert(vertexGeometryOnly == fragGeometryOnly && "PER_DRAW_GEOMETRY_ONLY must be declared by both stages.");
+    if (vertexGeometryOnly && fragGeometryOnly)
+    {
+      m_perDrawDataSize = sizeof(PerDrawGeometryLayout);
+    }
 
     // Aggregate resource declarations from all stages, deduplicated by (type, slot, name).
     auto mergeResources = [this](const ShaderPtr& shader)

@@ -1,5 +1,6 @@
 <shader>
 	<type name = "vertexShader" />
+	<define name = "PER_DRAW_GEOMETRY_ONLY" val="1" />
 	<include name = "skinning.shader" />
 	<include name = "cameraDataInc.shader" />
 	<define name = "DrawAlphaMasked" val="0,1" />

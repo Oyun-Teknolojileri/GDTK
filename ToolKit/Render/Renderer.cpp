@@ -1433,8 +1433,7 @@ namespace ToolKit
   void Renderer::SetTransforms(const Mat4& model)
   {
     m_model                       = model;
-    m_inverseModel                = glm::inverse(model);
-    m_inverseTransposeModel       = glm::transpose(m_inverseModel);
+    m_inverseTransposeModel       = glm::transpose(glm::inverse(model));
 
     m_modelWithoutTranslate       = model;
     m_modelWithoutTranslate[0][3] = 0.0f;
@@ -1453,24 +1452,16 @@ namespace ToolKit
     static_assert(RHIConstants::MaxPointLightPerObject == 24, "PerDrawUboLayout assumes 24 point indices");
     static_assert(RHIConstants::MaxSpotLightPerObject == 24, "PerDrawUboLayout assumes 24 spot indices");
 
-    PerDrawUboLayout& ubo     = m_globalGpuBuffers->perDrawBuffer.m_data;
-    ubo.model                 = m_model;
-    ubo.modelWithoutTranslate = m_modelWithoutTranslate;
-    ubo.inverseModel          = m_inverseModel;
-    ubo.inverseTransposeModel = m_inverseTransposeModel;
-    ubo.iblRotation           = m_iblRotation;
-    ubo.iblSecondaryRotation  = m_secondaryIblRotation;
-    ubo.viewportSizeAndPad    = Vec4((float) m_viewportRect.x, (float) m_viewportRect.y, 0.0f, 0.0f);
-    ubo.drawCommand           = m_drawCommand;
-    ubo.materialData          = job.Material->GetCacheItem().data;
-
-    // Pack the 24 ints into 6 ivec4. std140 would otherwise grow each int to 16 bytes.
-    std::memcpy(ubo.activePointLightIndices, m_activePointLightIndices.data(), sizeof(int) * 24);
-    std::memcpy(ubo.activeSpotLightIndices, m_activeSpotLightIndices.data(), sizeof(int) * 24);
-    ubo.lightCounts   = IVec4(m_activePointLightCount, m_activeSpotLightCount, 0, 0);
+    PerDrawUboLayout& ubo           = m_globalGpuBuffers->perDrawBuffer.m_data;
+    PerDrawGeometryLayout& geometry = ubo.geometry;
+    geometry.model                  = m_model;
+    geometry.inverseTransposeModel  = m_inverseTransposeModel;
+    // Instance base for a batched draw. A non instanced draw leaves the flag at zero and the
+    // shader takes the model matrix from this block.
+    geometry.instanceParams         = IVec4((int) m_batchFirstInstance, m_batchInstanceCount > 0 ? 1 : 0, 0, 0);
 
     // Animation / skinning
-    Vec4 keyFrameData = Vec4(0.0f);
+    Vec4 keyFrameData               = Vec4(0.0f);
     if (job.animData.currentAnimation != nullptr)
     {
       keyFrameData = Vec4(job.animData.firstKeyFrame,
@@ -1478,9 +1469,9 @@ namespace ToolKit
                           job.animData.keyFrameInterpolationTime,
                           job.animData.keyFrameCount);
     }
-    ubo.keyFrameData    = keyFrameData;
+    geometry.keyFrameData = keyFrameData;
 
-    Vec4 blendFrameData = Vec4(0.0f);
+    Vec4 blendFrameData   = Vec4(0.0f);
     if (job.animData.blendAnimation != nullptr)
     {
       blendFrameData = Vec4(job.animData.blendFirstKeyFrame,
@@ -1488,9 +1479,9 @@ namespace ToolKit
                             job.animData.blendKeyFrameInterpolationTime,
                             job.animData.blendKeyFrameCount);
     }
-    ubo.blendFrameData = blendFrameData;
+    geometry.blendFrameData = blendFrameData;
 
-    Vec4 skinParams    = Vec4(0.0f);
+    Vec4 skinParams         = Vec4(0.0f);
     if (job.Mesh->IsSkinned())
     {
       const SkeletonPtr& skel = static_cast<const SkinMesh*>(job.Mesh)->m_skeleton;
@@ -1502,11 +1493,30 @@ namespace ToolKit
         skinParams       = Vec4(boneCount, 1.0f, isAnimated, hasBlend);
       }
     }
-    ubo.skinParams            = skinParams;
-    // Instance base for a batched draw. A non instanced draw leaves the flag at zero and the
-    // shader takes the model matrix from this block.
-    ubo.animBlendFactorAndPad = Vec4(job.animData.animationBlendFactor, 0.0f, 0.0f, 0.0f);
-    ubo.instanceParams        = IVec4((int) m_batchFirstInstance, m_batchInstanceCount > 0 ? 1 : 0, 0, 0);
+    geometry.skinParams            = skinParams;
+    geometry.animBlendFactorAndPad = Vec4(job.animData.animationBlendFactor, 0.0f, 0.0f, 0.0f);
+    geometry.materialData          = job.Material->GetCacheItem().data;
+
+    // A depth only program reads the geometry head alone, so neither the rest is filled nor sent.
+    // The block never goes through perDrawBuffer.Map: GL uploads it into a buffer of its own for this
+    // draw, Vulkan copies it into the per frame dynamic offset ring slot the descriptor set points at.
+    const size_t dataSize          = program->m_perDrawDataSize;
+    if (dataSize == sizeof(PerDrawGeometryLayout))
+    {
+      m_backend->SubmitPerDrawData(&ubo, dataSize);
+      return;
+    }
+
+    ubo.modelWithoutTranslate = m_modelWithoutTranslate;
+    ubo.iblRotation           = m_iblRotation;
+    ubo.iblSecondaryRotation  = m_secondaryIblRotation;
+    ubo.viewportSizeAndPad    = Vec4((float) m_viewportRect.x, (float) m_viewportRect.y, 0.0f, 0.0f);
+    ubo.drawCommand           = m_drawCommand;
+
+    // Pack the 24 ints into 6 ivec4. std140 would otherwise grow each int to 16 bytes.
+    std::memcpy(ubo.activePointLightIndices, m_activePointLightIndices.data(), sizeof(int) * 24);
+    std::memcpy(ubo.activeSpotLightIndices, m_activeSpotLightIndices.data(), sizeof(int) * 24);
+    ubo.lightCounts = IVec4(m_activePointLightCount, m_activeSpotLightCount, 0, 0);
 
     // A lightmapped job carries its rectangle in the atlas; SetDataTextures bound the atlas itself.
     if (job.Lightmap != nullptr && job.Lightmap->GetAtlasTexture() != nullptr)
@@ -1520,9 +1530,7 @@ namespace ToolKit
       ubo.lightmapParams      = Vec4(0.0f);
     }
 
-    // The block never goes through perDrawBuffer.Map: GL uploads it into a buffer of its own for this
-    // draw, Vulkan copies it into the per frame dynamic offset ring slot the descriptor set points at.
-    m_backend->SubmitPerDrawData(&ubo, sizeof(ubo));
+    m_backend->SubmitPerDrawData(&ubo, dataSize);
   }
 
   TexturePtr Renderer::GetDefaultTexture(int slot)
