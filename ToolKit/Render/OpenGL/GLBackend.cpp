@@ -22,6 +22,10 @@
 #include "UniformBuffer.h"
 #include "Util.h"
 
+#include <cstddef>
+#include <cstring>
+#include <vector>
+
 #include "DebugNew.h"
 
 #ifdef TK_WEB
@@ -168,6 +172,14 @@ namespace ToolKit
     GLuint vaoId       = 0;
     GLuint vboVertexId = 0;
     GLuint vboIndexId  = 0;
+
+    /**
+     * The same vertex buffer with only the position attribute enabled, for programs that read nothing
+     * else (shadow depth, see GLProgramData::positionOnly). The buffer stores the positions as one
+     * packed block ahead of the other attributes, so this layout fetches 12 bytes a vertex instead of a
+     * whole interleaved vertex. 0 for a skinned mesh, which keeps the interleaved layout.
+     */
+    GLuint vaoPositionId = 0;
   };
 
   struct GLUniformBufferData : GpuResourceData
@@ -177,8 +189,41 @@ namespace ToolKit
 
   struct GLProgramData : GpuResourceData
   {
-    GLuint programId = 0;
+    GLuint programId  = 0;
+
+    /** The program's only vertex input is vPosition at location 0; Draw binds the position only layout. */
+    bool positionOnly = false;
   };
+
+  /** True when the linked program reads no vertex attribute but vPosition (built ins aside). */
+  static bool ReadsPositionOnly(GLuint pid)
+  {
+    if (glGetAttribLocation(pid, "vPosition") != 0)
+    {
+      return false;
+    }
+
+    // Mesa lists gl_VertexID / gl_InstanceID among the active attributes; they are not vertex buffer
+    // inputs, so they do not count.
+    GLint attribCount = 0;
+    glGetProgramiv(pid, GL_ACTIVE_ATTRIBUTES, &attribCount);
+    int vertexInputs = 0;
+    for (GLint i = 0; i < attribCount; i++)
+    {
+      constexpr GLsizei NameLength = 64;
+      char name[NameLength]        = {};
+      GLsizei length               = 0;
+      GLint size                   = 0;
+      GLenum type                  = 0;
+      glGetActiveAttrib(pid, (GLuint) i, NameLength, &length, &size, &type, name);
+      if (std::strncmp(name, "gl_", 3) != 0)
+      {
+        vertexInputs++;
+      }
+    }
+
+    return vertexInputs == 1;
+  }
 
   struct GLShaderData : GpuResourceData
   {
@@ -747,7 +792,15 @@ namespace ToolKit
       return;
     }
 
-    BindVAO(meshGl->vaoId);
+    const GLProgramData* programGl = m_currentProgram != nullptr ? GetGLProgramData(m_currentProgram) : nullptr;
+    if (meshGl->vaoPositionId != 0 && programGl != nullptr && programGl->positionOnly)
+    {
+      BindVAO(meshGl->vaoPositionId);
+    }
+    else
+    {
+      BindVAO(meshGl->vaoId);
+    }
 
     // instanceCount above one is an instanced draw. The per instance data comes from a
     // texture fetched in the vertex shader, so the vertex input is untouched.
@@ -796,13 +849,17 @@ namespace ToolKit
       glGenVertexArrays(1, &glData->vaoId);
       BindVAO(glData->vaoId);
 
+      const GLsizei stride = (GLsizei) mesh->GetVertexSize();
+      const bool skinned   = mesh->m_vertexLayout == VertexLayout::SkinMesh;
+
       glGenBuffers(1, &glData->vboVertexId);
       glBindBuffer(GL_ARRAY_BUFFER, glData->vboVertexId);
-      glBufferData(GL_ARRAY_BUFFER, mesh->GetVertexSize() * vertexCount, vertexData, GL_STATIC_DRAW);
 
-      // --- Vertex attribute layout (baked into VAO) ---
-      if (mesh->m_vertexLayout == VertexLayout::SkinMesh)
+      // A skinned mesh stays interleaved: its depth programs read the bone pair as well.
+      if (skinned)
       {
+        glBufferData(GL_ARRAY_BUFFER, stride * vertexCount, vertexData, GL_STATIC_DRAW);
+
         GLuint offset = 0;
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(SkinVertex), (void*) (uintptr_t) offset);
@@ -822,37 +879,51 @@ namespace ToolKit
         glEnableVertexAttribArray(5);
         glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, sizeof(SkinVertex), (void*) (uintptr_t) offset);
       }
-      else if (mesh->m_vertexLayout == VertexLayout::LightmapMesh)
+      else
       {
-        // Vertex attributes 0..3, then the lightmap uv at 6. Locations 4 and 5 stay the skinning
-        // pair, unused here; a disabled attribute reads its constant default, which the vertex
-        // shader never looks at for a mesh that is not skinned.
-        const GLsizei stride = sizeof(LightmapVertex);
+        // Positions first, as one packed block, then the remaining attributes interleaved. Same size
+        // as the interleaved buffer; a program that reads only the position fetches the first block.
+        constexpr GLsizei PositionSize = sizeof(Vec3);
+        const GLsizei restStride       = stride - PositionSize;
+        const size_t restBase          = PositionSize * vertexCount;
+
+        std::vector<char> packed(stride * vertexCount);
+        const char* source = static_cast<const char*>(vertexData);
+        for (size_t i = 0; i < vertexCount; i++)
+        {
+          std::memcpy(&packed[PositionSize * i], source + stride * i, PositionSize);
+          std::memcpy(&packed[restBase + restStride * i], source + stride * i + PositionSize, restStride);
+        }
+        glBufferData(GL_ARRAY_BUFFER, packed.size(), packed.data(), GL_STATIC_DRAW);
+
+        const auto restOffset = [&](size_t vertexOffset) -> void*
+        { return (void*) (uintptr_t) (restBase + vertexOffset - PositionSize); };
+
         glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (void*) (uintptr_t) 0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, PositionSize, nullptr);
         glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (void*) (uintptr_t) 12);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, restStride, restOffset(offsetof(Vertex, norm)));
         glEnableVertexAttribArray(2);
-        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (void*) (uintptr_t) 24);
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, restStride, restOffset(offsetof(Vertex, tex)));
         glEnableVertexAttribArray(3);
-        glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, stride, (void*) (uintptr_t) 32);
-        glEnableVertexAttribArray(6);
-        glVertexAttribPointer(6, 2, GL_FLOAT, GL_FALSE, stride, (void*) (uintptr_t) 48);
-      }
-      else // VertexLayout::Mesh (default)
-      {
-        GLuint offset = 0;
+        glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, restStride, restOffset(offsetof(Vertex, tan)));
+
+        // The lightmap uv at 6. Locations 4 and 5 stay the skinning pair, unused here; a disabled
+        // attribute reads its constant default, which the vertex shader never looks at for a mesh that
+        // is not skinned.
+        if (mesh->m_vertexLayout == VertexLayout::LightmapMesh)
+        {
+          // LightmapVertex is not standard layout (it derives from Vertex), so its uv offset is the base size.
+          static_assert(sizeof(LightmapVertex) == sizeof(Vertex) + sizeof(Vec2), "lightmapUV follows the Vertex base");
+          glEnableVertexAttribArray(6);
+          glVertexAttribPointer(6, 2, GL_FLOAT, GL_FALSE, restStride, restOffset(sizeof(Vertex)));
+        }
+
+        glGenVertexArrays(1, &glData->vaoPositionId);
+        BindVAO(glData->vaoPositionId);
         glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*) (uintptr_t) offset);
-        offset += 3 * sizeof(float);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*) (uintptr_t) offset);
-        offset += 3 * sizeof(float);
-        glEnableVertexAttribArray(2);
-        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*) (uintptr_t) offset);
-        offset += 2 * sizeof(float);
-        glEnableVertexAttribArray(3);
-        glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*) (uintptr_t) offset);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, PositionSize, nullptr);
+        BindVAO(glData->vaoId);
       }
 
       // --- Index buffer ---
@@ -865,6 +936,14 @@ namespace ToolKit
                      mesh->m_clientSideIndices.data(),
                      GL_STATIC_DRAW);
         mesh->m_indexCount = (uint) mesh->m_clientSideIndices.size();
+
+        // The element buffer binding is VAO state.
+        if (glData->vaoPositionId != 0)
+        {
+          BindVAO(glData->vaoPositionId);
+          glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, glData->vboIndexId);
+          BindVAO(glData->vaoId);
+        }
       }
 
       mesh->m_vertexCount = (uint) vertexCount;
@@ -895,6 +974,12 @@ namespace ToolKit
     if (gl->vaoId)
     {
       glDeleteVertexArrays(1, &gl->vaoId);
+      BindVAO(0);
+    }
+
+    if (gl->vaoPositionId)
+    {
+      glDeleteVertexArrays(1, &gl->vaoPositionId);
       BindVAO(0);
     }
 
@@ -1207,6 +1292,12 @@ namespace ToolKit
       }
 
       program->m_gpuData = std::move(glData);
+    }
+
+    // A cached binary skips the link above, so the vertex inputs are read here, on both paths.
+    if (GLProgramData* data = GetGLProgramData(program))
+    {
+      data->positionOnly = ReadsPositionOnly(pid);
     }
 
     // Bind newly created program to set up samplers / UBO bindings.

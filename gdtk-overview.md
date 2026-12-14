@@ -1032,6 +1032,14 @@ Core API:
 - Capability queries: `GetMaxArrayTextureLayers`, `GetMaxTextureUnits`, `GetMaxFragmentSamplers`, `GetMaxTextureSize`
 - Texture mgmt: `CreateTexture`, `DestroyTexture`, `ApplyTextureSettings`, `GenerateMipmaps`, `UpdateTextureRegion`, `SetTextureMaxMipLevel`, `AllocateCubemapMipStorage`, `CopyCubemapFaceFromFramebuffer`, `SetTextureSwizzleAlpha`
 - Mesh mgmt: `CreateMesh`, `DestroyMesh`
+
+The GL backend stores a non skinned mesh's vertex buffer as one packed block of positions followed by the
+other attributes interleaved (same size as the interleaved layout), and gives it a second VAO that enables only
+location 0. `Draw` binds that VAO when the bound program's only vertex input is `vPosition`
+(`GLProgramData::positionOnly`, read after link and after a cached binary load, built ins such as `gl_InstanceID`
+excluded): the opaque shadow depth programs then fetch 12 bytes a vertex instead of 48 / 56. Skinned meshes stay
+interleaved. Measured on unity-horror-mantion: directional depth 5.97 -> 4.59 ms on a Radeon 660M, +1.7 % fps on
+the MT6855 phone, bit exact. Vulkan keeps its own interleaved layout.
 - Read back: `ReadPixels` (blocking) and `BeginReadPixels` / `EndReadPixels`, the polled pair the depth grid uses
 
 `ReadPixels` is the easy call and the wrong one whenever the data is not needed right away: it takes its pixels
@@ -1703,7 +1711,7 @@ when SSAO is off.
   and builds a `LightmapMesh` per submesh from the first entity's mesh.
 - **Vertex layout.** `VertexLayout::LightmapMesh` / `LightmapVertex` is `Vertex` plus a `Vec2` at
   offset 48 (stride 56), attribute location 6; Vulkan feeds a dummy location 6 to the other layouts.
-  The varying is `v_lightmapUV` at location 7 (TBN takes 4-6). The atlas is `s_lightmap`, sampler slot
+  The varying is `v_lightmapUV` at location 6 (the tangent and bitangent take 4 and 5). The atlas is `s_lightmap`, sampler slot
   17 - a unit number above 15 is fine for the same reason slot 16 is for the probe L1 pool.
 - **Jobs.** `RenderJob::Lightmap` is set by `CreateRenderJobs` for a non skinned entity whose component
   is ready, and the job draws the component's `LightmapMesh` instead of the submesh. Same positions,
