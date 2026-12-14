@@ -30,6 +30,7 @@
 #include "Plugin.h"
 #include "SDL.h"
 #include "Scene.h"
+#include "Stats.h"
 #include "ToolKit.h"
 #include "Types.h"
 #include "UIManager.h"
@@ -172,6 +173,11 @@ namespace ToolKit
 
     // ToolKit Init
     g_proxy->Init();
+
+    // The hierarchical profiler times every pass and draw scope. Nothing in a game reads it, and on a
+    // phone it is not free: reading the cycle counter traps into the kernel on some ARM devices, which
+    // cost 5 ms of a 60 ms frame on a Mali G71 phone. A game that wants it switches it back on.
+    Profiler::SetProfilerEnabled(false);
 
     // The game viewport covers the whole window, its content area is already in window coordinates.
     g_mouseLock = new SDLMouseLock(

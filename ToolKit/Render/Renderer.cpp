@@ -103,7 +103,6 @@ namespace ToolKit
   {
     m_uiCamera                      = MakeNewPtr<Camera>();
     m_oneColorAttachmentFramebuffer = MakeNewPtr<Framebuffer>("RendererOneColorFB");
-    m_copyFrameBuffer               = MakeNewPtr<Framebuffer>("RendererCopyFB");
     m_dummyDrawCube                 = MakeNewPtr<Cube>();
 
     m_gpuProgramManager             = new GpuProgramManager();
@@ -150,18 +149,18 @@ namespace ToolKit
     m_averageBlurMaterial           = nullptr;
     m_atlasBlurMaterial             = nullptr;
     m_atlasBlurQuads                = nullptr;
-    m_copyFrameBuffer               = nullptr;
-    m_copyMaterial                  = nullptr;
-    m_framebuffer                   = nullptr;
-    m_shadowAtlas                   = nullptr;
-    m_brdfLut                       = nullptr;
-    m_aoTexture                     = nullptr;
-    m_tempQuad                      = nullptr;
-    m_tempQuadMaterial              = nullptr;
-    m_dummyDrawCube                 = nullptr;
-    m_uiCamera                      = nullptr;
-    m_sky                           = nullptr;
-    m_currentProgram                = nullptr;
+    m_copyFrameBuffers.clear();
+    m_copyMaterial     = nullptr;
+    m_framebuffer      = nullptr;
+    m_shadowAtlas      = nullptr;
+    m_brdfLut          = nullptr;
+    m_aoTexture        = nullptr;
+    m_tempQuad         = nullptr;
+    m_tempQuadMaterial = nullptr;
+    m_dummyDrawCube    = nullptr;
+    m_uiCamera         = nullptr;
+    m_sky              = nullptr;
+    m_currentProgram   = nullptr;
 
     m_gaussianBlurBuffer.Destroy();
     m_gaussianBlurBufferInitialized = false;
@@ -675,11 +674,36 @@ namespace ToolKit
     assert(src->m_width == dst->m_width && src->m_height == dst->m_height && "Sizes of the textures are not the same.");
 
     FramebufferSettings copyBuffer = {src->m_width, src->m_height, false, false, dst->Settings().msaaCount};
-    m_copyFrameBuffer->ReconstructIfNeeded(copyBuffer);
+
+    FramebufferPtr copyFrameBuffer = nullptr;
+    for (const FramebufferPtr& candidate : m_copyFrameBuffers)
+    {
+      if (candidate->Initialized() && candidate->GetSettings() == copyBuffer)
+      {
+        copyFrameBuffer = candidate;
+        break;
+      }
+    }
+
+    if (copyFrameBuffer == nullptr)
+    {
+      if (m_copyFrameBuffers.size() < CopyFrameBufferCacheSize)
+      {
+        m_copyFrameBuffers.push_back(MakeNewPtr<Framebuffer>("RendererCopyFB"));
+        copyFrameBuffer = m_copyFrameBuffers.back();
+      }
+      else
+      {
+        copyFrameBuffer       = m_copyFrameBuffers[m_copyFrameBufferNext];
+        m_copyFrameBufferNext = (m_copyFrameBufferNext + 1) % CopyFrameBufferCacheSize;
+      }
+
+      copyFrameBuffer->ReconstructIfNeeded(copyBuffer);
+    }
 
     RenderTargetPtr rt = Cast<RenderTarget>(dst);
-    m_copyFrameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, rt);
-    SetFramebuffer(m_copyFrameBuffer, GraphicBitFields::None);
+    copyFrameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, rt);
+    SetFramebuffer(copyFrameBuffer, GraphicBitFields::None);
 
     // Render to texture
     if (m_copyMaterial == nullptr)

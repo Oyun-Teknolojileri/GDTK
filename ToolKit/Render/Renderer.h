@@ -751,13 +751,22 @@ namespace ToolKit
         ApplyGaussianBlurToArrayLayerSlots call. */
     MaterialPtr m_atlasBlurMaterial         = nullptr;
     ShadowAtlasBlurPassDataBuffer m_atlasBlurBuffer;
-    bool m_atlasBlurBufferInitialized       = false;
-    EntityPtr m_atlasBlurQuads              = nullptr;
-    QuadPtr m_tempQuad                      = nullptr;
-    MaterialPtr m_tempQuadMaterial          = nullptr;
+    bool m_atlasBlurBufferInitialized                = false;
+    EntityPtr m_atlasBlurQuads                       = nullptr;
+    QuadPtr m_tempQuad                               = nullptr;
+    MaterialPtr m_tempQuadMaterial                   = nullptr;
 
-    FramebufferPtr m_copyFrameBuffer        = nullptr;
-    MaterialPtr m_copyMaterial              = nullptr;
+    /**
+     * Framebuffers CopyTexture draws through, one per size and sample count. A frame copies at more
+     * than one size - the msaa resolve of the frame and of the half resolution normal and depth target
+     * are both copies on Mali - and a single framebuffer was torn down and created again for each of
+     * them, every frame. A handful of sizes is all a frame uses; past CopyFrameBufferCacheSize the
+     * oldest entry is rebuilt.
+     */
+    static constexpr size_t CopyFrameBufferCacheSize = 4;
+    std::vector<FramebufferPtr> m_copyFrameBuffers;
+    size_t m_copyFrameBufferNext = 0;
+    MaterialPtr m_copyMaterial   = nullptr;
 
     /** Passive pipeline state merged with each job's active state in Render(). Set by passes
      *  once per pass (or per group) instead of looping over every job. */

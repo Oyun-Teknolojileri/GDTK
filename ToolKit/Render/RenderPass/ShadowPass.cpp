@@ -17,6 +17,7 @@
 #include "RHI.h"
 #include "RenderSystem.h"
 #include "Scene.h"
+#include "SkeletonComponent.h"
 #include "Stats.h"
 #include "ToolKit.h"
 
@@ -97,7 +98,7 @@ namespace ToolKit
 
     m_shadowMatOrtho             = createShadowMaterialFn("orthogonalDepthVert.shader", "orthogonalDepthFrag.shader");
     m_shadowMatPersp             = createShadowMaterialFn("perspectiveDepthVert.shader", "perspectiveDepthFrag.shader");
-    m_shadowMatParaboloid = createShadowMaterialFn("paraboloidDepthVert.shader", "perspectiveDepthFrag.shader");
+    m_shadowMatParaboloid        = createShadowMaterialFn("paraboloidDepthVert.shader", "perspectiveDepthFrag.shader");
 
     // Pass-owned passive defaults. depthClampEnabled is refreshed per camera type before the
     // caster loop in RenderShadowCasters (true for directional, false otherwise).
@@ -412,10 +413,17 @@ namespace ToolKit
       m_dirtyCasterEntities.clear();
       for (const auto& [entity, slot] : m_casterRanges)
       {
-        if (entity->GetSpatialGeneration() != slot.generation ||
-            m_animatedCasterEntities.find(entity) != m_animatedCasterEntities.end())
+        if (entity->GetSpatialGeneration() != slot.generation)
         {
           m_dirtyCasterEntities.push_back(const_cast<Entity*>(entity));
+        }
+        else if (m_animatedCasterEntities.find(entity) != m_animatedCasterEntities.end())
+        {
+          // Only the pose moved: the jobs keep their meshes and materials, so the fields an
+          // animation changes are refreshed in place. Recreating the jobs instead would also undo
+          // the merge of skinned parts, which no longer matches the range and rebuilt every caster
+          // in the scene on every frame.
+          RefreshAnimatedCaster(const_cast<Entity*>(entity), slot);
         }
       }
 
@@ -454,8 +462,8 @@ namespace ToolKit
             m_shadowRenderData.jobs[slot.begin + k] = m_dirtyCasterJobs[job + k];
           }
 
-          slot.generation = entity->GetSpatialGeneration();
-          job += count;
+          slot.generation  = entity->GetSpatialGeneration();
+          job             += count;
         }
       }
 
@@ -491,9 +499,37 @@ namespace ToolKit
 
     RenderJobProcessor::CreateRenderJobs(m_shadowRenderData.jobs, entities);
     RenderJobProcessor::SeperateRenderData(m_shadowRenderData, true);
+    MergeSkinnedCasters();
 
     BuildShadowBatches();
     UpdateCasterRanges();
+  }
+
+  void ShadowPass::RefreshAnimatedCaster(Entity* entity, const CasterSlot& slot)
+  {
+    const Mat4 transform        = entity->m_node->GetTransform();
+    const BoundingBox box       = entity->GetBoundingBox(true);
+    const bool cullFlip         = entity->m_node->RequireCullFlip();
+
+    SkeletonComponent* skeleton = entity->GetComponentFast<SkeletonComponent>();
+    for (uint i = slot.begin; i < slot.end && i < (uint) m_shadowRenderData.jobs.size(); i++)
+    {
+      RenderJob& job      = m_shadowRenderData.jobs[i];
+      job.WorldTransform  = transform;
+      job.BoundingBox     = box;
+      job.requireCullFlip = cullFlip;
+      if (skeleton != nullptr)
+      {
+        job.animData = skeleton->GetAnimData();
+      }
+    }
+  }
+
+  void ShadowPass::MergeSkinnedCasters()
+  {
+    TK_PROFILE_FUNCTION();
+
+    RenderJobProcessor::MergeSkinnedDepthParts(m_shadowRenderData);
   }
 
   void ShadowPass::UpdateCasterRanges()
@@ -537,15 +573,15 @@ namespace ToolKit
 
     m_shadowBatches.clear();
 
-    RenderJobArray& jobs          = m_shadowRenderData.jobs;
-    const int opaqueBegin         = m_shadowRenderData.forwardOpaqueStartIndex;
-    const int maskedBegin         = m_shadowRenderData.forwardAlphaMaskedJobsStartIndex;
-    const int translucentBegin    = m_shadowRenderData.forwardTranslucentStartIndex;
+    RenderJobArray& jobs       = m_shadowRenderData.jobs;
+    const int opaqueBegin      = m_shadowRenderData.forwardOpaqueStartIndex;
+    const int maskedBegin      = m_shadowRenderData.forwardAlphaMaskedJobsStartIndex;
+    const int translucentBegin = m_shadowRenderData.forwardTranslucentStartIndex;
 
     // Equal casters have to become neighbours for a batch to be a contiguous range. Sorting
     // happens inside each partition so the opaque / masked split SeperateRenderData made is
     // preserved.
-    const auto batchLess = [](const RenderJob& a, const RenderJob& b) -> bool
+    const auto batchLess       = [](const RenderJob& a, const RenderJob& b) -> bool
     {
       if (a.Mesh != b.Mesh)
       {
@@ -570,7 +606,7 @@ namespace ToolKit
     std::sort(jobs.begin() + opaqueBegin, jobs.begin() + maskedBegin, batchLess);
     std::sort(jobs.begin() + maskedBegin, jobs.begin() + translucentBegin, batchLess);
 
-    const bool mayBatch = GetEngineSettings().m_graphics->GetInstancedBatchingVal();
+    const bool mayBatch   = GetEngineSettings().m_graphics->GetInstancedBatchingVal();
 
     const auto addBatches = [this, &jobs, mayBatch](int begin, int end, bool masked) -> void
     {
@@ -578,14 +614,14 @@ namespace ToolKit
       while (i < end)
       {
         ShadowBatch batch;
-        batch.mesh          = jobs[i].Mesh;
-        batch.material      = jobs[i].Material;
-        batch.masked        = masked;
-        batch.skinned       = jobs[i].Mesh->IsSkinned();
-        batch.firstJob      = i;
-        batch.bbox          = jobs[i].BoundingBox;
+        batch.mesh     = jobs[i].Mesh;
+        batch.material = jobs[i].Material;
+        batch.masked   = masked;
+        batch.skinned  = jobs[i].Mesh->IsSkinned();
+        batch.firstJob = i;
+        batch.bbox     = jobs[i].BoundingBox;
 
-        int j               = i + 1;
+        int j          = i + 1;
 
         // A skinned mesh carries its own skeleton, and an instanced draw applies one bone set to every
         // instance in it. Batching skinned casters therefore drew them with the pose of whichever one
@@ -614,8 +650,6 @@ namespace ToolKit
     addBatches(opaqueBegin, maskedBegin, false);
     addBatches(maskedBegin, translucentBegin, true);
 
-
-
     // Instance table: eight texels per job, the model matrix and its inverse transpose, in the
     // layout the shader include declares. The depth shaders only need the model matrix, but the
     // stride is shared with the forward pass so there is one layout to keep right.
@@ -627,9 +661,9 @@ namespace ToolKit
 
     for (int i = 0; i < jobCount; i++)
     {
-      const Mat4& m       = jobs[i].WorldTransform;
-      const Mat4 normal   = glm::transpose(glm::inverse(m));
-      float* out          = m_instanceData.data() + size_t(i) * InstanceTexelsPerItem * 4;
+      const Mat4& m     = jobs[i].WorldTransform;
+      const Mat4 normal = glm::transpose(glm::inverse(m));
+      float* out        = m_instanceData.data() + size_t(i) * InstanceTexelsPerItem * 4;
 
       for (int c = 0; c < 4; c++)
       {
@@ -821,7 +855,7 @@ namespace ToolKit
     // cascade only decides which of them it keeps. Rebuilding them here cost five full job
     // passes a frame (four directional cascades plus the spot) for data that does not
     // depend on the light.
-    Frustum frustum = ExtractFrustum(cullCamera->GetProjectViewMatrix(), false);
+    Frustum frustum                = ExtractFrustum(cullCamera->GetProjectViewMatrix(), false);
 
     // A directional light pancakes the casters that stand behind the shadow camera onto its near
     // plane, so they still cast a shadow. Culling them with the near plane throws away exactly those
@@ -1305,7 +1339,7 @@ namespace ToolKit
     const float maxShadowDistance = shadows->GetShadowMaxDistance();
     const float tanHalfFov        = glm::tan(glm::max(m_params.viewCamera->Fov() * 0.5f, 0.01f));
 
-    UVec2 viewSize = GetRenderer()->GetViewportSize();
+    UVec2 viewSize                = GetRenderer()->GetViewportSize();
     if (viewSize.x == 0 || viewSize.y == 0)
     {
       viewSize = UVec2(1280, 720);
@@ -1316,7 +1350,7 @@ namespace ToolKit
 
     // Closest a light is treated as being, so a camera sitting on a light's centre cannot divide the
     // score by zero.
-    constexpr float kScoreMinDistance = 0.25f;
+    constexpr float kScoreMinDistance    = 0.25f;
 
     struct LocalCandidate
     {
@@ -1338,17 +1372,17 @@ namespace ToolKit
 
       // Distance to the volume, not to the centre: a light whose centre sits behind the camera can still
       // cover the view, and a large radius reaches much closer than its centre suggests.
-      const float radius       = light->AffectDistance();
-      const Vec3 centre        = light->m_node->GetTranslation(TransformationSpace::TS_WORLD);
-      const float centreDist   = glm::distance(camPos, centre);
-      const float dist         = glm::max(centreDist - radius, 0.01f);
+      const float radius     = light->AffectDistance();
+      const Vec3 centre      = light->m_node->GetTranslation(TransformationSpace::TS_WORLD);
+      const float centreDist = glm::distance(camPos, centre);
+      const float dist       = glm::max(centreDist - radius, 0.01f);
       if (dist > maxShadowDistance)
       {
         continue;
       }
 
-      const float radiusPx = radius / (dist * tanHalfFov) * (float(viewSize.y) * 0.5f);
-      const float rawArea  = glm::pi<float>() * radiusPx * radiusPx;
+      const float radiusPx   = radius / (dist * tanHalfFov) * (float(viewSize.y) * 0.5f);
+      const float rawArea    = glm::pi<float>() * radiusPx * radiusPx;
 
       // Three quantities that answer different questions.
       // - area: how much of the screen the light covers, capped at the screen because past that it cannot
@@ -1361,17 +1395,17 @@ namespace ToolKit
       const float area       = glm::min(rawArea, screenArea);
       const float irradiance = glm::max(light->GetIntensityVal(), 1.0f) /
                                glm::max(centreDist * centreDist, kScoreMinDistance * kScoreMinDistance);
-      const float score      = glm::max(area * irradiance, 1.0f);
+      const float score = glm::max(area * irradiance, 1.0f);
 
       LocalCandidate candidate;
-      candidate.light = light;
+      candidate.light      = light;
 
       // Doubling steps. Finer ones were tried and made the flicker worse, not better: with four steps per
       // doubling two lights sitting a few percent apart swap places every time the camera drifts, and
       // since they compete for the last free slots the shadow moves between them. The coarse bucket
       // keeps a light where it is; the tie it leaves is settled once per placement by distance and id,
       // which does not move.
-      candidate.bucket = int(glm::floor(glm::log2(score)));
+      candidate.bucket     = int(glm::floor(glm::log2(score)));
       // Ranking inside a bucket needs something that does not saturate. The area does: a light the
       // camera stands inside covers the whole screen, and so do a dozen others around it, which left
       // the order to the light id. Distance to the volume separates them, quantised in powers of two so
@@ -1379,10 +1413,9 @@ namespace ToolKit
       // Quarter steps, not doubling: the lights that cover the whole screen are separated by how close
       // they are, and doubling put three of them seven units out into the same bucket, where the id
       // decided which one got the last free slots.
-      candidate.distBucket =
-          int(glm::floor(glm::log(glm::max(dist, 0.05f)) / glm::log(1.25f)));
-      candidate.tier = area >= screenArea * kQuarterAreaFraction ? ShadowAtlas::SlotSize::Quarter
-                                                                 : ShadowAtlas::SlotSize::Eighth;
+      candidate.distBucket = int(glm::floor(glm::log(glm::max(dist, 0.05f)) / glm::log(1.25f)));
+      candidate.tier =
+          area >= screenArea * kQuarterAreaFraction ? ShadowAtlas::SlotSize::Quarter : ShadowAtlas::SlotSize::Eighth;
       candidates.push_back(candidate);
     }
 
@@ -1412,7 +1445,7 @@ namespace ToolKit
 
     for (const LocalCandidate& candidate : candidates)
     {
-      Light* light = candidate.light;
+      Light* light     = candidate.light;
 
       // Six slots for a cube light, two for a paraboloid one. Either way they have to be one run,
       // because the shader finds a face or a hemisphere by stepping the slot grid from the first.
@@ -1424,11 +1457,9 @@ namespace ToolKit
       int indices[6]                   = {-1, -1, -1, -1, -1, -1};
       bool placed                      = false;
 
-      const auto previous = previousPlacement.find(id);
-      const auto floorTier = [](ShadowAtlas::SlotSize tier) -> ShadowAtlas::SlotSize
-      {
-        return tier == ShadowAtlas::SlotSize::Quarter ? ShadowAtlas::SlotSize::Eighth : tier;
-      };
+      const auto previous              = previousPlacement.find(id);
+      const auto floorTier             = [](ShadowAtlas::SlotSize tier) -> ShadowAtlas::SlotSize
+      { return tier == ShadowAtlas::SlotSize::Quarter ? ShadowAtlas::SlotSize::Eighth : tier; };
 
       // Same tier as last frame: take the exact slots back when they are still free and, for a light
       // that needs a run of slots, when they are still one run. A record that is not a run can only come

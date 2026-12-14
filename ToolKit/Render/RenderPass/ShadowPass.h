@@ -61,6 +61,14 @@ namespace ToolKit
     /** Sorts the caster jobs into batches, packs the instance table and uploads it. */
     void BuildShadowBatches();
 
+    /**
+     * Replaces the opaque parts of each skinned caster with one job that draws them all, through
+     * SkinMesh::GetMergedParts. A depth only draw reads no material, so the parts of a character that
+     * share a cull mode draw the same shadow as one draw as they do as a dozen. Skinned casters are
+     * never instanced, so before this a character cost every shadow map one draw per part.
+     */
+    void MergeSkinnedCasters();
+
     /** Rebuilds m_casterRanges from the current job order. Called after the batch sort, which
      *  reorders the jobs and would otherwise leave the ranges pointing at the wrong ones. */
     void UpdateCasterRanges();
@@ -110,12 +118,12 @@ namespace ToolKit
     ShadowPassParams m_params;
 
    private:
-    MaterialPtr m_shadowMatOrtho = nullptr;
-    MaterialPtr m_shadowMatPersp = nullptr;
+    MaterialPtr m_shadowMatOrtho        = nullptr;
+    MaterialPtr m_shadowMatPersp        = nullptr;
 
     /** Point lights project each hemisphere onto a paraboloid, two maps instead of six cube faces.
      *  The projection cannot be a matrix, so it lives in its own vertex shader. */
-    MaterialPtr m_shadowMatParaboloid = nullptr;
+    MaterialPtr m_shadowMatParaboloid   = nullptr;
 
     /** Turns the shadow camera around for the second hemisphere of a point light: half a turn about Y.
      *  (w, x, y, z) = (0, 0, 1, 0). */
@@ -123,9 +131,9 @@ namespace ToolKit
 
     /** The depth program without the instance table. Used on the frames where instanced batching is
      *  switched off, where every caster is one draw and reads the per draw block again. */
-    GpuProgramPtr m_plainProgram = nullptr;
+    GpuProgramPtr m_plainProgram        = nullptr;
 
-    Vec4 m_shadowClearColor      = Vec4(1.0f);
+    Vec4 m_shadowClearColor             = Vec4(1.0f);
 
     /** Per-layer framebuffers for the main atlas render path. Each pinned to one atlas layer +
      *  the shared depth attachment. Replaces the old "one framebuffer + repeated
@@ -171,6 +179,7 @@ namespace ToolKit
       int slotIndices[6]         = {-1, -1, -1, -1, -1, -1};
       int count                  = 0;
     };
+
     std::unordered_map<uint64, PlacedLight> m_placedLights;
 
     /** Cached list of shadow casting lights with valid atlas slots, sorted by first atlas layer. */
@@ -195,7 +204,14 @@ namespace ToolKit
       uint begin        = 0;
       uint end          = 0;
     };
+
     std::unordered_map<const Entity*, CasterSlot> m_casterRanges;
+
+    /**
+     * Writes the fields an animation changes (transform, bounds, winding, pose) into the jobs of an
+     * animated caster whose meshes and materials did not change, keeping its range as it is.
+     */
+    void RefreshAnimatedCaster(Entity* entity, const CasterSlot& slot);
 
     /// Scratch jobs for the casters that changed since the last frame.
     RenderJobArray m_dirtyCasterJobs;
@@ -250,14 +266,14 @@ namespace ToolKit
     /** First instance of each table segment, followed by the end of the last one. A frame fits one
      *  segment unless its views outgrow the largest texture the device can create. */
     std::vector<int> m_segmentStarts;
-    int m_uploadedSegment          = -1;
+    int m_uploadedSegment                      = -1;
 
     /** The instance table the shadow programs read, holding the segment last uploaded. */
-    DataTexturePtr m_instanceTable = nullptr;
+    DataTexturePtr m_instanceTable             = nullptr;
 
     /** Must match INSTANCE_TEX_WIDTH and INSTANCE_TEXELS_PER_ITEM in instanceDataInc.shader. */
-    static constexpr int InstanceTexWidth       = 256;
-    static constexpr int InstanceTexelsPerItem  = 8;
+    static constexpr int InstanceTexWidth      = 256;
+    static constexpr int InstanceTexelsPerItem = 8;
 
     /** Rotations for each face of a cubemap used for point light shadows. */
     Quaternion m_cubeMapRotations[6];

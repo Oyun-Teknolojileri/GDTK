@@ -149,7 +149,10 @@ one does not restart it, which is what makes the number positive). The GPU span 
 without the extension leaves the value at its 1 ms floor, so a device that cannot answer reads as
 1.00 ms rather than as a plausible wrong number. `Pass::PreRender/PostRender` also open a
 `Profiler` scope named after the pass, next to the GPU debug group of the same name, so the
-hierarchical profiler in `Stats.h` reports a per-pass breakdown.
+hierarchical profiler in `Stats.h` reports a per-pass breakdown. The game template switches the
+profiler off after `Main::Init` (`Profiler::SetProfilerEnabled(false)`): nothing in a game reads it, and
+reading the cycle counter traps into the kernel on some ARM devices, which cost 5 ms of a 60 ms frame on
+a Mali G71 phone.
 
 The cpu side of that breakdown says where time is spent *submitting*, which is not where the gpu spends
 it: a pass that costs 6 ms of gpu shows up as a fraction of a millisecond of submit time and one long
@@ -290,6 +293,9 @@ Two invariants hold that path together:
   time - so a key over the sources alone merges every variant of a pair into one program. On a device
   that handed the instanced draws the per object program, which made the instanced objects collapse
   onto the origin and flicker.
+  The key is built from `Shader::SourceHash()`, an FNV-1a of the source cached on the shader until the
+  source changes, so a lookup no longer hashes both full sources: `CreateProgram` runs for every draw
+  that resolves its program, and the hashing alone was a tenth of the main thread on a Mali phone.
 
 **Precision is stated, not inherited.** GLSL ES defaults a sampler to `lowp`, and a `lowp` fetch does not
 return what the texture holds: it comes back rounded to about eleven bits, which is half float on a desktop
@@ -887,7 +893,12 @@ Directional lights reach everything from any position and skip the neighbourhood
 `ShadowPass` keeps its caster jobs too (`m_casterVersion`, `m_casterLightSignature`). Building them
 walks every entity in the scene and measured 2.8 ms a frame, so they are rebuilt only when the
 scene version moves, the light set changes, or the render path sets `ShadowPassParams::castersDirty`
-on a frame where an entity's geometry changed.
+on a frame where an entity's geometry changed. Showing or hiding an entity bumps the scene version
+(`Entity::ParameterEventConstructor`), otherwise a hidden entity kept casting. An animated caster whose
+spatial generation did not move only gets its transform, bounds and pose refreshed in place
+(`RefreshAnimatedCaster`). On a full rebuild the opaque parts of each skinned caster that cull alike are
+merged into one job (`RenderJobProcessor::MergeSkinnedDepthParts`, drawing `SkinMesh::GetMergedParts`):
+a depth draw reads nothing else from an opaque material, and skinned casters are never instanced.
 
 Each frame `ShadowPass::CullShadowViews` culls the casters of every shadow map (each cascade, point
 light map and spot) before the atlas pass opens, in the order `RenderShadowMaps` draws them, and packs
@@ -979,7 +990,7 @@ Heavyweight class that drives the GPU. Key responsibilities:
 - **Camera binding** (`SetCamera`) — also caches the `CameraCacheItem` and computes view/projection/inverse on the GPU side.
 - **Light binding** (`SetLights`, `SetDirectionalLights`) — point + spot bound per-object via index lists, directional lights set once per pass.
 - **Material/program binding** (`SetMaterial`, `BindProgramOfMaterial`).
-- **Framebuffer ops** (`SetFramebuffer`, `ResolveFramebuffer` for MSAA, `CopyFrameBuffer`, `CopyTexture`).
+- **Framebuffer ops** (`SetFramebuffer`, `ResolveFramebuffer` for MSAA, `CopyFrameBuffer`, `CopyTexture`). `CopyTexture` draws through a small cache of framebuffers keyed by size and sample count (`m_copyFrameBuffers`); one shared framebuffer was rebuilt for every differently sized copy of a frame.
 - **Draw** (`Render(job)`, `Render(jobs)`, `RenderWithProgramFromMaterial`).
 - **Cubemap utilities** (`GenerateCubemapFrom2DTexture`, `GenerateEquiRectengularProjection`, `CopyCubeMapToMipLevel`, `GenerateSpecularEnvMap`, `GenerateDiffuseEnvMap`, `RenderToCubeMap`).
 - **Gaussian blur helpers** (`ApplyGaussianBlur`; `ApplyGaussianBlurToArrayLayerSlots` for the shadow atlas: every slot of one layer in one horizontal and one vertical draw, a quad per slot placed from a UBO rect array and clamped to its own slot, the VSM blur tap count folded into one binomial kernel with bilinear tap pairs; `shadowAtlasBlurVert/Frag.shader`).

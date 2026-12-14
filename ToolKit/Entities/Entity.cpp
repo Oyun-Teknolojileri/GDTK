@@ -186,7 +186,23 @@ namespace ToolKit
     TransformLock_Define(false, EntityCategory.Name, EntityCategory.Priority, true, true);
   }
 
-  void Entity::ParameterEventConstructor() { Super::ParameterEventConstructor(); }
+  void Entity::ParameterEventConstructor()
+  {
+    Super::ParameterEventConstructor();
+
+    // Showing or hiding an entity changes which render jobs the scene makes, for this entity and,
+    // through IsVisible, for every entity under it. Passes that keep their jobs between frames (the
+    // shadow casters) only rebuild on a scene version change, so a hidden entity went on casting
+    // a shadow.
+    ParamVisible().m_onValueChangedFn.push_back(
+        [this](Value& oldVal, Value& newVal) -> void
+        {
+          if (ScenePtr scene = m_scene.lock())
+          {
+            scene->BumpCacheVersion();
+          }
+        });
+  }
 
   void Entity::WeakCopy(Entity* other, bool copyComponents) const
   {

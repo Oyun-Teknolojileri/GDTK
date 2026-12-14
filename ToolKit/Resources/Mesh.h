@@ -402,6 +402,22 @@ namespace ToolKit
     /** Calculates object space bounding box of the mesh without any skinning applied. */
     void CalculateAABB() override;
 
+    /**
+     * One mesh holding the given parts of this mesh's hierarchy in a single vertex and index buffer,
+     * for the passes that draw depth only.
+     *
+     * A character is usually a skinned mesh of a dozen parts, one per material, and every part is a
+     * draw of its own in every pass. A depth only pass reads none of the materials, so the parts that
+     * draw alike there can go out as one draw. The merged mesh shares this mesh's skeleton, so the
+     * skinning is identical to drawing the parts one by one.
+     *
+     * Built on the first request and owned by this mesh, which releases it in UnInit.
+     * @param parts Meshes out of GetAllMeshes(), in the order their triangles are wanted.
+     * @return The merged mesh, or nullptr when a part does not belong to this mesh or has no client
+     * side data to merge.
+     */
+    SkinMesh* GetMergedParts(const MeshRawPtrArray& parts);
+
    protected:
     XmlNode* DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent) override;
 
@@ -426,6 +442,10 @@ namespace ToolKit
     SkeletonPtr m_skeleton;                       //!< Pointer to the skeleton associated with this mesh.
     bool m_bindPoseAABBCalculated = false;        //!< Flag indicating if the bind pose AABB has been calculated.
     BoundingBox m_bindPoseAABB;                   //!< The AABB of the mesh in its bind pose.
+
+   private:
+    /** GetMergedParts cache: the parts a merged mesh was built from, and the mesh. */
+    std::vector<std::pair<MeshRawPtrArray, SkinMeshPtr>> m_mergedParts;
   };
 
   /**

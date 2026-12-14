@@ -239,6 +239,16 @@ namespace ToolKit
     static void SortByMaterial(RenderData& renderData);
 
     /**
+     * For depth only passes: the opaque jobs of one skinned entity that cull alike are replaced by a
+     * single job drawing a mesh that holds all of them (SkinMesh::GetMergedParts). A depth only draw
+     * reads nothing from an opaque material but its cull mode, and skinned parts are never instanced,
+     * so a character of a dozen parts cost every shadow map a dozen draws.
+     * @param renderData is separated render data; its opaque range shrinks and the later partition
+     * indices move with it.
+     */
+    static void MergeSkinnedDepthParts(RenderData& renderData);
+
+    /**
      * Calculates the standard deviation and mean of the given RenderJobArray
      * based on world position of the RenderJobs.
      * @param rjVec is array containing jobs.

@@ -27,24 +27,37 @@ namespace ToolKit
      * of a shader pair the same key, and a program built for one variant came back for all of them.
      * On the device that is how the instanced draws ended up with the per object program, which made
      * the instanced objects collapse onto the origin and flicker.
+     *
+     * The sources enter through their cached hashes (Shader::SourceHash) rather than their text. The
+     * lookup runs for every pass and for many draws of a frame, and walking both sources each time
+     * cost 6.5 ms of a 60 ms frame on a Mali G71 phone.
      */
-    uint64 HashProgramSource(const String& vertexSource,
+    uint64 HashProgramSource(const Shader& vertexShader,
                              const String& vertexVariant,
-                             const String& fragmentSource,
+                             const Shader& fragmentShader,
                              const String& fragmentVariant)
     {
       constexpr uint64 offset = 14695981039346656037ull;
       constexpr uint64 prime  = 1099511628211ull;
 
-      uint64 hash = offset;
-      for (const String* text : {&vertexSource, &vertexVariant, &fragmentSource, &fragmentVariant})
+      uint64 hash             = offset;
+      const auto mixBytes     = [&hash, prime](const void* data, size_t size)
       {
-        for (const char character : *text)
+        const unsigned char* bytes = (const unsigned char*) data;
+        for (size_t i = 0; i < size; i++)
         {
-          hash ^= (uint64) (unsigned char) character;
+          hash ^= (uint64) bytes[i];
           hash *= prime;
         }
-      }
+      };
+
+      const uint64 vertexSource   = vertexShader.SourceHash();
+      const uint64 fragmentSource = fragmentShader.SourceHash();
+
+      mixBytes(&vertexSource, sizeof(vertexSource));
+      mixBytes(vertexVariant.data(), vertexVariant.size());
+      mixBytes(&fragmentSource, sizeof(fragmentSource));
+      mixBytes(fragmentVariant.data(), fragmentVariant.size());
       return hash;
     }
 
@@ -73,6 +86,7 @@ namespace ToolKit
       }
     }
   } // namespace
+
   // GpuProgram
   //////////////////////////////////////////
 
@@ -195,10 +209,8 @@ namespace ToolKit
 
     if (useProgramCache)
     {
-      sourceHash = HashProgramSource(vertexShader->m_source,
-                                     vertexShader->VariantKey(),
-                                     fragmentShader->m_source,
-                                     fragmentShader->VariantKey());
+      sourceHash =
+          HashProgramSource(*vertexShader, vertexShader->VariantKey(), *fragmentShader, fragmentShader->VariantKey());
 
       const auto cached = m_programsBySourceHash.find(sourceHash);
       if (cached != m_programsBySourceHash.end())
@@ -323,8 +335,8 @@ namespace ToolKit
         m_programsBySourceHash[sourceHash] = program;
       }
 
-      auto key = std::array<ObjectId, TKGpuPipelineStages> {(ObjectId) (uintptr_t) vertexShader->m_gpuData.get(),
-                                                            (ObjectId) (uintptr_t) fragmentShader->m_gpuData.get()};
+      auto key        = std::array<ObjectId, TKGpuPipelineStages> {(ObjectId) (uintptr_t) vertexShader->m_gpuData.get(),
+                                                                   (ObjectId) (uintptr_t) fragmentShader->m_gpuData.get()};
       m_programs[key] = program;
       return m_programs[key];
     }

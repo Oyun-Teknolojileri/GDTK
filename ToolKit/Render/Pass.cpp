@@ -15,6 +15,7 @@
 #include "Material.h"
 #include "MathUtil.h"
 #include "Mesh.h"
+#include "MeshComponent.h"
 #include "Renderer.h"
 #include "Scene.h"
 #include "Shader.h"
@@ -343,6 +344,127 @@ namespace ToolKit
                       }
                     }
                   });
+  }
+
+  void RenderJobProcessor::MergeSkinnedDepthParts(RenderData& renderData)
+  {
+    TK_PROFILE_FUNCTION();
+
+    RenderJobArray& jobs = renderData.jobs;
+    const int begin      = renderData.forwardOpaqueStartIndex;
+    const int end        = renderData.forwardAlphaMaskedJobsStartIndex;
+    if (begin < 0 || end <= begin || end > (int) jobs.size())
+    {
+      return;
+    }
+
+    // The parts that may share a draw: same entity, same skinned mesh, and the same cull mode and
+    // winding, which are the only things a depth draw takes from the material of an opaque part.
+    struct Group
+    {
+      Entity* entity   = nullptr;
+      SkinMesh* root   = nullptr;
+      CullingType cull = CullingType::Back;
+      bool flip        = false;
+      IntArray jobIndices;
+      MeshRawPtrArray parts;
+    };
+
+    std::vector<Group> groups;
+    for (int i = begin; i < end; i++)
+    {
+      const RenderJob& job = jobs[i];
+      if (job.Entity == nullptr || job.Mesh == nullptr || job.Material == nullptr || !job.Mesh->IsSkinned())
+      {
+        continue;
+      }
+
+      MeshComponent* meshComp = job.Entity->GetComponentFast<MeshComponent>();
+      if (meshComp == nullptr || meshComp->GetMeshVal() == nullptr || !meshComp->GetMeshVal()->IsSkinned())
+      {
+        continue;
+      }
+
+      SkinMesh* root = static_cast<SkinMesh*>(meshComp->GetMeshVal().get());
+      Group* group   = nullptr;
+      for (Group& candidate : groups)
+      {
+        if (candidate.entity == job.Entity && candidate.root == root && candidate.cull == job.Material->cullMode &&
+            candidate.flip == job.requireCullFlip)
+        {
+          group = &candidate;
+          break;
+        }
+      }
+
+      if (group == nullptr)
+      {
+        groups.push_back({job.Entity, root, job.Material->cullMode, job.requireCullFlip, {}, {}});
+        group = &groups.back();
+      }
+
+      group->jobIndices.push_back(i);
+      group->parts.push_back(job.Mesh);
+    }
+
+    std::vector<bool> drop(jobs.size(), false);
+    RenderJobArray mergedJobs;
+    for (Group& group : groups)
+    {
+      if (group.jobIndices.size() < 2)
+      {
+        continue;
+      }
+
+      SkinMesh* merged = group.root->GetMergedParts(group.parts);
+      if (merged == nullptr)
+      {
+        continue;
+      }
+
+      // The first part stands for the group: its material carries the cull mode the group shares,
+      // and every part of an entity has the same transform, bounds and animation.
+      RenderJob job = jobs[group.jobIndices.front()];
+      job.Mesh      = merged;
+      mergedJobs.push_back(job);
+
+      for (int index : group.jobIndices)
+      {
+        drop[index] = true;
+      }
+    }
+
+    if (mergedJobs.empty())
+    {
+      return;
+    }
+
+    RenderJobArray rebuilt;
+    rebuilt.reserve(jobs.size());
+    for (int i = 0; i < end; i++)
+    {
+      if (!drop[i])
+      {
+        rebuilt.push_back(std::move(jobs[i]));
+      }
+    }
+
+    for (RenderJob& job : mergedJobs)
+    {
+      rebuilt.push_back(std::move(job));
+    }
+
+    const int newEnd = (int) rebuilt.size();
+    for (int i = end; i < (int) jobs.size(); i++)
+    {
+      rebuilt.push_back(std::move(jobs[i]));
+    }
+
+    jobs.swap(rebuilt);
+
+    const int delta                              = newEnd - end;
+    renderData.forwardAlphaMaskedJobsStartIndex += delta;
+    renderData.forwardTranslucentStartIndex     += delta;
   }
 
   void RenderJobProcessor::CreateRenderJobs(RenderJobArray& jobArray, EntityPtr entity)

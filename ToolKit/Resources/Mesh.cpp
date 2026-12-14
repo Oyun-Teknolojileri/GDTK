@@ -25,6 +25,8 @@
 #include "Util.h"
 #include "utilities/base64.h"
 
+#include <algorithm>
+
 #include "DebugNew.h"
 
 static constexpr bool SERIALIZE_MESH_AS_BINARY = true;
@@ -566,7 +568,7 @@ namespace ToolKit
       String path = Resource::DeserializeRef<Material>(node);
       if (path.length() > 0)
       {
-        String matFile = MaterialPath(path);
+        String matFile   = MaterialPath(path);
         mesh->m_material = GetMaterialManager()->Create<Material>(matFile);
       }
 
@@ -771,7 +773,93 @@ namespace ToolKit
     Mesh::Init(false);
   }
 
-  void SkinMesh::UnInit() { Mesh::UnInit(); }
+  void SkinMesh::UnInit()
+  {
+    // The merged meshes point into the parts this releases.
+    m_mergedParts.clear();
+    Mesh::UnInit();
+  }
+
+  SkinMesh* SkinMesh::GetMergedParts(const MeshRawPtrArray& parts)
+  {
+    if (parts.empty() || m_skeleton == nullptr)
+    {
+      return nullptr;
+    }
+
+    for (const auto& [key, merged] : m_mergedParts)
+    {
+      if (key == parts)
+      {
+        return merged.get();
+      }
+    }
+
+    const MeshRawPtrArray& owned = GetAllMeshes();
+    size_t vertexCount           = 0;
+    size_t indexCount            = 0;
+    for (Mesh* part : parts)
+    {
+      if (part == nullptr || !part->IsSkinned() || std::find(owned.begin(), owned.end(), part) == owned.end())
+      {
+        return nullptr;
+      }
+
+      const SkinMesh* skinPart = static_cast<const SkinMesh*>(part);
+      if (skinPart->m_clientSideVertices.empty())
+      {
+        return nullptr;
+      }
+
+      vertexCount += skinPart->m_clientSideVertices.size();
+      indexCount  += skinPart->m_clientSideIndices.empty() ? skinPart->m_clientSideVertices.size()
+                                                           : skinPart->m_clientSideIndices.size();
+    }
+
+    SkinMeshPtr merged = MakeNewPtr<SkinMesh>();
+    merged->m_skeleton = m_skeleton;
+    merged->m_clientSideVertices.reserve(vertexCount);
+    merged->m_clientSideIndices.reserve(indexCount);
+
+    BoundingBox bounds;
+    for (Mesh* part : parts)
+    {
+      const SkinMesh* skinPart = static_cast<const SkinMesh*>(part);
+      const uint base          = (uint) merged->m_clientSideVertices.size();
+
+      merged->m_clientSideVertices.insert(merged->m_clientSideVertices.end(),
+                                          skinPart->m_clientSideVertices.begin(),
+                                          skinPart->m_clientSideVertices.end());
+
+      // A part without an index buffer draws its vertices in order, which is what these indices say.
+      if (skinPart->m_clientSideIndices.empty())
+      {
+        for (uint i = 0; i < (uint) skinPart->m_clientSideVertices.size(); i++)
+        {
+          merged->m_clientSideIndices.push_back(base + i);
+        }
+      }
+      else
+      {
+        for (uint index : skinPart->m_clientSideIndices)
+        {
+          merged->m_clientSideIndices.push_back(base + index);
+        }
+      }
+
+      bounds.UpdateBoundary(skinPart->m_boundingBox.min);
+      bounds.UpdateBoundary(skinPart->m_boundingBox.max);
+    }
+
+    merged->m_vertexCount = (uint) merged->m_clientSideVertices.size();
+    merged->m_indexCount  = (uint) merged->m_clientSideIndices.size();
+    merged->m_boundingBox = bounds;
+    merged->m_loaded      = true;
+    merged->Init();
+
+    m_mergedParts.push_back({parts, merged});
+    return merged.get();
+  }
 
   void SkinMesh::Load()
   {

@@ -102,6 +102,17 @@ namespace ToolKit
     String VariantKey() const;
 
     /**
+     * FNV-1a hash of m_source, computed once and kept until the source changes. The program cache
+     * asks for it on every program lookup, and hashing the whole text there - tens of kilobytes for
+     * the forward shader, byte by byte - was a tenth of a phone's frame.
+     *
+     * The source is only written while the shader is loaded, and every such write drops the cached
+     * value. The length is checked as well, so a caller that edits the public m_source directly still
+     * gets a fresh hash unless the edit keeps the length.
+     */
+    uint64 SourceHash() const;
+
+    /**
      * Compiles the selected variant, if it is not compiled yet. The device build compiles the
      * variants a program asks for instead of the whole combination set, so a program cache miss
      * brings in exactly one.
@@ -172,6 +183,10 @@ namespace ToolKit
      * program for a given define combination in the string. Key format: DefineName:Value|DefineName:Value ...
      */
     std::unordered_map<String, GpuResourceDataPtr> m_shaderVariantMap;
+
+    /** SourceHash() cache: the hash and the source length it was taken at, or npos when stale. */
+    mutable uint64 m_sourceHash       = 0;
+    mutable size_t m_sourceHashLength = String::npos;
 
     /** Current define value pairs in an array. */
     ShaderDefineCombinaton m_currentDefineValues;

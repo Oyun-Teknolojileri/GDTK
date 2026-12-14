@@ -280,6 +280,7 @@ namespace ToolKit
     if (flushClientSideArray && m_defineArray.empty())
     {
       m_source.clear();
+      m_sourceHashLength = String::npos;
     }
 
     m_initiated = true;
@@ -320,6 +321,28 @@ namespace ToolKit
   {
     // Shaders are created from code. So don't get saved.
     m_dirty = false;
+  }
+
+  uint64 Shader::SourceHash() const
+  {
+    if (m_sourceHashLength == m_source.size())
+    {
+      return m_sourceHash;
+    }
+
+    constexpr uint64 offset = 14695981039346656037ull;
+    constexpr uint64 prime  = 1099511628211ull;
+
+    uint64 hash             = offset;
+    for (const char character : m_source)
+    {
+      hash ^= (uint64) (unsigned char) character;
+      hash *= prime;
+    }
+
+    m_sourceHash       = hash;
+    m_sourceHashLength = m_source.size();
+    return hash;
   }
 
   String Shader::VariantKey() const
@@ -522,7 +545,8 @@ namespace ToolKit
 
       if (strcmp("source", node->name()) == 0)
       {
-        m_source = node->first_node()->value();
+        m_source           = node->first_node()->value();
+        m_sourceHashLength = String::npos;
       }
     }
 
@@ -562,6 +586,9 @@ namespace ToolKit
                       "precision highp samplerCube;\nprecision highp sampler3D;\n");
 #endif
     }
+
+    // The includes and the header above rewrote the text the cached hash was taken from.
+    m_sourceHashLength = String::npos;
 
     return nullptr;
   }
