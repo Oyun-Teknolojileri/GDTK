@@ -109,7 +109,7 @@ namespace ToolKit
     }
 
     renderer->SetFramebuffer(m_params.FrameBuffer, m_params.clearBuffer, Vec4(0.0f), discardBits);
-    renderer->SetCamera(m_params.Cam, true);
+    renderer->SetCamera(m_params.Cam, !m_params.keepCameraLens);
 
     if (m_params.onPreRender)
     {
@@ -261,7 +261,7 @@ namespace ToolKit
     renderer->SetAmbientOcclusionTexture(nullptr);
     m_occlusionInRange = false;
 
-    ShaderPtr frag = m_programConfigMat->GetFragmentShaderVal();
+    ShaderPtr frag     = m_programConfigMat->GetFragmentShaderVal();
     frag->SetDefine("DrawAlphaMasked", "0");
     BuildPrograms();
 
@@ -539,7 +539,7 @@ namespace ToolKit
       frag->SetDefine("CastShadow", std::to_string(m_castShadow));
     }
 
-    Renderer* renderer     = GetRenderer();
+    Renderer* renderer       = GetRenderer();
 
     const int probeGIDensity = renderer->m_probeGIDensity ? 1 : 0;
     if (probeGIDensity != m_probeGIDensity)

@@ -39,6 +39,13 @@ namespace ToolKit
     FramebufferPtr resolveFrameBuffer = nullptr;
     bool invalidateDepthBuffer        = true;
 
+    /**
+     * Use the camera's lens as it is. By default an orthographic lens is fitted to the target, one unit a
+     * pixel; the UI pass draws a window sized layout into a target RenderResolutionScale makes smaller, so
+     * it keeps the lens the UI manager set.
+     */
+    bool keepCameraLens               = false;
+
     /** Invoked at the end of PreRender, after shadow/ssao/sky passes have run. Pass-specific UBOs
         (slot 7) may have been re-bound by those earlier passes (e.g. ShadowPass uses gauss blur);
         any draw inside this forward pass that owns its own pass-specific UBO (slot 7) must Map() it here so the
@@ -102,13 +109,13 @@ namespace ToolKit
     int m_shadowPCF         = 0;
 
     /** Cascade blend state the fragment shader was built for. -1 so the first frame always sets it. */
-    int m_cascadeBlend = -1;
+    int m_cascadeBlend      = -1;
 
     /** Shadow master switch the fragment shader was built for. -1 so the first frame always sets it. */
-    int m_castShadow   = -1;
+    int m_castShadow        = -1;
 
     /** Probe GI debug view the fragment shader was built for. -1 so the first frame always sets it. */
-    int m_probeGIDensity = -1;
+    int m_probeGIDensity    = -1;
 
     MaterialPtr m_programConfigMat;
 
@@ -132,7 +139,7 @@ namespace ToolKit
     GpuProgramPtr m_programs[VertexVariantCount][IndirectVariantCount];
 
     /** The table the instanced draws read their transforms from. */
-    DataTexturePtr m_instanceTable    = nullptr;
+    DataTexturePtr m_instanceTable = nullptr;
     std::vector<float> m_instanceData;
 
     /** Must match INSTANCE_TEX_WIDTH and INSTANCE_TEXELS_PER_ITEM in instanceDataInc.shader. */

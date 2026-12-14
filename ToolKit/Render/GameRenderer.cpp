@@ -144,39 +144,61 @@ namespace ToolKit
     FramebufferPtr compositeSource = sceneRenderer->GetOutputFramebuffer();
 
     // Draw UI on top of scene.
-    FramebufferPtr mainBuffer = m_params.viewport->m_framebuffer;
+    FramebufferPtr mainBuffer      = m_params.viewport->m_framebuffer;
     if (!m_uiPass->m_params.renderData->jobs.empty())
     {
       m_uiPass->m_params.resolveFrameBuffer = nullptr;
+      m_uiPass->m_params.FrameBuffer        = mainBuffer;
 
-      // The UI draws over the picture, so the picture has to be in the buffer the UI renders into. The
-      // copy is what brings it there; without one, the UI pass would draw over the forward pass's samples
-      // (MSAA) or over a frame the reflections never reached.
-      using Attachment = Framebuffer::Attachment;
-      if (compositeSource != nullptr && compositeSource != mainBuffer)
+      // The UI keeps the lens the UI manager gave its camera: it spans the window, while the target it
+      // draws into is RenderResolutionScale times smaller. Fitting the lens to the target shrank the
+      // extent the layer was laid out in, which scaled the whole UI up around the centre of the screen.
+      m_uiPass->m_params.keepCameraLens     = true;
+
+      using Attachment                      = Framebuffer::Attachment;
+      if (mainBuffer->IsMultiSampled() && compositeSource != nullptr && !compositeSource->IsMultiSampled())
       {
-        RenderTargetPtr sceneRt = compositeSource->GetColorAttachment(Attachment::ColorAttachment0);
-        RenderTargetPtr mainRt  = mainBuffer->GetColorAttachment(Attachment::ColorAttachment0);
-        if (sceneRt != nullptr && mainRt != nullptr)
+        // With msaa the picture is already resolved into a single sample target, and the UI is drawn
+        // straight into it. Copying it back into the multisampled buffer and resolving that again after
+        // the UI lost the picture on tilers that render to a texture with implicit samples (Mali): the
+        // samples are not loaded from the texture the copy wrote, so the frame came out black wherever no
+        // UI was drawn. The UI has no geometry edges worth multisampling, so nothing is lost.
+        m_uiPass->m_params.FrameBuffer = compositeSource;
+
+        m_passArray.push_back(m_uiPass);
+        RenderPath::Render(renderer);
+        m_passArray.clear();
+      }
+      else
+      {
+        // The UI draws over the picture, so the picture has to be in the buffer the UI renders into. The
+        // copy is what brings it there; without one, the UI pass would draw over a frame the reflections
+        // never reached.
+        if (compositeSource != nullptr && compositeSource != mainBuffer)
         {
-          renderer->CopyTexture(sceneRt, mainRt);
+          RenderTargetPtr sceneRt = compositeSource->GetColorAttachment(Attachment::ColorAttachment0);
+          RenderTargetPtr mainRt  = mainBuffer->GetColorAttachment(Attachment::ColorAttachment0);
+          if (sceneRt != nullptr && mainRt != nullptr)
+          {
+            renderer->CopyTexture(sceneRt, mainRt);
+          }
         }
+
+        // A multisampled buffer with no single sample picture to draw into is resolved after the UI.
+        if (mainBuffer->IsMultiSampled() && sceneRenderer->m_resolvedFramebuffer)
+        {
+          m_uiPass->m_params.resolveFrameBuffer = sceneRenderer->m_resolvedFramebuffer;
+        }
+
+        m_passArray.push_back(m_uiPass);
+        RenderPath::Render(renderer);
+        m_passArray.clear();
+
+        // Drawn over the picture, the UI is now part of it: the pass left scene and UI in the target it
+        // resolved into, or in the viewport's own buffer when there was nothing to resolve.
+        compositeSource =
+            m_uiPass->m_params.resolveFrameBuffer != nullptr ? m_uiPass->m_params.resolveFrameBuffer : mainBuffer;
       }
-
-      // Draw resolved framebuffer on to msaa buffer if needed.
-      if (mainBuffer->IsMultiSampled() && sceneRenderer->m_resolvedFramebuffer)
-      {
-        m_uiPass->m_params.resolveFrameBuffer = sceneRenderer->m_resolvedFramebuffer;
-      }
-
-      m_passArray.push_back(m_uiPass);
-      RenderPath::Render(renderer);
-      m_passArray.clear();
-
-      // Drawn over the picture, the UI is now part of it: the pass left scene and UI in the target it
-      // resolved into, or in the viewport's own buffer when there was nothing to resolve.
-      compositeSource = m_uiPass->m_params.resolveFrameBuffer != nullptr ? m_uiPass->m_params.resolveFrameBuffer
-                                                                        : mainBuffer;
     }
 
     // Post processings. The composite reads the rendered target and writes the window sized present
