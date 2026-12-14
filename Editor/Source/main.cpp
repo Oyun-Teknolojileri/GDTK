@@ -14,6 +14,7 @@
 #include "EditorCanvas.h"
 #include "EditorEnvironmentComponent.h"
 #include "EditorLightProbeVolumeComponent.h"
+#include "EditorText.h"
 #include "EditorViewport2d.h"
 #include "Gizmo.h"
 #include "Grid.h"
@@ -346,6 +347,7 @@ namespace ToolKit
             objFactory->Override<EditorScene, Scene>();
             objFactory->Override<EditorCamera, Camera>();
             objFactory->Override<EditorCanvas, Canvas>();
+            objFactory->Override<EditorText, Text>();
             objFactory->Override<EditorEnvironmentComponent, EnvironmentComponent>();
             objFactory->Override<EditorLightProbeVolumeComponent, LightProbeVolumeComponent>();
 

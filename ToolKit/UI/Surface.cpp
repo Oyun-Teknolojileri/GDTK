@@ -151,7 +151,8 @@ namespace ToolKit
 
   void Surface::UpdateGeometry(bool byTexture)
   {
-    InvalidateSpatialCaches();
+    // The children clipped by this box are invalidated with it.
+    InvalidateRenderClip();
 
     if (byTexture)
     {
@@ -216,6 +217,9 @@ namespace ToolKit
     ParamPivotOffset().m_onValueChangedFn.push_back([this](Value& oldVal, Value& newVal) -> void
                                                     { UpdateGeometry(false); });
 
+    ParamClipByParent().m_onValueChangedFn.push_back([this](Value& oldVal, Value& newVal) -> void
+                                                     { InvalidateRenderClip(); });
+
     ParamMaterial().m_onValueChangedFn.push_back(
         [this](Value& oldVal, Value& newVal) -> void
         {
@@ -250,6 +254,22 @@ namespace ToolKit
     m_onMouseExit  = nullptr;
     m_onMouseOver  = nullptr;
     m_onMouseClick = nullptr;
+  }
+
+  void Surface::InvalidateRenderClip()
+  {
+    InvalidateSpatialCaches();
+
+    for (Node* child : m_node->m_children)
+    {
+      if (EntityPtr childNtt = child->OwnerEntity())
+      {
+        if (Surface* surface = childNtt->As<Surface>())
+        {
+          surface->InvalidateRenderClip();
+        }
+      }
+    }
   }
 
   bool Surface::GetRenderClipBox(BoundingBox& clipBox)

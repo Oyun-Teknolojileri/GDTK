@@ -2077,15 +2077,25 @@ bottom left). `Surface` is a quad entity (`Size`, `PivotOffset`, `Material`, anc
 `Button`, `Canvas` (logical, no mesh) and `Dpad` derive from it.
 
 - **Text** (`Text.h`) is a `Surface` whose mesh is one quad per glyph. Its box (`Size`) is the layout box:
-  `Text`, `Font`, `FontSize`, `Color`, `Opacity`, `HorizontalAlignment`, `VerticalAlignment`, `WordWrap`
-  and a `FitSize` button. Line feeds, greedy word wrap at spaces, kerning and alignment are handled; there
-  is no shaping, so RTL and complex scripts are not supported. The material is the text's own, dynamic
-  (never saved), alpha blended and drawn with `textFrag.shader` (coverage in the atlas' red channel,
-  color and opacity from the material). Only the 2D editor's add menu creates it.
+  `Text`, `Font`, `FontSize` (applied while dragging), `Color`, `Opacity`, `HorizontalAlignment`,
+  `VerticalAlignment`, `WordWrap`, `AutoSize`, `ClipToBounds` and a `FitSize` button. Line feeds, greedy
+  word wrap at spaces, kerning and alignment are handled; there is no shaping, so RTL and complex scripts
+  are not supported. The alignment places the text inside the box. With `AutoSize` (on by default) the
+  box follows the text - only its height when `WordWrap` fixes the width - and the pivot follows the
+  alignment, so the text grows away from the entity position in the aligned direction; `Size` and
+  `PivotOffset` are then read only in the inspector. `ClipToBounds` (on by default) scissors the glyphs to
+  the text's own box. The material is the text's own, dynamic (never saved), alpha blended and drawn with
+  `textFrag.shader` (coverage in the atlas' red channel, color and opacity from the material). Only the
+  2D editor's add menu creates it. In the editor `EditorText` (`Editor/Entities/UI/EditorText.h`) keeps a
+  filled quad over the box that `EditorRenderer::OutlineSelecteds` outlines instead of the glyphs.
+  Picking still tests the glyph triangles, so a text is clicked on its letters.
 - **FontAtlas** (`FontAtlas.h`) rasterizes a .ttf / .otf once per font and pixel height into an R8 texture
   with stb_truetype's packer (Basic Latin, Latin-1, Latin Extended-A - the Turkish letters -, general
   punctuation, euro; anything else draws as '?'). `UIManager::GetFontAtlas` shares atlases between texts
-  and only holds them weakly, so an atlas dies with the last text using it. The font is read through
+  and only holds them weakly, so an atlas dies with the last text using it; the cache is mutex guarded
+  because the editor deserializes scenes on a worker thread. For the same reason the atlas texture is
+  not uploaded by the atlas: the text's material is re initiated and uploads it with its first draw. The
+  font is read through
   `FileManager::ReadFileBuffer`, so it works from the pak. `FontAtlas.cpp` compiles stb_truetype with
   `STB_TRUETYPE_STATIC`, like `SplashScreen.h`, so the two copies do not collide.
 - **Font values** are relative to the Fonts folder: a project font is `name.ttf`, an engine font
@@ -2097,9 +2107,11 @@ bottom left). `Surface` is a quad entity (`Size`, `PivotOffset`, `Material`, anc
   narrowed by the parent's own clip when it is clipped too. The parent need not be drawn - a `Canvas`
   clips by its size. The chain is `Entity::GetRenderClipBox` -> `RenderJob::clipEnabled` / `ClipBox`
   (filled by `RenderJobProcessor::CreateRenderJobs`) -> `Renderer::ApplyJobClip`, which projects the box
-  with the bound camera and sets the backend scissor; `Renderer::SetFramebuffer` switches it off so a clip
-  never leaks into the next pass. The clip is axis aligned on screen. `UIManager::CheckMouseOver`
-  ignores the clipped part of a surface.
+  with the bound camera and sets the backend scissor; `Renderer::Render` switches it off right after the
+  draw, because a scissor left on also limits blits and resolves. The clip is axis aligned on screen.
+  `UIManager::CheckMouseOver` ignores the clipped part of a surface. A cached render job keeps the clip box
+  it was made with, so `Surface::InvalidateRenderClip` bumps the spatial generation of a surface and of
+  every surface under it whenever a box or a clip flag changes.
 - **Scissor convention**: `IGraphicsBackend::SetScissor` takes a bottom left origin rectangle (GL). The
   Vulkan backend flips it against the height of the open pass (`m_passHeight`), and
   `EnableScissorTest(false)` restores a full target scissor there.
@@ -3194,6 +3206,7 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Entity | `ToolKit/Entities/Entity.h` |
 | 2D UI surfaces (Surface, Button), canvas, UI manager | `ToolKit/UI/Surface.h`, `ToolKit/UI/Canvas.h`, `ToolKit/UI/UIManager.h` |
 | UI text entity and its glyph atlas | `ToolKit/UI/Text.h`, `ToolKit/UI/FontAtlas.h` |
+| Editor side of the text (selection box) | `Editor/Entities/UI/EditorText.h` |
 | Reflection probe entity | `ToolKit/Entities/ReflectionProbe.h` |
 | Node | `ToolKit/Source/Node.h` |
 | Component | `ToolKit/Components/Component.h` |

@@ -80,7 +80,10 @@ namespace ToolKit
     /** Distance between two consecutive base lines in pixels. */
     float GetLineHeight() const;
 
-    /** The R8 glyph atlas; coverage is in the red channel. */
+    /**
+     * The R8 glyph atlas; coverage is in the red channel. It is not on the gpu until a material using it is
+     * initiated, because an atlas may be made on a worker thread.
+     */
     TexturePtr GetTexture() const;
 
     const String& GetFile() const;

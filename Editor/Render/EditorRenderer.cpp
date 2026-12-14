@@ -11,6 +11,7 @@
 #include "EditorApi.h"
 #include "EditorCanvas.h"
 #include "EditorScene.h"
+#include "EditorText.h"
 #include "EditorViewport.h"
 #include "EditorViewport2d.h"
 #include "Gizmo.h"
@@ -1160,6 +1161,15 @@ namespace ToolKit
           {
             static_cast<Billboard*>(billboard.get())->LookAt(viewportCamera, viewport->GetBillboardScale());
             billboardNtties.push_back(billboard.get());
+          }
+        }
+
+        // A text is outlined by its box: around its glyphs the outline would trace every letter.
+        for (EntityPtr& entity : highlightList)
+        {
+          if (EditorText* text = entity->As<EditorText>())
+          {
+            entity = text->GetSelectionProxy();
           }
         }
 

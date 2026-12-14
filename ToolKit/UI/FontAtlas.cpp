@@ -197,7 +197,9 @@ namespace ToolKit
     m_texture->m_label      = "FontAtlas";
     m_texture->m_name       = "FontAtlas";
     m_texture->Settings(settings);
-    m_texture->Init(true);
+
+    // Left for the material to upload: an atlas can be made while a scene loads on a worker thread, where no
+    // graphics context is current. Material::Init uploads it on the render thread with the first draw.
 
     return true;
   }

@@ -652,9 +652,9 @@ namespace ToolKit
     void FeedUniforms(const GpuProgramPtr& program, const RenderJob& job);
 
     /**
-     * Scissors the draw to the job's clip box (RenderJob::clipEnabled) projected with the bound camera, or turns
-     * a scissor left on by an earlier job off. SetFramebuffer turns it off as well, so a clip never leaks into the
-     * next pass.
+     * Scissors the draw to the job's clip box (RenderJob::clipEnabled) projected with the bound camera. Render
+     * turns it off again right after the draw: a scissor left on also limits blits and resolves, which do not go
+     * through a job.
      */
     void ApplyJobClip(const RenderJob& job);
 

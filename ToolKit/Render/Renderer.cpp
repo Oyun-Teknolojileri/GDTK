@@ -419,6 +419,11 @@ namespace ToolKit
       m_drawnFrameBufferStats[m_framebuffer->GetIdVal()]++;
     }
 
+    // The clip is this draw's only. Left on, it also limits whatever the pass does next without a job - a
+    // framebuffer blit or resolve honors the scissor too, which copied just the clipped rectangle of the
+    // frame and left the rest of the previous one on screen.
+    ResetJobClip();
+
     Stats::IncrementStat(FrameStatType::DrawCall);
   }
 
@@ -426,7 +431,6 @@ namespace ToolKit
   {
     if (!job.clipEnabled)
     {
-      ResetJobClip();
       return;
     }
 

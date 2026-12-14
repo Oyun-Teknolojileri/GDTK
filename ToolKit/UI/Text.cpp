@@ -8,6 +8,7 @@
 #include "Text.h"
 
 #include "Material.h"
+#include "MathUtil.h"
 #include "Mesh.h"
 #include "Shader.h"
 #include "Texture.h"
@@ -43,6 +44,7 @@ namespace ToolKit
     const float TextMinFontSize        = 1.0f;
     const float TextMaxFontSize        = 512.0f;
     const float TextFontSizeStep       = 1.0f;
+    const float TextMinBoxWidth        = 1.0f;
     const float TextOpacityStep        = 0.01f;
     const uint ReplacementCodepoint    = 0xFFFD;
     const uint SpaceCodepoint          = ' ';
@@ -163,6 +165,12 @@ namespace ToolKit
     UpdateFontAtlas();
     UpdateTextMaterial();
 
+    if (GetAutoSizeVal() && ApplyAutoSize())
+    {
+      // The size or pivot change event has already laid the text out in the new box.
+      return;
+    }
+
     // The atlas is not an image of the text, sizing by texture would make the surface as large as the atlas.
     Super::UpdateGeometry(false);
   }
@@ -175,23 +183,32 @@ namespace ToolKit
       return;
     }
 
-    std::vector<Line> lines;
-    BreakLines(0.0f, lines);
-
-    float width = 0.0f;
-    for (const Line& line : lines)
-    {
-      width = glm::max(width, line.width);
-    }
-
-    const float lineCount = (float) std::max<size_t>(lines.size(), 1);
-    const float height =
-        (lineCount - 1.0f) * m_fontAtlas->GetLineHeight() + m_fontAtlas->GetAscent() - m_fontAtlas->GetDescent();
-
-    SetSizeVal(Vec2(std::ceil(glm::max(width, TextMinFontSize)), std::ceil(height)));
+    SetSizeVal(MeasureText(0.0f));
   }
 
   FontAtlasPtr Text::GetFontAtlas() const { return m_fontAtlas; }
+
+  bool Text::GetRenderClipBox(BoundingBox& clipBox)
+  {
+    const bool clippedByParent = Super::GetRenderClipBox(clipBox);
+    if (!GetClipToBoundsVal())
+    {
+      return clippedByParent;
+    }
+
+    const BoundingBox& ownBox = GetBoundingBox(true);
+    if (clippedByParent)
+    {
+      clipBox.min = glm::max(clipBox.min, ownBox.min);
+      clipBox.max = glm::max(clipBox.min, glm::min(clipBox.max, ownBox.max));
+    }
+    else
+    {
+      clipBox = ownBox;
+    }
+
+    return true;
+  }
 
   void Text::ComponentConstructor()
   {
@@ -219,14 +236,14 @@ namespace ToolKit
     Text_Define("Text", TextCategory.Name, TextCategory.Priority, true, true, Multiline());
     Font_Define(TextDefaultFont, TextCategory.Name, TextCategory.Priority, true, true, ResourceFilePicker("Fonts"));
 
-    // A new size rasterizes a new atlas, so the drag commits on release.
-    UIHint sizeHint;
-    sizeHint.isRangeLimited       = true;
-    sizeHint.rangeMin             = TextMinFontSize;
-    sizeHint.rangeMax             = TextMaxFontSize;
-    sizeHint.increment            = TextFontSizeStep;
-    sizeHint.waitForTheEndOfInput = true;
-    FontSize_Define(TextDefaultFontSize, TextCategory.Name, TextCategory.Priority, true, true, sizeHint);
+    // Applied while dragging. A new whole pixel size rasterizes a new atlas; the one left behind is released with
+    // its last user, so a drag does not pile atlases up.
+    FontSize_Define(TextDefaultFontSize,
+                    TextCategory.Name,
+                    TextCategory.Priority,
+                    true,
+                    true,
+                    {false, true, TextMinFontSize, TextMaxFontSize, TextFontSizeStep});
 
     Color_Define(Vec3(1.0f), TextCategory.Name, TextCategory.Priority, true, true, {true});
     Opacity_Define(1.0f,
@@ -251,6 +268,8 @@ namespace ToolKit
     VerticalAlignment_Define(vertical, TextCategory.Name, TextCategory.Priority, true, true);
 
     WordWrap_Define(false, TextCategory.Name, TextCategory.Priority, true, true);
+    AutoSize_Define(true, TextCategory.Name, TextCategory.Priority, true, true);
+    ClipToBounds_Define(true, TextCategory.Name, TextCategory.Priority, true, true);
 
     FitSize_Define([this]() -> void { FitSizeToText(); }, TextCategory.Name, TextCategory.Priority, true, true);
   }
@@ -265,7 +284,20 @@ namespace ToolKit
     ParamFontSize().m_onValueChangedFn.push_back(relayoutFn);
     ParamHorizontalAlignment().m_onValueChangedFn.push_back(relayoutFn);
     ParamVerticalAlignment().m_onValueChangedFn.push_back(relayoutFn);
-    ParamWordWrap().m_onValueChangedFn.push_back(relayoutFn);
+
+    const auto sizingFn = [this](Value& oldVal, Value& newVal) -> void
+    {
+      UpdateEditableParams();
+      UpdateGeometry(false);
+    };
+    ParamWordWrap().m_onValueChangedFn.push_back(sizingFn);
+    ParamAutoSize().m_onValueChangedFn.push_back(sizingFn);
+
+    ParamClipToBounds().m_onValueChangedFn.push_back([this](Value& oldVal, Value& newVal) -> void
+                                                     { InvalidateRenderClip(); });
+
+    // Also runs after deserialization, which rebuilds the events: the flags follow the loaded AutoSize.
+    UpdateEditableParams();
 
     const auto recolorFn = [this](Value& oldVal, Value& newVal) -> void { UpdateTextMaterial(); };
     ParamColor().m_onValueChangedFn.push_back(recolorFn);
@@ -418,6 +450,13 @@ namespace ToolKit
     if (m_textMaterial->GetDiffuseTextureVal() != atlasTexture)
     {
       m_textMaterial->SetDiffuseTextureVal(atlasTexture);
+
+      // A new atlas is not on the gpu yet (see FontAtlas::Load) and an initiated material does not look at its
+      // textures again, so it is re initiated by the next draw, which uploads the atlas.
+      if (atlasTexture != nullptr && !atlasTexture->m_initiated)
+      {
+        m_textMaterial->UnInit();
+      }
     }
 
     m_textMaterial->SetColorVal(GetColorVal());
@@ -438,6 +477,143 @@ namespace ToolKit
       TK_WRN("Text \"%s\" falls back to the default font.", GetNameVal().c_str());
       m_fontAtlas = GetUIManager()->GetFontAtlas(FontPath(TextDefaultFont), GetFontSizeVal());
     }
+  }
+
+  float Text::LineInkRight(const Line& line) const
+  {
+    float inkRight = 0.0f;
+    float pen      = 0.0f;
+    uint previous  = 0;
+    for (uint codepoint : line.codepoints)
+    {
+      if (previous != 0)
+      {
+        pen += m_fontAtlas->GetKerning(previous, codepoint);
+      }
+      previous = codepoint;
+
+      GlyphQuad quad;
+      if (m_fontAtlas->GetGlyphQuad(codepoint, pen, 0.0f, quad))
+      {
+        inkRight = glm::max(inkRight, quad.max.x);
+      }
+    }
+
+    return inkRight;
+  }
+
+  Vec2 Text::MeasureText(float wrapWidth) const
+  {
+    if (m_fontAtlas == nullptr)
+    {
+      return GetSizeVal();
+    }
+
+    std::vector<Line> lines;
+    BreakLines(wrapWidth, lines);
+
+    float width = 0.0f;
+    for (const Line& line : lines)
+    {
+      width = glm::max(width, glm::max(line.width, LineInkRight(line)));
+    }
+
+    const float lineCount = (float) std::max<size_t>(lines.size(), 1);
+    const float height =
+        (lineCount - 1.0f) * m_fontAtlas->GetLineHeight() + m_fontAtlas->GetAscent() - m_fontAtlas->GetDescent();
+
+    // An empty text keeps a sliver of a box, so it can still be seen and picked in the editor.
+    return Vec2(std::ceil(glm::max(width, TextMinBoxWidth)), std::ceil(height));
+  }
+
+  Vec2 Text::GetAlignmentPivot() const
+  {
+    // The box spans [pivot * size, pivot * size + size] around the entity's position, y up.
+    Vec2 pivot(0.0f);
+    switch ((HorizontalAlign) GetHorizontalAlignmentVal().GetValue<int>())
+    {
+      case HorizontalAlign::Center:
+        pivot.x = -0.5f;
+        break;
+      case HorizontalAlign::Right:
+        pivot.x = -1.0f;
+        break;
+      default:
+        break;
+    }
+
+    switch ((VerticalAlign) GetVerticalAlignmentVal().GetValue<int>())
+    {
+      case VerticalAlign::Top:
+        pivot.y = -1.0f;
+        break;
+      case VerticalAlign::Middle:
+        pivot.y = -0.5f;
+        break;
+      default:
+        break;
+    }
+
+    return pivot;
+  }
+
+  bool Text::ApplyAutoSize()
+  {
+    if (m_fontAtlas == nullptr)
+    {
+      return false;
+    }
+
+    // WordWrap needs a width to wrap at, so it keeps the width it was given and only the height follows.
+    const bool wrap = GetWordWrapVal();
+    Vec2 size       = MeasureText(wrap ? GetSizeVal().x : 0.0f);
+    if (wrap)
+    {
+      size.x = GetSizeVal().x;
+    }
+
+    const Vec2 pivot = GetAlignmentPivot();
+
+    // A centered box of odd size has its edges on half pixels, which blurs the glyphs and lets the clip cut half
+    // a pixel off; an even size keeps both on the pixel grid.
+    // The wrapped width is the user's and stays as given.
+    if (pivot.x == -0.5f && !wrap)
+    {
+      size.x = 2.0f * std::ceil(size.x * 0.5f);
+    }
+
+    if (pivot.y == -0.5f)
+    {
+      size.y = 2.0f * std::ceil(size.y * 0.5f);
+    }
+
+    const bool sizeChanged  = !VecAllEqual(size, GetSizeVal());
+    const bool pivotChanged = !VecAllEqual(pivot, GetPivotOffsetVal());
+    if (!sizeChanged && !pivotChanged)
+    {
+      return false;
+    }
+
+    // One rebuild for both: the pivot is written silently and the size, if it changed, through its event.
+    if (sizeChanged)
+    {
+      ParamPivotOffset().GetVar<Vec2>() = pivot;
+      SetSizeVal(size);
+    }
+    else
+    {
+      SetPivotOffsetVal(pivot);
+    }
+
+    return true;
+  }
+
+  void Text::UpdateEditableParams()
+  {
+    const bool autoSize           = GetAutoSizeVal();
+    ParamSize().m_editable        = !autoSize || GetWordWrapVal();
+    ParamPivotOffset().m_editable = !autoSize;
+    ParamFitSize().m_editable     = !autoSize;
   }
 
   float Text::MeasureCodepoints(const std::vector<uint>& codepoints) const

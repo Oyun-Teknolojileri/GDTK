@@ -63,6 +63,13 @@ namespace ToolKit
     /** Creates a quad geometry for surface. */
     virtual void CreateQuat();
 
+    /**
+     * Invalidates this surface and every surface under it. A render job carries the clip box it was made with,
+     * and a clip comes from the box of the parent, so a change of a box or of a clip flag has to reach the jobs
+     * of the whole subtree, not only of the surface that changed.
+     */
+    void InvalidateRenderClip();
+
    private:
     void CreateQuat(const SpriteEntry& val);
     void SetSizeFromTexture();

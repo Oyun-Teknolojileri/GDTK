@@ -204,8 +204,11 @@ namespace ToolKit
 
     ViewportPtrArray m_viewportsToUpdateLayers; //!< UIManager only updates the layers in these viewports.
 
-    /** Atlases by "file|pixel height". Weak, see GetFontAtlas. Main thread only. */
+    /** Atlases by "file|pixel height". Weak, see GetFontAtlas. */
     std::unordered_map<String, FontAtlasWeakPtr> m_fontAtlases;
+
+    /** Guards m_fontAtlases: a scene loading on a worker thread creates the atlases of its texts there. */
+    Mutex m_fontAtlasMutex;
   };
 
 } // namespace ToolKit

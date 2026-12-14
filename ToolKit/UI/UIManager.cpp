@@ -132,7 +132,10 @@ namespace ToolKit
     const int pixels = glm::max(1, (int) std::round(pixelHeight));
     const String key = file + "|" + std::to_string(pixels);
 
-    auto cached      = m_fontAtlases.find(key);
+    // Texts deserialized by a scene loading in the background ask for their atlas from a worker thread.
+    LockGuard lock(m_fontAtlasMutex);
+
+    auto cached = m_fontAtlases.find(key);
     if (cached != m_fontAtlases.end())
     {
       if (FontAtlasPtr atlas = cached->second.lock())
