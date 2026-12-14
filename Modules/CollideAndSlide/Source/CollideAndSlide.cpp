@@ -16,6 +16,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <unordered_map>
 
 #include <DebugNew.h>
 
@@ -24,6 +26,30 @@ namespace ToolKit
 
   namespace
   {
+    /** Most triangles recorded between two takes, so a debug view can not grow without bound. */
+    constexpr size_t MaxRecordedTriangles = 8192;
+
+    /**
+     * Mesh collider triangles the gather handed to the narrow phase, for a debug view. A move can run on another
+     * thread than the one that draws, so the state is behind a mutex; it is touched only while recording is on.
+     * The triangles are world space edge pairs keyed by entity id, so nothing here holds an engine object.
+     */
+    struct TriangleRecorder
+    {
+      std::mutex lock;
+      bool enabled  = false;
+      bool gathered = false; //!< A gather ran since the last take, even one that reached no triangle.
+      size_t count  = 0;
+      std::unordered_map<ObjectId, Vec3Array> current;
+      std::unordered_map<ObjectId, Vec3Array> taken;
+    };
+
+    TriangleRecorder& GetTriangleRecorder()
+    {
+      static TriangleRecorder recorder;
+      return recorder;
+    }
+
     /** Shortest displacement that is swept. See MinSweepDistance in ConvexCollision.cpp for why it is not the skin. */
     constexpr float MinSweepDistance = 1e-6f;
 
@@ -189,19 +215,32 @@ namespace ToolKit
         return;
       }
 
+      TriangleRecorder& recorder = GetTriangleRecorder();
+      const bool record          = recorder.enabled && entity != nullptr;
+      Vec3Array recorded;
+
       const BvhTriangleArray& source = bvh.Triangles();
       colliders.reserve(colliders.size() + triangles.size());
       for (uint index : triangles)
       {
         const BvhTriangle& tri = source[index];
 
+        const Vec3 p0 = Vec3(world * Vec4(tri.p0, 1.0f));
+        const Vec3 p1 = Vec3(world * Vec4(tri.p1, 1.0f));
+        const Vec3 p2 = Vec3(world * Vec4(tri.p2, 1.0f));
+
         BoundingBox worldBounds;
-        worldBounds.UpdateBoundary(Vec3(world * Vec4(tri.p0, 1.0f)));
-        worldBounds.UpdateBoundary(Vec3(world * Vec4(tri.p1, 1.0f)));
-        worldBounds.UpdateBoundary(Vec3(world * Vec4(tri.p2, 1.0f)));
+        worldBounds.UpdateBoundary(p0);
+        worldBounds.UpdateBoundary(p1);
+        worldBounds.UpdateBoundary(p2);
         if (BoxBoxIntersection(bounds, worldBounds) == IntersectResult::Outside)
         {
           continue;
+        }
+
+        if (record)
+        {
+          recorded.insert(recorded.end(), {p0, p1, p1, p2, p2, p0});
         }
 
         Collider collider;
@@ -211,6 +250,18 @@ namespace ToolKit
         collider.entity      = entity;
         collider.bounds      = worldBounds;
         colliders.push_back(collider);
+      }
+
+      if (!recorded.empty())
+      {
+        std::lock_guard<std::mutex> guard(recorder.lock);
+        const size_t triangleCount = recorded.size() / 6;
+        if (recorder.enabled && recorder.count + triangleCount <= MaxRecordedTriangles)
+        {
+          Vec3Array& target = recorder.current[entity->GetIdVal()];
+          target.insert(target.end(), recorded.begin(), recorded.end());
+          recorder.count += triangleCount;
+        }
       }
     }
 
@@ -329,6 +380,55 @@ namespace ToolKit
     return MakeInstance(shape, orientation, position).GetWorldBounds();
   }
 
+  void CollideAndSlide::SetTriangleRecording(bool enabled)
+  {
+    TriangleRecorder& recorder = GetTriangleRecorder();
+    std::lock_guard<std::mutex> guard(recorder.lock);
+    if (recorder.enabled == enabled)
+    {
+      return;
+    }
+
+    recorder.enabled  = enabled;
+    recorder.gathered = false;
+    recorder.count    = 0;
+    recorder.current.clear();
+    recorder.taken.clear();
+  }
+
+  bool CollideAndSlide::IsTriangleRecording()
+  {
+    TriangleRecorder& recorder = GetTriangleRecorder();
+    std::lock_guard<std::mutex> guard(recorder.lock);
+    return recorder.enabled;
+  }
+
+  void CollideAndSlide::TakeTestedTriangles()
+  {
+    TriangleRecorder& recorder = GetTriangleRecorder();
+    std::lock_guard<std::mutex> guard(recorder.lock);
+    if (!recorder.gathered)
+    {
+      return;
+    }
+
+    recorder.taken.swap(recorder.current);
+    recorder.current.clear();
+    recorder.gathered = false;
+    recorder.count    = 0;
+  }
+
+  void CollideAndSlide::AppendTestedTriangles(ObjectId entityId, Vec3Array& segments)
+  {
+    TriangleRecorder& recorder = GetTriangleRecorder();
+    std::lock_guard<std::mutex> guard(recorder.lock);
+    auto found = recorder.taken.find(entityId);
+    if (found != recorder.taken.end())
+    {
+      segments.insert(segments.end(), found->second.begin(), found->second.end());
+    }
+  }
+
   void CollideAndSlide::GatherColliders(Scene* scene,
                                         const BoundingBox& bounds,
                                         const IDArray& ignoreIds,
@@ -337,6 +437,13 @@ namespace ToolKit
     if (scene == nullptr || !bounds.IsValid())
     {
       return;
+    }
+
+    TriangleRecorder& recorder = GetTriangleRecorder();
+    if (recorder.enabled)
+    {
+      std::lock_guard<std::mutex> guard(recorder.lock);
+      recorder.gathered = true;
     }
 
     // The scene's AABB tree is the broad phase: it answers with the entities whose bounds

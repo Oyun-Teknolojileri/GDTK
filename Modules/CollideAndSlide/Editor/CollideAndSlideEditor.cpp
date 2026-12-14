@@ -11,7 +11,8 @@
  * The runtime half of the module is compiled into the engine and knows nothing about the editor. This file is
  * the other half: it is compiled into Editor.exe (Editor/CMakeLists.txt adds this folder) and plugs into the
  * editor only through EditorApi.h, so no editor source names the module:
- *   - the collision shape of the selected physics bodies, or of every body, as debug lines;
+ *   - the collision shape of the selected physics bodies, or of every body, as debug lines, plus the mesh
+ *     collider triangles the solver actually tested;
  *   - the ShowPhysicsBodies console command that switches between the two;
  *   - the Physics Body Component entry of the Add Component menu.
  *
@@ -21,6 +22,7 @@
 
 #include "EditorApi.h"
 
+#include <CollideAndSlide.h>
 #include <PhysicsBodyComponent.h>
 #include <Primative.h>
 #include <Scene.h>
@@ -40,6 +42,9 @@ namespace ToolKit
 
       /** Collision shape of a disabled body, which the solver ignores. */
       const Vec3 DisabledBodyColor         = Vec3(0.5f);
+
+      /** Triangles of a mesh collider that the solver handed to the narrow phase. */
+      const Vec3 TestedTriangleColor       = Vec3(1.0f, 0.9f, 0.1f);
 
       constexpr float BodyLineWidth        = 1.0f;
 
@@ -67,13 +72,20 @@ namespace ToolKit
 
       /**
        * The collision shape of the selected bodies, or of every body. One line batch per body state, so a level
-       * full of bodies is three draws.
+       * full of bodies is three draws. A mesh collider is drawn as its bounds box, and the triangles of it the
+       * solver tested since the last frame are drawn on top as their own batch.
        */
       void DrawPhysicsBodies(Scene* scene, const EntityPtrArray& selected, EntityPtrArray& debugObjects)
       {
+        // The solver records only while something can draw it. Moves that run between two draws (a game playing
+        // in the editor) add to the set this frame takes.
+        CollideAndSlide::SetTriangleRecording(true);
+        CollideAndSlide::TakeTestedTriangles();
+
         Vec3Array staticLines;
         Vec3Array kinematicLines;
         Vec3Array disabledLines;
+        Vec3Array triangleLines;
 
         const EntityPtrArray& candidates = g_showAllBodies ? scene->GetEntities() : selected;
         for (const EntityPtr& ntt : candidates)
@@ -87,12 +99,18 @@ namespace ToolKit
           Vec3Array& lines = !body->IsCollidable() ? disabledLines
                                                    : (body->IsKinematic() ? kinematicLines : staticLines);
           body->AppendDebugLines(lines);
+
+          if (body->IsCollidable())
+          {
+            CollideAndSlide::AppendTestedTriangles(ntt->GetIdVal(), triangleLines);
+          }
         }
 
         const std::pair<Vec3Array*, Vec3> batches[] = {
-            {&staticLines,    StaticBodyColor   },
-            {&kinematicLines, KinematicBodyColor},
-            {&disabledLines,  DisabledBodyColor }
+            {&staticLines,    StaticBodyColor    },
+            {&kinematicLines, KinematicBodyColor },
+            {&disabledLines,  DisabledBodyColor  },
+            {&triangleLines,  TestedTriangleColor}
         };
 
         for (const std::pair<Vec3Array*, Vec3>& batch : batches)

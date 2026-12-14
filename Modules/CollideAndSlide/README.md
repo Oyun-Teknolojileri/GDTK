@@ -40,7 +40,9 @@ Modules/CollideAndSlide/
    sizes from the component. A `Mesh` body outlines its bounds box in the editor.
    Selecting the entity draws the shape the solver tests as lines (green static, orange kinematic,
    grey disabled); `ShowPhysicsBodies 1` in the console draws every body in the scene, `0` goes back to
-   the selection.
+   the selection. A `Mesh` body also draws, in yellow, the triangles the solver actually handed to the
+   narrow phase since the last frame (`CollideAndSlide::SetTriangleRecording`, which only the editor turns
+   on), so a mesh collider shows its box plus the part of it a move really tested.
 2. **Move something.** Either drive `CollideAndSlide::Move` directly, or give a kinematic body a
    `CharacterController`:
 

@@ -230,6 +230,28 @@ namespace ToolKit
 
     /** World bounds a shape occupies at the given pose. */
     static BoundingBox GetShapeBounds(const ConvexShape& shape, const Mat4& orientation, const Vec3& position);
+
+    /**
+     * Turns the recording of mesh collider triangles on or off. While it is on, every triangle the collider gather
+     * hands to the narrow phase is kept, in world space, for a debug view to draw. Off by default, so a game pays
+     * nothing for it; the editor turns it on while it draws physics bodies.
+     */
+    static void SetTriangleRecording(bool enabled);
+
+    /** True while mesh collider triangles are being recorded. */
+    static bool IsTriangleRecording();
+
+    /**
+     * The mesh collider triangles the solver tested, as line segment pairs (three edges a triangle), for the given
+     * entity. The set is the one recorded since the previous call that saw any gather: a frame in which nothing
+     * moved keeps showing the last tested set, and a frame whose moves reached no triangle clears it.
+     *
+     * Call TakeTestedTriangles once a frame, then read it per entity with AppendTestedTriangles.
+     */
+    static void TakeTestedTriangles();
+
+    /** Appends the edges of the triangles taken by TakeTestedTriangles for the entity with the given id. */
+    static void AppendTestedTriangles(ObjectId entityId, Vec3Array& segments);
   };
 
 } // namespace ToolKit
