@@ -1944,8 +1944,8 @@ Rules that make it behave:
   client side triangles falls back to `Bounds`.
 - **The editor draws what the solver tests.** A selected body shows its collision shape as lines
   (`ConvexShape::GetWireframe`, placed by the body's world transform): green static, orange kinematic,
-  grey disabled. A mesh collider shows its bounds box plus, in yellow, the triangles the solver handed to the
-  narrow phase since the last frame (`CollideAndSlide::SetTriangleRecording` / `TakeTestedTriangles` /
+  grey disabled. A mesh collider draws no outline of its own, only, in yellow, the triangles the solver handed
+  to the narrow phase since the last frame (`CollideAndSlide::SetTriangleRecording` / `TakeTestedTriangles` /
   `AppendTestedTriangles`; recording is off unless the editor turns it on). The console command
   `ShowPhysicsBodies 1` (or the *Modules -> CollideAndSlide -> Show Physics Bodies* checkbox) draws every body
   in the scene. *Take Physics Snapshot* / `TakePhysicsSnapshot [label]` saves the last 5 seconds of solver moves to

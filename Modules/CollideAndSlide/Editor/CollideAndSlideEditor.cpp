@@ -192,8 +192,9 @@ namespace ToolKit
 
       /**
        * The collision shape of the selected bodies, or of every body. One line batch per body state, so a level
-       * full of bodies is three draws. A mesh collider is drawn as its bounds box, and the triangles of it the
-       * solver tested since the last frame are drawn on top as their own batch.
+       * full of bodies is three draws. A mesh collider is drawn only as the triangles of it the solver tested
+       * since the last frame, in their own batch: its bounds box said nothing the triangles do not, and a level
+       * of mesh colliders turned it into a line batch large enough to slow the editor down.
        */
       void DrawPhysicsBodies(Scene* scene, const EntityPtrArray& selected, EntityPtrArray& debugObjects)
       {
@@ -216,9 +217,13 @@ namespace ToolKit
             continue;
           }
 
-          Vec3Array& lines = !body->IsCollidable() ? disabledLines
-                                                   : (body->IsKinematic() ? kinematicLines : staticLines);
-          body->AppendDebugLines(lines);
+          const bool meshCollider = body->GetShapeVal().GetEnum<PhysicsShapeType>() == PhysicsShapeType::Mesh;
+          if (!meshCollider)
+          {
+            Vec3Array& lines = !body->IsCollidable() ? disabledLines
+                                                     : (body->IsKinematic() ? kinematicLines : staticLines);
+            body->AppendDebugLines(lines);
+          }
 
           if (body->IsCollidable())
           {

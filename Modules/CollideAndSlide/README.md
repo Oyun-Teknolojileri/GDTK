@@ -39,12 +39,12 @@ Modules/CollideAndSlide/
    entity's own bounding box, so a level needs no per object sizing. `Mesh Hull` builds the convex
    hull of the mesh instead, `Mesh` collides with the mesh triangles themselves (concave parts
    included: an arch can be walked under, a room entered), and `Box` / `Sphere` / `Capsule` take their
-   sizes from the component. A `Mesh` body outlines its bounds box in the editor.
+   sizes from the component.
    Selecting the entity draws the shape the solver tests as lines (green static, orange kinematic,
    grey disabled); `ShowPhysicsBodies 1` in the console draws every body in the scene, `0` goes back to
-   the selection. A `Mesh` body also draws, in yellow, the triangles the solver actually handed to the
+   the selection. A `Mesh` body draws no outline; it shows, in yellow, the triangles the solver actually handed to the
    narrow phase since the last frame (`CollideAndSlide::SetTriangleRecording`, which only the editor turns
-   on), so a mesh collider shows its box plus the part of it a move really tested.
+   on), which is the part of it a move really tested.
 2. **Move something.** Either drive `CollideAndSlide::Move` directly, or give a kinematic body a
    `CharacterController`:
 
