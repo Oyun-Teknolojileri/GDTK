@@ -76,6 +76,54 @@ namespace ToolKit
      */
     FramebufferPtr GetOutputFramebuffer() const { return m_frameColorFb; }
 
+    /**
+     * What the occlusion audit found in the last frame it ran. Every count is over the frame's culling
+     * candidates, the meshes the depth grid test is allowed to drop.
+     */
+    struct OcclusionAuditResult
+    {
+      uint64 frame       = 0; //!< Audited frames so far, so a reader can tell a new result from an old one.
+      int candidates     = 0; //!< Meshes the grid test was asked about.
+      int hidden         = 0; //!< Of those, hidden behind the depth of the frame they were drawn in.
+      int dropped        = 0; //!< Dropped by the culler this frame.
+      int falseDrops     = 0; //!< Dropped, but not hidden behind the frame's own depth: a visible mesh lost.
+      int missNoGrid     = 0; //!< Hidden, kept because no grid was in hand (startup, camera switch).
+      int missUncovered  = 0; //!< Hidden, kept because the footprint touched a cell the warp left unknown.
+      int missDepth      = 0; //!< Hidden, kept because a warped cell read as not nearer than the volume.
+      int missProjection = 0; //!< Hidden, kept because a corner sat behind the near plane.
+      int missStreak     = 0; //!< Hidden and proven hidden by the grid, kept to build up its streak.
+      int gridAge        = -1; //!< Frames between the frame that drew the grid's depth and the frame culled with it.
+      int cells          = 0;  //!< Cells of the warped grid.
+      int holeCellsEdge  = 0;  //!< Unknown cells connected to the screen border: view the old frame never saw.
+      int holeCellsInner = 0;  //!< Unknown cells enclosed by known ones: disocclusions and cracks of the warp.
+      char falseNames[192] = {}; //!< Names of the first few meshes counted in falseDrops, for a reader to look at.
+    };
+
+    /**
+     * Measurement and experiment switches for the depth grid culling. Not settings a game ships with: a
+     * performance probe sets them so runs can be compared against each other. Process wide, because the probe
+     * has no handle on the render path a game renderer owns, and they only hold plain values.
+     */
+    struct OcclusionDebugSettings
+    {
+      /**
+       * Tests every candidate against the depth of the frame it was drawn in, at the end of that frame, and
+       * fills lastAudit. The read is blocking, so this costs a pipeline stall per frame: measurement only.
+       */
+      bool audit                  = false;
+
+      /** With the audit on, whether it reads the frame's depth back to count the hidden meshes. Off, the audit
+       *  only reports what costs nothing to know (drops, grid age), so the blocking read cannot drain the GPU and
+       *  make the asynchronous grid read land sooner than it would in a real frame. */
+      bool auditCompare           = true;
+
+      /** Written by the audit, read by the probe. */
+      OcclusionAuditResult lastAudit;
+    };
+
+    /** The process wide occlusion debug switches, see OcclusionDebugSettings. */
+    static OcclusionDebugSettings& OcclusionDebug();
+
    protected:
     void SetPassParams(Renderer* renderer);
     bool RequiresForwardPreProcessPass();
@@ -184,13 +232,13 @@ namespace ToolKit
     //////////////////////////////////////////
     // Depth grid occlusion culling
     //
-    // A coarse grid of the farthest depth per block is built from the depth buffer the previous frame
-    // left behind, before the passes of this frame overwrite it. Anything the grid proves is behind the
-    // geometry already drawn contributes nothing to the picture, so it is dropped from the frame: a local
-    // light leaves it entirely - no atlas slot and no shadow map - and a mesh is left out of the visible
-    // job list, so it is neither culled, batched, nor drawn. The grid is a frame behind by construction,
-    // so a light or a mesh has to stay hidden for a few frames before it is dropped, and a camera that
-    // moves invalidates it.
+    // A coarse grid of the farthest depth per block is built from the depth buffer once a frame's passes are
+    // done, and read back asynchronously; a later frame warps it into its own view and tests against it.
+    // Anything the grid proves is behind the geometry already drawn contributes nothing to the picture, so it
+    // is dropped from the frame: a local light leaves it entirely - no atlas slot and no shadow map - and a mesh
+    // is left out of the visible job list, so it is neither culled, batched, nor drawn. The grid is at least a
+    // frame behind by construction, so a light or a mesh has to stay hidden for a few frames before it is
+    // dropped, and a camera switch invalidates it.
 
     /** Reduces the depth buffer to one value per block and reads it back once per frame, asynchronously. */
     void BuildDepthGrid(Renderer* renderer);
@@ -218,14 +266,62 @@ namespace ToolKit
      * the verdicts are filled on the worker pool, while everything that writes (the streaks, the kept list)
      * stays on the calling thread and walks these in the same order the entities came in.
      */
+    /** What the grid test answered for one volume, and when it could not prove it hidden, why not. */
+    enum class GridVerdict : uint8
+    {
+      Hidden,     //!< Every block the footprint covers is nearer than the volume.
+      Uncovered,  //!< The footprint touches a block the warp left unknown.
+      Depth,      //!< A block the footprint covers is not nearer than the volume.
+      Projection, //!< A corner is behind the near plane, so the volume has no footprint to test.
+      Offscreen,  //!< No part of the footprint is on screen.
+      NoGrid      //!< No grid was in hand to test against.
+    };
+
     struct OcclusionCandidate
     {
-      Entity* entity  = nullptr;
+      Entity* entity      = nullptr;
       BoundingBox box;
-      uint index      = 0; //!< Position in the entity list the frame started with.
-      uint8 verdict   = 0; //!< 1 when the grid proved this entity hidden.
+      uint index          = 0;                   //!< Position in the entity list the frame started with.
+      GridVerdict verdict = GridVerdict::NoGrid; //!< The grid's answer for this entity.
+      bool dropped        = false;               //!< Left out of the frame.
     };
     std::vector<OcclusionCandidate> m_occlusionCandidates;
+
+    /** Set when this frame's culling filled m_occlusionCandidates, so the audit never reads an older list. */
+    bool m_occlusionCandidatesFresh = false;
+
+    /**
+     * Grid being tested by GridTest: depths in view space distance, row major, with an optional mask of the
+     * blocks that hold one, and the view it is in.
+     */
+    struct GridView
+    {
+      const float* depth   = nullptr;
+      const uint8* covered = nullptr; //!< Null when every block holds a depth.
+      int width            = 0;
+      int height           = 0;
+      Mat4 viewProj        = Mat4(1.0f);
+      float nearClip       = 0.1f;
+    };
+
+    /** The grid test, on any grid. See IsOccludedByGrid. */
+    static GridVerdict GridTest(const GridView& grid, const Vec3& boxMin, const Vec3& boxMax, float nearestDepth);
+
+    /** The nearest distance of a box from the camera along the view axis of @p view. */
+    static float NearestBoxDepth(const BoundingBox& box, const Mat4& view);
+
+    /**
+     * Measures this frame's culling against the frame's own depth, see OcclusionDebugSettings::audit. Runs after
+     * the passes, when the depth the frame drew is final.
+     */
+    void AuditOcclusion(Renderer* renderer);
+
+    /** Grid of the frame's own depth for the audit, kept apart from the asynchronous grid's target. */
+    RenderTargetPtr m_auditRt = nullptr;
+    FramebufferPtr m_auditFb  = nullptr;
+    std::vector<float> m_auditScratch;
+    std::vector<int> m_auditFlood;
+    std::vector<float> m_auditDepth;
 
     /**
      * What the grid test needs to project a volume into the frame the grid was reduced from. It travels as one
@@ -239,6 +335,7 @@ namespace ToolKit
       Mat4 projection    = Mat4(1.0f);
       float nearClip     = 0.1f;
       uint64 id          = 0;
+      uint64 frame       = 0; //!< The frame, counted by m_frameIndex, that was drawn with this view.
     };
 
     /** Reads a camera into the form the grid test projects with. */
@@ -266,8 +363,8 @@ namespace ToolKit
      */
     bool IsOccludedByGrid(const Vec3& boxMin, const Vec3& boxMax, float nearestDepth) const;
 
-    /** Same test for a box, using the box's own nearest point as the volume's. */
-    bool IsOccludedByGrid(const BoundingBox& box) const;
+    /** Same test for a box, using the box's own nearest point as the volume's, with the reason it failed. */
+    GridVerdict TestBoxAgainstGrid(const BoundingBox& box) const;
 
     /**
      * The grid, carried into the frame's own view, and the blocks of it a source block actually landed on.
@@ -386,15 +483,18 @@ namespace ToolKit
     Mat4 m_occlusionProjection = Mat4(1.0f);
     float m_occlusionNear      = 0.1f;
 
+    /** Frames this path has rendered, and the frame the grid in hand was drawn in. */
+    uint64 m_frameIndex     = 0;
+    uint64 m_occlusionFrame = 0;
+
     /** Camera the grid in m_depthGrid was rendered with. A grid from another view says nothing about
      *  this one, so culling waits for the grid to catch up after a camera change. */
     uint64 m_occlusionCameraId = 0;
 
     /**
-     * The camera the depth in the frame buffer was drawn with. The grid is reduced from that depth at the top
-     * of the next frame, and the camera has moved by then: reducing it with the current one would label the
-     * previous frame's depths as this frame's, which makes the reprojection below a no op and the whole
-     * grid read as if it described a view it never saw.
+     * The camera the depth in the frame buffer was drawn with. It travels with the grid read, which lands a frame
+     * or two later, when the camera has moved: labelling the depths with the camera current at that point would
+     * make the reprojection below a no op and the whole grid read as if it described a view it never saw.
      */
     OcclusionCamera m_depthCamera;
     bool m_depthCameraValid = false;

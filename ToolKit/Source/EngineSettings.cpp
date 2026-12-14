@@ -185,7 +185,6 @@ namespace ToolKit
     HDRPipeline_Define(true, "GraphicSettings", 0, 0, 0);
     InstancedBatching_Define(true, "GraphicSettings", 0, 0, 0);
     OcclusionCulling_Define(false, "GraphicSettings", 0, 0, 0);
-    OcclusionReprojection_Define(true, "GraphicSettings", 0, 0, 0);
     RenderResolutionScale_Define(1.0f, "GraphicSettings", 0, 0, 0);
     HalfResolutionForwardPreProcess_Define(true, "GraphicSettings", 0, 1, 1);
 
@@ -228,6 +227,18 @@ namespace ToolKit
   void GraphicSettings::PostDeSerializeImp(const SerializationFileInfo& info, XmlNode* parent)
   {
     Super::PostDeSerializeImp(info, parent);
+
+    // OcclusionReprojection used to be a setting of its own; the depth grid is now always carried into the frame's
+    // view. A file written before that still has it, and an unknown parameter is kept as custom data and written back
+    // on every save, so it is dropped here.
+    for (int i = int(m_localData.m_variants.size()) - 1; i >= 0; i--)
+    {
+      const ParameterVariant& var = m_localData.m_variants[i];
+      if (var.m_category.Name == CustomDataCategory.Name && var.m_name == "OcclusionReprojection")
+      {
+        m_localData.Remove(i);
+      }
+    }
 
     // Try to set a meaningful value for old msaa settings.
     if (m_version <= TKV049)

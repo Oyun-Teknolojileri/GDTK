@@ -160,9 +160,10 @@ namespace ToolKit
     // Set defaults
     if constexpr (TK_PLATFORM != PLATFORM::TKWeb)
     {
-      if (!SDL_GL_SetSwapInterval(-1)) // Try adaptive VSync.
+      // SDL2 answers 0 on success and -1 on failure, so only a non zero answer falls back.
+      if (SDL_GL_SetSwapInterval(-1) != 0) // Try adaptive VSync.
       {
-        if (!SDL_GL_SetSwapInterval(1)) // VSync.
+        if (SDL_GL_SetSwapInterval(1) != 0) // VSync.
         {
           TK_ERR("VSync can't be set. SDL Error: %s", SDL_GetError());
         }

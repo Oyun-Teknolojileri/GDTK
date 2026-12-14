@@ -50,6 +50,9 @@ namespace ToolKit
      *  the two are close, not bit identical. The comparison gives up that much of the volume's depth so a
      *  rounding error cannot turn a volume that is in front of the geometry into one that is behind it. */
     constexpr float LinearDepthSlack = 5e-4f;
+
+    /** Fraction of a cell the warp ignores at the edges of a block's quad, see WarpDepthGrid. */
+    constexpr float WarpRectEdgeTolerance = 1e-3f;
   } // namespace
 
   ForwardSceneRenderPath::ForwardSceneRenderPath()
@@ -106,21 +109,9 @@ namespace ToolKit
     // starts from a clear buffer - the forward pass skips its own depth clear whenever a pre process pass
     // exists, so a camera that moved would otherwise be testing this frame's geometry against last
     // frame's - and the stencil comes along because the composite pass used to clear it in the same call.
-    // The grid is reduced from the depth the previous frame left in the buffer, here, before this frame
-    // clears it. Reducing it after this frame's forward pass meant resolving a depth buffer the gpu is
-    // still filling: the blit waits for the whole frame to finish, and that wait is what a moving camera paid
-    // for on every update. No post process pass writes depth - they are full quads with the depth mask off - so
-    // what is read here is the depth the forward pass drew, one frame late, which is what the grid always was.
-    if (m_forwardRenderPass != nullptr && m_forwardRenderPass->m_params.FrameBuffer != nullptr)
-    {
-      BuildDepthGrid(renderer);
-
-      // The grid pass leaves its own target bound and its viewport at the grid's size.
-      if (m_params.MainFramebuffer != nullptr)
-      {
-        renderer->SetFramebuffer(m_params.MainFramebuffer, GraphicBitFields::None);
-      }
-    }
+    // The occlusion grid of the depth this clear throws away was already reduced and its read started at the end
+    // of the frame that drew it (see below).
+    m_frameIndex++;
 
     if (m_params.MainFramebuffer != nullptr)
     {
@@ -195,8 +186,8 @@ namespace ToolKit
     // The passes run in order, and the forward pass is the last one that writes the frame's depth: the post
     // chain behind it - reflections, bloom, depth of field, gamma - draws full screen quads into targets of its
     // own but nothing stops one of them from touching the depth attachment. A cleared or overwritten depth would
-    // leave the next frame's grid describing a frame nobody drew, because that grid is reduced from this depth
-    // at the top of the next frame, before it clears.
+    // leave the grid describing a frame nobody drew, because that grid is reduced from this depth once the passes
+    // are done.
     for (PassPtr& pass : m_passArray)
     {
       pass->SetRenderer(renderer);
@@ -205,10 +196,28 @@ namespace ToolKit
       pass->PostRender();
     }
 
-    // The depth this frame drew is what the next frame's grid is reduced from, so the camera that drew it travels
-    // with it: by the time the grid is built, the camera has moved again.
-    m_depthCamera      = CaptureOcclusionCamera(m_params.Cam.get());
-    m_depthCameraValid = true;
+    // The depth this frame drew is what the grid is reduced from, so the camera that drew it travels with the read:
+    // by the time the grid is installed and tested, the camera has moved again.
+    m_depthCamera       = CaptureOcclusionCamera(m_params.Cam.get());
+    m_depthCamera.frame = m_frameIndex;
+    m_depthCameraValid  = true;
+
+    // The grid is reduced here, from the depth this frame just finished, and its read starts right away. That is a
+    // frame earlier than reducing it at the top of the next frame, which is what this used to do: a read started
+    // there could land two frames after the depth was drawn at the soonest, one started here can land in one.
+    // Whether it does depends on the GPU - a GPU bound phone is still drawing this frame when the next one culls,
+    // and reads it two frames later either way - but it costs nothing either way: the reduction and the read are
+    // queued, nothing waits on them here (measured: 3.0 ms frames on a desktop unpaced and 79 to 82 ms on the
+    // reference phone, the same with the grid built at either point). Every grid a camera moves against is one
+    // frame less stale wherever the GPU keeps up, which is what keeps the strip of the screen no grid has seen yet
+    // narrow (see WarpDepthGrid).
+    if (m_forwardRenderPass != nullptr && m_forwardRenderPass->m_params.FrameBuffer != nullptr)
+    {
+      BuildDepthGrid(renderer);
+    }
+
+    // The frame's depth is final here, which is what the audit compares this frame's culling against.
+    AuditOcclusion(renderer);
 
     renderer->SetShadowAtlas(nullptr);
 
@@ -368,9 +377,9 @@ namespace ToolKit
     }
 
     // Start the read instead of waiting for it. What the build used to cost was the wait for the GPU to finish
-    // the frame before the pixels came back; they are only needed by the next frame's culling, which projects
-    // against the very camera this frame drew with, so the transfer can run while the rest of the frame is drawn
-    // and be picked up at the top of the next one. That is also why there is one read per frame and no interval
+    // the frame before the pixels came back; they are only needed by a later frame's culling, which warps them from
+    // the very camera this frame drew with, so the transfer runs while the next frame is built and is picked up by
+    // the first PreRender that finds it landed. That is also why there is one read per frame and no interval
     // between reads: the frame overlaps the transfer, and a grid a frame old describes the picture as well as a
     // fresher copy would, so skipping a read buys nothing and only makes a stale grid outlive a change by longer.
     //
@@ -497,6 +506,7 @@ namespace ToolKit
     m_occlusionProjection = camera.projection;
     m_occlusionNear       = camera.nearClip;
     m_occlusionCameraId   = camera.id;
+    m_occlusionFrame      = camera.frame;
   }
 
   void ForwardSceneRenderPath::InvalidateDepthGrid()
@@ -636,19 +646,11 @@ namespace ToolKit
     const uint64 camId = camera ? camera->GetIdVal() : 0;
 
     // The test projects into this frame's view, and the distance between that view and the one the grid was
-    // reduced from is the screen space drift the warp has to carry (see WarpDepthGrid). Reprojection carries the
-    // grid into this frame; with it off the grid is trusted where it was reduced, which is the old behaviour:
-    // cheaper, one frame stale, and it can drop what the camera has just revealed.
-    if (GetEngineSettings().m_graphics->GetOcclusionReprojectionVal())
-    {
-      m_occlusionTestViewProj = camera ? camera->GetProjectViewMatrix() : m_occlusionViewProj;
-      m_occlusionTestView     = camera ? camera->GetViewMatrix() : m_occlusionView;
-    }
-    else
-    {
-      m_occlusionTestViewProj = m_occlusionViewProj;
-      m_occlusionTestView     = m_occlusionView;
-    }
+    // reduced from is the screen space drift the warp carries (see WarpDepthGrid). Trusting the grid where it was
+    // reduced instead - what this did before the warp - drops what the camera has just revealed, and it was
+    // measured to cost no less: the warp runs either way.
+    m_occlusionTestViewProj = camera ? camera->GetProjectViewMatrix() : m_occlusionViewProj;
+    m_occlusionTestView     = camera ? camera->GetViewMatrix() : m_occlusionView;
 
     // A camera that just changed gets a frame with no culling, and its streaks start over: the grid in hand was
     // reduced from another view's depths, so it proves nothing about this one. A camera that merely has no grid
@@ -691,17 +693,40 @@ namespace ToolKit
     {
       return false;
     }
-    const int gridW = int(m_depthGridSize.x);
-    const int gridH = int(m_depthGridSize.y);
 
-    // A volume that starts behind the near plane has nothing in the frame to be compared against.
-    if (nearestDepth <= m_occlusionNear)
+    // The view this frame draws with, not the one the grid was reduced with: the grid has been warped into this
+    // view, so it is here that the volume and the depths have to meet.
+    GridView grid;
+    grid.depth    = m_depthGridWarped.data();
+    grid.covered  = m_depthGridCovered.data();
+    grid.width    = warpW;
+    grid.height   = warpH;
+    grid.viewProj = m_occlusionTestViewProj;
+    grid.nearClip = m_occlusionNear;
+
+    return GridTest(grid, boxMin, boxMax, nearestDepth) == GridVerdict::Hidden;
+  }
+
+  ForwardSceneRenderPath::GridVerdict ForwardSceneRenderPath::GridTest(const GridView& grid,
+                                                                      const Vec3& boxMin,
+                                                                      const Vec3& boxMax,
+                                                                      float nearestDepth)
+  {
+    const int gridW = grid.width;
+    const int gridH = grid.height;
+    if (grid.depth == nullptr || gridW == 0 || gridH == 0)
     {
-      return false;
+      return GridVerdict::NoGrid;
     }
 
-    // The depth the occluders have to beat, in the same view space distance the warped grid holds, with the
-    // slack that distance needs (see LinearDepthSlack).
+    // A volume that starts behind the near plane has nothing in the frame to be compared against.
+    if (nearestDepth <= grid.nearClip)
+    {
+      return GridVerdict::Projection;
+    }
+
+    // The depth the occluders have to beat, in the same view space distance the grid holds, with the slack that
+    // distance needs (see LinearDepthSlack).
     const float volumeDepth = nearestDepth * (1.0f - LinearDepthSlack);
 
     float ndcMinX = 1e30f;
@@ -715,15 +740,13 @@ namespace ToolKit
                    (corner & 2) ? boxMax.y : boxMin.y,
                    (corner & 4) ? boxMax.z : boxMin.z);
 
-      // The view this frame draws with, not the one the grid was reduced with: the grid has been warped into this
-      // view, so it is here that the volume and the depths have to meet.
-      const Vec4 clip = m_occlusionTestViewProj * Vec4(p, 1.0f);
+      const Vec4 clip = grid.viewProj * Vec4(p, 1.0f);
 
       // A corner at or behind the camera has no projection, and the part of the box that is behind
       // the near plane is not what the frame drew. Giving up is the only safe answer.
       if (clip.w <= OcclusionNearEpsilon)
       {
-        return false;
+        return GridVerdict::Projection;
       }
 
       const Vec3 ndc = Vec3(clip) / clip.w;
@@ -744,7 +767,7 @@ namespace ToolKit
 
     if (u1 <= u0 || v1 <= v0)
     {
-      return false;
+      return GridVerdict::Offscreen;
     }
 
     const int gx0 = glm::clamp(int(u0 * float(gridW)), 0, gridW - 1);
@@ -752,6 +775,9 @@ namespace ToolKit
     const int gy0 = glm::clamp(int(v0 * float(gridH)), 0, gridH - 1);
     const int gy1 = glm::clamp(int(v1 * float(gridH)), 0, gridH - 1);
 
+    // The unknown blocks are reported ahead of a depth failure: a footprint that has both would still be kept
+    // with the blocks filled, so it is the depth that decides it, and that is what the reason has to say.
+    bool uncovered = false;
     for (int y = gy0; y <= gy1; ++y)
     {
       for (int x = gx0; x <= gx1; ++x)
@@ -761,27 +787,26 @@ namespace ToolKit
         // A block no source block landed on is a place the grid says nothing about: whatever was there in the frame it
         // was reduced from has moved out of the way, and this volume may be what is behind it. That is the whole point
         // of the warp - it turns "the old picture disagrees" into "the old picture has no opinion".
-        if (!m_depthGridCovered[idx])
+        if (grid.covered != nullptr && !grid.covered[idx])
         {
-          return false;
+          uncovered = true;
+          continue;
         }
 
         // The cell holds the farthest depth that landed on it, so "in front of the volume" means every contributing
         // surface was nearer than the volume's nearest point.
-        if (!(m_depthGridWarped[idx] < volumeDepth))
+        if (!(grid.depth[idx] < volumeDepth))
         {
-          return false;
+          return GridVerdict::Depth;
         }
       }
     }
 
-    return true;
+    return uncovered ? GridVerdict::Uncovered : GridVerdict::Hidden;
   }
 
-  bool ForwardSceneRenderPath::IsOccludedByGrid(const BoundingBox& box) const
+  float ForwardSceneRenderPath::NearestBoxDepth(const BoundingBox& box, const Mat4& view)
   {
-    // Only the box's own nearest point is used here: unlike a light, whose box encloses a smaller
-    // sphere, the box is the volume the caller is asking about.
     float nearestDepth = std::numeric_limits<float>::max();
     for (int corner = 0; corner < 8; ++corner)
     {
@@ -789,10 +814,37 @@ namespace ToolKit
                    (corner & 2) ? box.max.y : box.min.y,
                    (corner & 4) ? box.max.z : box.min.z);
 
-      nearestDepth = glm::min(nearestDepth, -(m_occlusionTestView * Vec4(p, 1.0f)).z);
+      nearestDepth = glm::min(nearestDepth, -(view * Vec4(p, 1.0f)).z);
     }
 
-    return IsOccludedByGrid(box.min, box.max, nearestDepth);
+    return nearestDepth;
+  }
+
+  ForwardSceneRenderPath::GridVerdict ForwardSceneRenderPath::TestBoxAgainstGrid(const BoundingBox& box) const
+  {
+    if (!m_depthGridValid || m_depthGridSize.x == 0 || m_depthGridSize.y == 0)
+    {
+      return GridVerdict::NoGrid;
+    }
+
+    const int warpW = int(m_depthGridWarpSize.x);
+    const int warpH = int(m_depthGridWarpSize.y);
+    if (warpW == 0 || warpH == 0 || m_depthGridWarped.size() != size_t(warpW) * size_t(warpH))
+    {
+      return GridVerdict::NoGrid;
+    }
+
+    GridView grid;
+    grid.depth    = m_depthGridWarped.data();
+    grid.covered  = m_depthGridCovered.data();
+    grid.width    = warpW;
+    grid.height   = warpH;
+    grid.viewProj = m_occlusionTestViewProj;
+    grid.nearClip = m_occlusionNear;
+
+    // Only the box's own nearest point is used here: unlike a light, whose box encloses a smaller
+    // sphere, the box is the volume the caller is asking about.
+    return GridTest(grid, box.min, box.max, NearestBoxDepth(box, m_occlusionTestView));
   }
 
   bool ForwardSceneRenderPath::WarpDepthGrid()
@@ -951,11 +1003,17 @@ namespace ToolKit
                       const float v0 = glm::clamp(minY, -1.0f, 1.0f) * 0.5f + 0.5f;
                       const float v1 = glm::clamp(maxY, -1.0f, 1.0f) * 0.5f + 0.5f;
 
+                      // A quad edge that lands on a cell boundary - every edge does, when the camera has not moved -
+                      // comes out of the projection a rounding error past it, and the neighbouring cell then gets
+                      // this block's depth as well. Farthest wins, so every silhouette spread its far side one cell
+                      // outwards and the meshes right behind an edge were kept: 16 of 1626 hidden meshes on a still
+                      // city view. The edges are pulled in by WarpRectEdgeTolerance, a thousandth of a cell and far
+                      // below a pixel, so a cell the quad really reaches into is still written.
                       DepthGridWarpRect& rect = m_depthGridWarpRects[index];
-                      rect.x0                 = glm::clamp(int(u0 * float(warpW)), 0, warpW - 1);
-                      rect.x1                 = glm::clamp(int(glm::ceil(u1 * float(warpW))) - 1, 0, warpW - 1);
-                      rect.y0                 = glm::clamp(int(v0 * float(warpH)), 0, warpH - 1);
-                      rect.y1                 = glm::clamp(int(glm::ceil(v1 * float(warpH))) - 1, 0, warpH - 1);
+                      rect.x0 = glm::clamp(int(glm::floor(u0 * float(warpW) + WarpRectEdgeTolerance)), 0, warpW - 1);
+                      rect.x1 = glm::clamp(int(glm::ceil(u1 * float(warpW) - WarpRectEdgeTolerance)) - 1, 0, warpW - 1);
+                      rect.y0 = glm::clamp(int(glm::floor(v0 * float(warpH) + WarpRectEdgeTolerance)), 0, warpH - 1);
+                      rect.y1 = glm::clamp(int(glm::ceil(v1 * float(warpH) - WarpRectEdgeTolerance)) - 1, 0, warpH - 1);
                       rect.depth              = testDepth;
                     });
     }
@@ -1098,7 +1156,12 @@ namespace ToolKit
 
   void ForwardSceneRenderPath::CullOccludedEntities(EntityRawPtrArray& entities)
   {
-    if (!OcclusionCullingReady())
+    // The audit needs the candidates of every frame, the ones without a grid in hand as well: those are the frames
+    // that lose the most, and skipping them would make the culler look better than it is.
+    const bool ready = OcclusionCullingReady();
+    const bool audit = OcclusionDebug().audit && GetEngineSettings().m_graphics->GetOcclusionCullingVal();
+    m_occlusionCandidatesFresh = false;
+    if (!ready && !audit)
     {
       return;
     }
@@ -1163,6 +1226,13 @@ namespace ToolKit
       m_occlusionCandidates.push_back(candidate);
     }
 
+    m_occlusionCandidatesFresh = true;
+    if (!ready)
+    {
+      // Audited only: nothing is tested and nothing changes, the candidates keep their NoGrid verdict.
+      return;
+    }
+
     // Pass two, on the frame pool: the grid test itself. It only reads - the grid, its size, the units it is
     // in, the stored view and projection - and each candidate owns its own verdict, so the pool needs no
     // lock and the result does not depend on how the work was split.
@@ -1177,7 +1247,7 @@ namespace ToolKit
                     [&](size_t i)
                     {
                       OcclusionCandidate& candidate = m_occlusionCandidates[i];
-                      candidate.verdict             = IsOccludedByGrid(candidate.box) ? 1 : 0;
+                      candidate.verdict             = TestBoxAgainstGrid(candidate.box);
                     });
     }
 
@@ -1202,11 +1272,20 @@ namespace ToolKit
         continue;
       }
 
-      const OcclusionCandidate& candidate = m_occlusionCandidates[candidateIdx++];
+      OcclusionCandidate& candidate = m_occlusionCandidates[candidateIdx++];
 
-      if (candidate.verdict == 0)
+      if (candidate.verdict != GridVerdict::Hidden)
       {
-        m_entityOcclusionStreak.erase(ntt);
+        // Kept either way, but only a depth that is not nearer is evidence that the mesh is in front. An unknown
+        // cell or a corner behind the near plane is the grid having no opinion, and it keeps the streak where it
+        // was instead of starting it over: a moving camera puts a strip of unknown cells under a mesh for a frame
+        // and takes it away the next, and resetting on that kept such meshes from ever reaching the streak.
+        const bool noOpinion =
+            candidate.verdict == GridVerdict::Uncovered || candidate.verdict == GridVerdict::Projection;
+        if (!noOpinion)
+        {
+          m_entityOcclusionStreak.erase(ntt);
+        }
         kept.push_back(ntt);
         continue;
       }
@@ -1218,6 +1297,7 @@ namespace ToolKit
       // OcclusionStreakToCull frames in a row is dropped.
       if (++m_entityOcclusionStreak[ntt] >= OcclusionStreakToCull)
       {
+        candidate.dropped = true;
         culled++;
         continue;
       }
@@ -1238,6 +1318,271 @@ namespace ToolKit
              totalEntities,
              culled);
     }
+  }
+
+  ForwardSceneRenderPath::OcclusionDebugSettings& ForwardSceneRenderPath::OcclusionDebug()
+  {
+    // Plain values only, so a process lifetime static holds nothing the engine has to release.
+    static OcclusionDebugSettings settings;
+    return settings;
+  }
+
+  void ForwardSceneRenderPath::AuditOcclusion(Renderer* renderer)
+  {
+    OcclusionDebugSettings& debug = OcclusionDebug();
+    if (!debug.audit || !m_occlusionCandidatesFresh || m_depthGridQuad == nullptr || m_depthGridShader == nullptr)
+    {
+      return;
+    }
+    m_occlusionCandidatesFresh = false;
+
+    TK_PROFILE_SCOPE("AuditOcclusion");
+
+    Camera* camera = m_params.Cam.get();
+    if (camera == nullptr)
+    {
+      return;
+    }
+
+    if (!debug.auditCompare)
+    {
+      OcclusionAuditResult result;
+      result.frame      = debug.lastAudit.frame + 1;
+      result.candidates = (int) m_occlusionCandidates.size();
+      result.hidden     = -1;
+      result.gridAge    = m_depthGridValid ? (int) (m_frameIndex - m_occlusionFrame) : -1;
+      for (const OcclusionCandidate& candidate : m_occlusionCandidates)
+      {
+        result.dropped += candidate.dropped ? 1 : 0;
+      }
+      debug.lastAudit = result;
+      return;
+    }
+
+    // The same depth the next frame's grid will be reduced from, reduced the same way, but read now and in the view
+    // that drew it: the grid the culler would have had with no latency at all. Whatever that grid proves hidden is
+    // what a perfect version of this culler drops, at this block size.
+    FramebufferPtr depthSource = m_forwardRenderPass && m_forwardRenderPass->m_params.FrameBuffer
+                                     ? m_forwardRenderPass->m_params.FrameBuffer
+                                     : m_params.MainFramebuffer;
+
+    TexturePtr depthBuffer = depthSource ? depthSource->GetDepthTexture() : nullptr;
+    if (depthBuffer == nullptr || depthBuffer->m_width == 0 || depthBuffer->m_height == 0)
+    {
+      return;
+    }
+
+    if (depthBuffer->IsMultiSampled())
+    {
+      depthBuffer = ResolveDepthBuffer(renderer, depthSource.get(), depthBuffer);
+      if (depthBuffer == nullptr)
+      {
+        return;
+      }
+    }
+
+    const int gridW = glm::max(depthBuffer->m_width / DepthGridBlockSize, 1);
+    const int gridH = glm::max(depthBuffer->m_height / DepthGridBlockSize, 1);
+
+    if (m_auditRt == nullptr)
+    {
+      m_auditRt = MakeNewPtr<RenderTarget>("OcclusionAuditRT");
+      m_auditFb = MakeNewPtr<Framebuffer>("OcclusionAuditFB");
+    }
+
+    if (m_auditRt->m_width != gridW || m_auditRt->m_height != gridH)
+    {
+      TextureSettings settings;
+      settings.WarpS          = GraphicTypes::UVClampToEdge;
+      settings.WarpT          = GraphicTypes::UVClampToEdge;
+      settings.InternalFormat = GraphicTypes::FormatRGBA32F;
+      settings.Format         = GraphicTypes::FormatRGBA;
+      settings.Type           = GraphicTypes::TypeFloat;
+      settings.MinFilter      = GraphicTypes::SampleNearest;
+      settings.MagFilter      = GraphicTypes::SampleNearest;
+
+      m_auditRt->Settings(settings);
+      m_auditRt->ReconstructIfNeeded(gridW, gridH);
+      m_auditFb->ReconstructIfNeeded({gridW, gridH, false, false});
+      m_auditFb->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_auditRt);
+    }
+
+    m_depthGridQuad->m_params.frameBuffer      = m_auditFb;
+    m_depthGridQuad->m_params.clearFrameBuffer = GraphicBitFields::None;
+    m_depthGridQuad->SetFragmentShader(m_depthGridShader, renderer);
+    if (m_depthGridQuad->m_material != nullptr)
+    {
+      m_depthGridQuad->m_material->SetDiffuseTextureVal(nullptr);
+    }
+
+    PassRequirements& reqs = m_depthGridQuad->GetRequirements();
+    reqs                   = PassRequirements();
+    reqs.fragmentShader    = m_depthGridShader;
+    reqs.textures[0]       = depthBuffer;
+
+    m_depthGridQuad->PreRender();
+    m_depthGridQuad->Render();
+
+    const size_t count = size_t(gridW) * size_t(gridH);
+    m_auditScratch.resize(count * 4);
+    m_auditDepth.resize(count);
+
+    renderer->GetBackend()->ReadPixels(m_auditFb.get(),
+                                       0,
+                                       0,
+                                       gridW,
+                                       gridH,
+                                       GraphicTypes::FormatRGBA,
+                                       GraphicTypes::TypeFloat,
+                                       m_auditScratch.data());
+    m_depthGridQuad->PostRender();
+
+    // Into view space distance, the unit the grid test compares in, the same way the warp decodes it.
+    const Mat4 projection = camera->GetProjectionMatrix();
+    const float proj22    = projection[2][2];
+    const float proj32    = projection[3][2];
+    for (size_t i = 0; i < count; ++i)
+    {
+      const float ndcZ = m_auditScratch[i * 4] * 2.0f - 1.0f;
+      const float div  = ndcZ + proj22;
+      m_auditDepth[i]  = glm::abs(div) < 1e-6f ? std::numeric_limits<float>::max() : proj32 / div;
+    }
+
+    GridView grid;
+    grid.depth    = m_auditDepth.data();
+    grid.width    = gridW;
+    grid.height   = gridH;
+    grid.viewProj = camera->GetProjectViewMatrix();
+    grid.nearClip = camera->Near();
+
+    const Mat4 view = camera->GetViewMatrix();
+
+    OcclusionAuditResult result;
+    result.frame      = debug.lastAudit.frame + 1;
+    result.candidates = (int) m_occlusionCandidates.size();
+    result.gridAge    = m_depthGridValid ? (int) (m_frameIndex - m_occlusionFrame) : -1;
+
+    // Where the unknown cells of the warped grid are: a flood from the screen border over unknown cells finds the
+    // strip the old frame never saw, and whatever unknown is left is enclosed by known cells.
+    const int warpW = int(m_depthGridWarpSize.x);
+    const int warpH = int(m_depthGridWarpSize.y);
+    if (m_depthGridValid && warpW > 0 && warpH > 0 && m_depthGridCovered.size() == size_t(warpW) * size_t(warpH))
+    {
+      const size_t cells = size_t(warpW) * size_t(warpH);
+      std::vector<uint8> reached(cells, 0);
+      m_auditFlood.clear();
+
+      const auto seed = [&](int x, int y)
+      {
+        const size_t idx = size_t(y) * size_t(warpW) + size_t(x);
+        if (!m_depthGridCovered[idx] && !reached[idx])
+        {
+          reached[idx] = 1;
+          m_auditFlood.push_back((int) idx);
+        }
+      };
+
+      for (int x = 0; x < warpW; ++x)
+      {
+        seed(x, 0);
+        seed(x, warpH - 1);
+      }
+      for (int y = 0; y < warpH; ++y)
+      {
+        seed(0, y);
+        seed(warpW - 1, y);
+      }
+
+      while (!m_auditFlood.empty())
+      {
+        const int idx = m_auditFlood.back();
+        m_auditFlood.pop_back();
+        const int x = idx % warpW;
+        const int y = idx / warpW;
+        if (x > 0)
+        {
+          seed(x - 1, y);
+        }
+        if (x + 1 < warpW)
+        {
+          seed(x + 1, y);
+        }
+        if (y > 0)
+        {
+          seed(x, y - 1);
+        }
+        if (y + 1 < warpH)
+        {
+          seed(x, y + 1);
+        }
+      }
+
+      result.cells = (int) cells;
+      for (size_t i = 0; i < cells; ++i)
+      {
+        if (!m_depthGridCovered[i])
+        {
+          (reached[i] ? result.holeCellsEdge : result.holeCellsInner)++;
+        }
+      }
+    }
+
+    for (const OcclusionCandidate& candidate : m_occlusionCandidates)
+    {
+      const float nearest = NearestBoxDepth(candidate.box, view);
+      const bool hidden   = GridTest(grid, candidate.box.min, candidate.box.max, nearest) == GridVerdict::Hidden;
+
+      result.hidden  += hidden ? 1 : 0;
+      result.dropped += candidate.dropped ? 1 : 0;
+
+      if (candidate.dropped)
+      {
+        if (!hidden)
+        {
+          result.falseDrops++;
+          if (candidate.entity != nullptr)
+          {
+            const size_t used = strlen(result.falseNames);
+            if (used + 2 < sizeof(result.falseNames))
+            {
+              snprintf(result.falseNames + used,
+                       sizeof(result.falseNames) - used,
+                       "%s%s",
+                       used > 0 ? " " : "",
+                       candidate.entity->GetNameVal().c_str());
+            }
+          }
+        }
+        continue;
+      }
+
+      if (!hidden)
+      {
+        continue;
+      }
+
+      switch (candidate.verdict)
+      {
+      case GridVerdict::Hidden:
+        result.missStreak++;
+        break;
+      case GridVerdict::Uncovered:
+        result.missUncovered++;
+        break;
+      case GridVerdict::Depth:
+      case GridVerdict::Offscreen:
+        result.missDepth++;
+        break;
+      case GridVerdict::Projection:
+        result.missProjection++;
+        break;
+      case GridVerdict::NoGrid:
+        result.missNoGrid++;
+        break;
+      }
+    }
+
+    debug.lastAudit = result;
   }
 
   void ForwardSceneRenderPath::PreRender(Renderer* renderer)
@@ -1746,7 +2091,7 @@ namespace ToolKit
     m_forwardRenderPass->m_params.clearBuffer       = GraphicBitFields::None;
 
     // The forward pass throws its depth away when it ends, which is the right default: nothing else was
-    // reading it. The occlusion grid does, at the top of the next frame, so it is kept while the test is on.
+    // reading it. The occlusion grid does, once the frame's passes are done, so it is kept while the test is on.
     m_forwardRenderPass->m_params.invalidateDepthBuffer = !GetEngineSettings().m_graphics->GetOcclusionCullingVal();
 
     PostProcessingSettingsPtr pps                   = m_params.postProcessSettings;
