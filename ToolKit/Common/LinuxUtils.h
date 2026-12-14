@@ -361,8 +361,19 @@ namespace ToolKit
       // Async path: posix_spawnp, parent returns 0 immediately. Arm
       // a detached watcher thread that reaps and fires the callback.
       // posix_spawnp performs $PATH lookup so names like "code" work.
+      //
+      // The child gets a session of its own. An async child outlives the call by design, but in the caller's
+      // session it also shares the caller's terminal, and when that terminal closes the kernel hangs up every
+      // process on it. That is how the packer lost "adb shell am start": the editor runs the packer in a
+      // console window, the packer spawns the launch and exits, the window closes on success and takes the
+      // launch's own window with it before adb ever runs.
+      posix_spawnattr_t attr;
+      posix_spawnattr_init(&attr);
+      posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+
       pid_t pid = -1;
-      int rc    = posix_spawnp(&pid, argvArr[0], nullptr, nullptr, argvArr, environ);
+      int rc    = posix_spawnp(&pid, argvArr[0], nullptr, &attr, argvArr, environ);
+      posix_spawnattr_destroy(&attr);
       FreeNullTerminatedArgv(argvArr, argcCount);
 
       if (rc != 0)
