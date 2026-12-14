@@ -11,10 +11,12 @@
 #include "Entity.h"
 #include "MathUtil.h"
 #include "PhysicsBodyComponent.h"
+#include "PhysicsSnapshot.h"
 #include "Scene.h"
 #include "TriangleBvh.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
@@ -36,8 +38,10 @@ namespace ToolKit
      */
     struct TriangleRecorder
     {
+      /** Read without the lock, so a gather pays nothing more than this load while recording is off. */
+      std::atomic<bool> enabled {false};
+
       std::mutex lock;
-      bool enabled  = false;
       bool gathered = false; //!< A gather ran since the last take, even one that reached no triangle.
       size_t count  = 0;
       std::unordered_map<ObjectId, Vec3Array> current;
@@ -216,7 +220,7 @@ namespace ToolKit
       }
 
       TriangleRecorder& recorder = GetTriangleRecorder();
-      const bool record          = recorder.enabled && entity != nullptr;
+      const bool record          = recorder.enabled.load(std::memory_order_relaxed) && entity != nullptr;
       Vec3Array recorded;
 
       const BvhTriangleArray& source = bvh.Triangles();
@@ -256,7 +260,8 @@ namespace ToolKit
       {
         std::lock_guard<std::mutex> guard(recorder.lock);
         const size_t triangleCount = recorded.size() / 6;
-        if (recorder.enabled && recorder.count + triangleCount <= MaxRecordedTriangles)
+        if (recorder.enabled.load(std::memory_order_relaxed) &&
+            recorder.count + triangleCount <= MaxRecordedTriangles)
         {
           Vec3Array& target = recorder.current[entity->GetIdVal()];
           target.insert(target.end(), recorded.begin(), recorded.end());
@@ -380,16 +385,41 @@ namespace ToolKit
     return MakeInstance(shape, orientation, position).GetWorldBounds();
   }
 
+  BoundingBox CollideAndSlide::GetMoveBounds(const CollideAndSlideMove& move, const CollideAndSlideSettings& settings)
+  {
+    // Broad phase once for the whole move. The bounds cover the mover at both ends of the
+    // displacement, the ground probe and the step up, so no collider is missed on the way. The step
+    // reach matters for mesh colliders: a whole body is gathered as soon as its bounds touch, but a
+    // mesh only hands over the triangles inside, and the step rises by the step offset and probes
+    // forward by half the mover's footprint (TryStepUp), past what the displacement alone covers.
+    const BoundingBox start = GetShapeBounds(*move.shape, move.orientation, move.position);
+    const BoundingBox end   = GetShapeBounds(*move.shape, move.orientation, move.position + move.displacement);
+    BoundingBox swept       = BoundingBox::Union(start, end);
+
+    const float skin        = glm::max(settings.skinWidth, 1e-4f);
+    float reach             = settings.skinWidth + settings.groundProbeDistance;
+    if (settings.stepOffset > 0.0f)
+    {
+      const float footprint = glm::max(start.GetWidth(), start.GetDepth()) * 0.5f + 2.0f * skin;
+      reach                 = glm::max(reach, settings.stepOffset + 3.0f * skin + footprint);
+    }
+
+    swept.min -= Vec3(reach);
+    swept.max += Vec3(reach);
+
+    return swept;
+  }
+
   void CollideAndSlide::SetTriangleRecording(bool enabled)
   {
     TriangleRecorder& recorder = GetTriangleRecorder();
     std::lock_guard<std::mutex> guard(recorder.lock);
-    if (recorder.enabled == enabled)
+    if (recorder.enabled.load() == enabled)
     {
       return;
     }
 
-    recorder.enabled  = enabled;
+    recorder.enabled.store(enabled);
     recorder.gathered = false;
     recorder.count    = 0;
     recorder.current.clear();
@@ -398,9 +428,7 @@ namespace ToolKit
 
   bool CollideAndSlide::IsTriangleRecording()
   {
-    TriangleRecorder& recorder = GetTriangleRecorder();
-    std::lock_guard<std::mutex> guard(recorder.lock);
-    return recorder.enabled;
+    return GetTriangleRecorder().enabled.load(std::memory_order_relaxed);
   }
 
   void CollideAndSlide::TakeTestedTriangles()
@@ -440,7 +468,7 @@ namespace ToolKit
     }
 
     TriangleRecorder& recorder = GetTriangleRecorder();
-    if (recorder.enabled)
+    if (recorder.enabled.load(std::memory_order_relaxed))
     {
       std::lock_guard<std::mutex> guard(recorder.lock);
       recorder.gathered = true;
@@ -669,30 +697,15 @@ namespace ToolKit
       return result;
     }
 
-    // Broad phase once for the whole move. The bounds cover the mover at both ends of the
-    // displacement, the ground probe and the step up, so no collider is missed on the way. The step
-    // reach matters for mesh colliders: a whole body is gathered as soon as its bounds touch, but a
-    // mesh only hands over the triangles inside, and the step rises by the step offset and probes
-    // forward by half the mover's footprint (TryStepUp), past what the displacement alone covers.
-    const BoundingBox start = GetShapeBounds(*move.shape, move.orientation, move.position);
-    const BoundingBox end   = GetShapeBounds(*move.shape, move.orientation, move.position + move.displacement);
-    BoundingBox swept       = BoundingBox::Union(start, end);
-
-    const float skin        = glm::max(settings.skinWidth, 1e-4f);
-    float reach             = settings.skinWidth + settings.groundProbeDistance;
-    if (settings.stepOffset > 0.0f)
-    {
-      const float footprint = glm::max(start.GetWidth(), start.GetDepth()) * 0.5f + 2.0f * skin;
-      reach                 = glm::max(reach, settings.stepOffset + 3.0f * skin + footprint);
-    }
-
-    swept.min -= Vec3(reach);
-    swept.max += Vec3(reach);
+    // Broad phase once for the whole move (see GetMoveBounds).
+    const BoundingBox swept = GetMoveBounds(move, settings);
 
     ColliderArray colliders;
     GatherColliders(scene, swept, ignoreIds, colliders);
 
-    return Move(move, colliders, settings);
+    result = Move(move, colliders, settings);
+    PhysicsSnapshot::RecordMove(move, settings, ignoreIds, colliders, result);
+    return result;
   }
 
   CollideAndSlideResult CollideAndSlide::Move(const CollideAndSlideMove& move,

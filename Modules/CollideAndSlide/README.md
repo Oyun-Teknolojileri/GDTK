@@ -26,8 +26,10 @@ Modules/CollideAndSlide/
     CollideAndSlide.h/.cpp      Scene gather, depenetration, sweep + slide move
     PhysicsBodyComponent.h/.cpp Static / kinematic body component and its shape
     CharacterController.h/.cpp  Velocity, gravity and jump on top of the solver
+    PhysicsSnapshot.h/.cpp      Saves the active colliders and the latest moves, replays them
   Editor/
-    CollideAndSlideEditor.cpp   Debug lines, ShowPhysicsBodies and the menu entry, through EditorApi.h
+    CollideAndSlideEditor.cpp   Debug lines, ShowPhysicsBodies, the snapshot commands and the menu entry,
+                                through EditorApi.h
 ```
 
 ## Using it
@@ -112,6 +114,45 @@ the entity itself, so a level is made solid by adding the component; `Motion = K
 code drives the body (a character), `Static` says it never moves.
 
 **CharacterController** is the stateful layer: position, velocity, gravity, jump, ground state.
+
+## Snapshots: replaying a collision bug
+
+*Modules -> CollideAndSlide -> Take Physics Snapshot* (or `TakePhysicsSnapshot [label]` in the console) writes
+`<project>/Captures/Physics/<label>_<date>_<time>.tkphys` with the last `PhysicsSnapshot::WindowSeconds` (5) of
+solver moves - each with the mover's shape, start pose, displacement, settings, ignore list and the result it
+produced - and the world they ran in:
+
+- **Static bodies once**, as they are when the snapshot is taken: shape, world transform, a mesh collider's
+  triangles.
+- **Kinematic bodies per move**: a kinematic body moves during the window, so every move carries the kinematic
+  colliders it was tested against, where they were at that move.
+
+The window is counted back from the latest move, not from the clock, so a game paused in the editor still has the
+moments before the pause. The editor records for as long as it runs (`PhysicsSnapshot::SetRecording`); a game
+records nothing unless its own code turns that on, and while it is off a move pays one atomic load for it.
+
+*Verify Last Snapshot* (or `VerifyPhysicsSnapshot [file]`) loads it, gathers each move against the static bodies
+with the solver's own move bounds (`CollideAndSlide::GetMoveBounds`) plus the move's own kinematic colliders, runs
+it through `CollideAndSlide::Move` again and reports the moves whose outcome differs from the recording. Nothing is
+drawn: right after a snapshot it should report no difference, which says the file reproduces the moment, and after a
+solver change the moves that differ are the ones the change touched. Floats are
+written with nine significant digits, which read back to the same bits, so a replay with the same engine reproduces
+the recording exactly; a move that differs means the solver or the world changed since. The replay works at the
+solver level: a wrong displacement coming out of `CharacterController` is replayed as recorded, not explained.
+
+The same menu has the *Show Physics Bodies* checkbox, the menu side of `ShowPhysicsBodies 1 | 0`.
+
+Replay needs no scene and no entity, so a snapshot works as a test or a debugger case:
+
+```cpp
+PhysicsSnapshot snapshot;
+snapshot.Load("Captures/Physics/stuck_20261214_125900.tkphys");
+PhysicsReplayResult r = snapshot.ReplayMove(snapshot.m_moves.size() - 1); // break in here
+int differing = snapshot.Replay(&reportLines, true); // only the moves that differ
+```
+
+The file is plain text: a `body` block per collider and a `move` block per move, so it can also be read or edited
+by hand to cut a case down.
 
 ## Settings worth knowing
 

@@ -232,6 +232,12 @@ namespace ToolKit
     static BoundingBox GetShapeBounds(const ConvexShape& shape, const Mat4& orientation, const Vec3& position);
 
     /**
+     * World bounds a move against a scene gathers its colliders in: the mover at both ends of the displacement,
+     * grown by the ground probe and the step reach.
+     */
+    static BoundingBox GetMoveBounds(const CollideAndSlideMove& move, const CollideAndSlideSettings& settings);
+
+    /**
      * Turns the recording of mesh collider triangles on or off. While it is on, every triangle the collider gather
      * hands to the narrow phase is kept, in world space, for a debug view to draw. Off by default, so a game pays
      * nothing for it; the editor turns it on while it draws physics bodies.

@@ -1926,6 +1926,7 @@ through the object factory.
 | `CollideAndSlide` | `CollideAndSlide.h` | Broad phase over `Scene::m_aabbTree`, depenetration, and the sweep + slide loop |
 | `PhysicsBodyComponent` | `PhysicsBodyComponent.h` | Static / kinematic body marker, its cached shape and the shape's world space debug outline (`AppendDebugLines`) |
 | `CharacterController` | `CharacterController.h` | Velocity, gravity, jump and ground state on top of the solver |
+| `PhysicsSnapshot` | `PhysicsSnapshot.h` | Saves the active colliders and the latest solver moves to a `.tkphys` file and replays them without a scene |
 
 Rules that make it behave:
 
@@ -1946,7 +1947,12 @@ Rules that make it behave:
   grey disabled. A mesh collider shows its bounds box plus, in yellow, the triangles the solver handed to the
   narrow phase since the last frame (`CollideAndSlide::SetTriangleRecording` / `TakeTestedTriangles` /
   `AppendTestedTriangles`; recording is off unless the editor turns it on). The console command
-  `ShowPhysicsBodies 1` draws every body in the scene. All of it is the
+  `ShowPhysicsBodies 1` (or the *Modules -> CollideAndSlide -> Show Physics Bodies* checkbox) draws every body
+  in the scene. *Take Physics Snapshot* / `TakePhysicsSnapshot [label]` saves the last 5 seconds of solver moves to
+  `<project>/Captures/Physics/*.tkphys`, with the static colliders once and the kinematic colliders each move saw,
+  and *Verify Last Snapshot* / `VerifyPhysicsSnapshot [file]` runs those moves again and reports any that differ
+  (`PhysicsSnapshot.h`; replay needs no scene, so a snapshot doubles as a test case). Only the editor records; a
+  game pays one atomic load per move for it. All of it is the
   module's editor half (`Modules/CollideAndSlide/Editor/`, compiled into Editor.exe and registered
   through `EditorApi.h`), the Add Component entry (*Physics -> Physics Body Component*) included.
 - **The scene BVH is the broad phase.** `GatherColliders` asks `AABBTree::VolumeQuery` for the

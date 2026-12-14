@@ -135,6 +135,9 @@ namespace ToolKit
     void GetWireframe(Vec3Array& segments, int circleSegments = 32) const;
 
    private:
+    /** A snapshot restores a shape member by member, so a replay tests the very same shape. */
+    friend class PhysicsSnapshot;
+
     void UpdateBounds();
 
    private:
