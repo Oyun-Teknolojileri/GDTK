@@ -787,34 +787,6 @@ namespace ToolKit
         result.hitWall = true;
       }
 
-      // A mover that slides on the very same plane over and over would burn the whole slide
-      // budget without moving, so the first repeat ends the move.
-      if (hasSlideNormal && glm::dot(normal, lastSlideNormal) > 0.999f)
-      {
-        break;
-      }
-
-      if (kind == SurfaceKind::Wall && startedGrounded && settings.stepOffset > 0.0f)
-      {
-        Vec3 steppedPosition;
-        if (TryStepUp(move, colliders, settings, position, remaining, up, slopeCosine, skin, steppedPosition))
-        {
-          const Vec3 advance  = steppedPosition - position;
-          position            = steppedPosition;
-          remaining          -= advance;
-          result.stepped      = true;
-
-          // The step consumed what it could, the rest of the move continues from the ledge.
-          if (glm::length(remaining) <= settings.minMoveDistance)
-          {
-            remaining = Vec3(0.0f);
-            break;
-          }
-
-          continue;
-        }
-      }
-
       // Advance to the contact but keep the skin gap. A contact at fraction zero means the mover
       // already touches, so the leftover is slid as is.
       Vec3 advance              = remaining * hit.fraction;
@@ -826,6 +798,37 @@ namespace ToolKit
       else
       {
         advance = Vec3(0.0f);
+      }
+
+      // A mover that hits the very same plane again without getting any closer to it would burn
+      // the whole slide budget standing still, so that repeat ends the move. A repeat that made
+      // progress is not one: two neighbouring triangles of a terrain are often within this angle
+      // of each other, and ending the move at the crease between them stopped a character
+      // walking up a gentle slope dead, frame after frame.
+      if (hasSlideNormal && glm::dot(normal, lastSlideNormal) > 0.999f && glm::length(advance) <= 0.0f)
+      {
+        break;
+      }
+
+      if (kind == SurfaceKind::Wall && startedGrounded && settings.stepOffset > 0.0f)
+      {
+        Vec3 steppedPosition;
+        if (TryStepUp(move, colliders, settings, position, remaining, up, slopeCosine, skin, steppedPosition))
+        {
+          const Vec3 stepAdvance  = steppedPosition - position;
+          position                = steppedPosition;
+          remaining              -= stepAdvance;
+          result.stepped      = true;
+
+          // The step consumed what it could, the rest of the move continues from the ledge.
+          if (glm::length(remaining) <= settings.minMoveDistance)
+          {
+            remaining = Vec3(0.0f);
+            break;
+          }
+
+          continue;
+        }
       }
 
       position            += advance;

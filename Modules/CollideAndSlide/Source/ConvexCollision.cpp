@@ -57,6 +57,16 @@ namespace ToolKit
     constexpr float TriangleBackoff       = 4.0f;
 
     /**
+     * Cosine of the angle (2 degrees) within which a contact normal against a triangle is taken to be the triangle's
+     * face normal. GJK reads the normal off two witness points a skin width apart, and far from the origin a float
+     * carries too few digits for that difference: 58 units out, a 7 mm gap gave normals 1e-3 off the face. A motion
+     * slid exactly along the face then read as entering it, the same face blocked the slide at fraction 0, and a
+     * character walking up a gentle slope stopped dead. A face contact has exactly one right normal, so it is used;
+     * an edge or a vertex contact is further off the face than this and keeps the normal GJK found.
+     */
+    constexpr float TriangleFaceSnapCosine = 0.99939f;
+
+    /**
      * Shortest displacement a sweep still tests. Deliberately far below any sweep tolerance: a move
      * shorter than the tolerance can still carry the mover into a surface it already nearly touches,
      * which is what a grounded body with a little downward speed does every frame. Skipping such a
@@ -851,6 +861,36 @@ namespace ToolKit
   {
     ConvexCastResult result;
 
+    // The exact face normal of a triangle target, facing the given contact normal, replaces a contact normal that is
+    // within TriangleFaceSnapCosine of it (see there). Any other target, or an edge or vertex contact, keeps its own.
+    auto snapToFace = [&b](const Vec3& contactNormal) -> Vec3
+    {
+      if (b.shape->GetType() != ConvexShapeType::Triangle)
+      {
+        return contactNormal;
+      }
+
+      const Vec3* corners = b.shape->GetTrianglePoints();
+      const Vec3 p0       = Vec3(b.transform * Vec4(corners[0], 1.0f));
+      const Vec3 p1       = Vec3(b.transform * Vec4(corners[1], 1.0f));
+      const Vec3 p2       = Vec3(b.transform * Vec4(corners[2], 1.0f));
+      const Vec3 cross    = glm::cross(p1 - p0, p2 - p0);
+      const float area    = glm::length(cross);
+      if (area <= 0.0f || !std::isfinite(area))
+      {
+        return contactNormal;
+      }
+
+      Vec3 face         = cross / area;
+      const float along = glm::dot(face, contactNormal);
+      if (along < 0.0f)
+      {
+        face = -face;
+      }
+
+      return glm::abs(along) >= TriangleFaceSnapCosine ? face : contactNormal;
+    };
+
     const float sweepDistance = glm::length(displacement);
     if (!a.IsValid() || !b.IsValid() || sweepDistance <= MinSweepDistance)
     {
@@ -874,8 +914,8 @@ namespace ToolKit
       {
         // Overlapping: the penetration query is the only one with a usable direction.
         const ConvexPenetrationResult penetration = ConvexPenetration(moved, b);
-        const Vec3 contactNormal =
-            penetration.hit && glm::length(penetration.normal) > 0.5f ? penetration.normal : -direction;
+        const Vec3 contactNormal = snapToFace(
+            penetration.hit && glm::length(penetration.normal) > 0.5f ? penetration.normal : -direction);
 
         if (iteration == 0 && glm::dot(direction, contactNormal) >= -ContactBlockEpsilon)
         {
@@ -939,6 +979,8 @@ namespace ToolKit
           }
         }
 
+        contactNormal = snapToFace(contactNormal);
+
         if (iteration == 0 && glm::dot(direction, contactNormal) >= -ContactBlockEpsilon)
         {
           // Touching, but the motion runs along the surface or away from it. A body walking on
@@ -968,7 +1010,7 @@ namespace ToolKit
       {
         result.hit      = true;
         result.fraction = fraction;
-        result.normal   = -distance.normal;
+        result.normal   = snapToFace(-distance.normal);
         result.point    = distance.pointB;
         result.distance = sweepDistance * fraction;
         return result;
