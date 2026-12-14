@@ -11,6 +11,8 @@
 #include "Logger.h"
 #include "Types.h"
 
+// Static: the engine compiles its own copy for the font atlas (FontAtlas.cpp), and the two must not clash.
+#define STB_TRUETYPE_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb/stb_truetype.h"
 

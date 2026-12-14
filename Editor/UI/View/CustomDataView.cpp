@@ -18,6 +18,8 @@
 #include <Mesh.h>
 #include <Prefab.h>
 
+#include <algorithm>
+#include <filesystem>
 #include <variant>
 
 namespace ToolKit
@@ -34,6 +36,77 @@ namespace ToolKit
       {
         static StringArray stack;
         return stack;
+      }
+
+      /** Value an engine file is stored with by a resource file picker, see UIHint::resourceFolder. */
+      const String EngineResourceRoot = "ToolKit/";
+
+      /** Lists the files of a resource folder, project first, then engine, sorted by name. */
+      void CollectResourceFiles(const String& root, const String& folder, StringArray& names)
+      {
+        names.clear();
+
+        std::error_code err;
+        const String dir = ConcatPaths({root, folder});
+        if (!std::filesystem::is_directory(dir, err))
+        {
+          return;
+        }
+
+        for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(dir, err))
+        {
+          if (entry.is_regular_file(err))
+          {
+            names.push_back(PathToString(entry.path().filename()));
+          }
+        }
+
+        std::sort(names.begin(), names.end());
+      }
+
+      /** Draws a String parameter as a pick list of the files in its UIHint::resourceFolder. */
+      void ShowResourceFileCombo(ParameterVariant* var)
+      {
+        const String current = var->GetVar<String>();
+        const String preview = current.empty() ? "None" : current;
+        if (!ImGui::BeginCombo(var->m_name.c_str(), preview.c_str()))
+        {
+          return;
+        }
+
+        const String& folder     = var->m_hint.resourceFolder;
+        const String projectRoot = ResourcePath(false);
+        const String engineRoot  = ResourcePath(true);
+
+        StringArray names;
+        auto listFn = [&](const String& root, bool engine) -> void
+        {
+          CollectResourceFiles(root, folder, names);
+          for (const String& name : names)
+          {
+            const String value  = engine ? EngineResourceRoot + name : name;
+            const String label  = (engine ? name + " (Engine)" : name) + "##" + value;
+            const bool selected = value == current;
+            if (ImGui::Selectable(label.c_str(), selected) && !selected)
+            {
+              *var = value;
+            }
+
+            if (selected)
+            {
+              ImGui::SetItemDefaultFocus();
+            }
+          }
+        };
+
+        // Without an open project the resource root is the engine's, which would list every file twice.
+        if (NormalizePath(projectRoot) != NormalizePath(engineRoot))
+        {
+          listFn(projectRoot, false);
+        }
+        listFn(engineRoot, true);
+
+        ImGui::EndCombo();
       }
     } // namespace
 
@@ -793,8 +866,24 @@ namespace ToolKit
         break;
         case ParameterVariant::VariantType::String:
         {
+          if (!var->m_hint.resourceFolder.empty())
+          {
+            ShowResourceFileCombo(var);
+            break;
+          }
+
           String val = var->GetVar<String>();
-          if (ImGui::InputText(var->m_name.c_str(), &val) && IsTextInputFinalized())
+          if (var->m_hint.isMultiline)
+          {
+            // Enter starts a new line here, so every edit is applied as it is typed.
+            const float lineCount = 4.0f;
+            const ImVec2 boxSize(0.0f, ImGui::GetTextLineHeightWithSpacing() * lineCount);
+            if (ImGui::InputTextMultiline(var->m_name.c_str(), &val, boxSize))
+            {
+              *var = val;
+            }
+          }
+          else if (ImGui::InputText(var->m_name.c_str(), &val) && IsTextInputFinalized())
           {
             *var = val;
           }

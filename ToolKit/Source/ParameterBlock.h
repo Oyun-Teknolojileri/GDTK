@@ -166,8 +166,34 @@ namespace ToolKit
      *
      * Kept last so the existing UIHint brace initializers at the _Define calls stay valid.
      */
-    bool animatable = false;
+    bool animatable           = false;
+
+    /** Edits a String parameter in a multi line text box. */
+    bool isMultiline          = false;
+
+    /**
+     * Turns a String parameter into a pick list of the files in this resource folder ("Fonts"), of the project and
+     * of the engine. The value is the path relative to the folder; an engine file carries the "ToolKit/" root, so
+     * the matching ...Path() function (FontPath) resolves either. Empty for a free text String.
+     */
+    String resourceFolder;
   };
+
+  /** Marks a String parameter to be edited in a multi line text box. */
+  inline UIHint Multiline()
+  {
+    UIHint hint;
+    hint.isMultiline = true;
+    return hint;
+  }
+
+  /** Marks a String parameter to be picked from the files of a resource folder, see UIHint::resourceFolder. */
+  inline UIHint ResourceFilePicker(const String& folder)
+  {
+    UIHint hint;
+    hint.resourceFolder = folder;
+    return hint;
+  }
 
   /**
    * Marks a parameter as keyframable, for the _Define calls that opt in:

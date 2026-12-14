@@ -122,6 +122,8 @@ namespace ToolKit
     return inWorld ? m_worldBoundingBoxCache : m_localBoundingBoxCache;
   }
 
+  bool Entity::GetRenderClipBox(BoundingBox& clipBox) { return false; }
+
   ObjectPtr Entity::Copy() const
   {
     EntityPtr cpy = MakeNewPtrCasted<Entity>(Class()->Name);

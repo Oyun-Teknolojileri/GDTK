@@ -98,10 +98,25 @@ namespace ToolKit
     if (e->m_type == Event::EventType::Mouse || e->m_type == Event::EventType::Touch)
 
     {
-      const BoundingBox& box = surface->GetBoundingBox(true);
-      Ray ray                = vp->RayFromMousePosition(); // Game viewport sets the mouse location at its update.
+      BoundingBox box = surface->GetBoundingBox(true);
 
-      float t                = 0.0f;
+      // The part of a surface its parent clips away is not drawn, so it does not take the mouse either.
+      BoundingBox clipBox;
+      if (surface->GetRenderClipBox(clipBox))
+      {
+        box.min.x = glm::max(box.min.x, clipBox.min.x);
+        box.min.y = glm::max(box.min.y, clipBox.min.y);
+        box.max.x = glm::min(box.max.x, clipBox.max.x);
+        box.max.y = glm::min(box.max.y, clipBox.max.y);
+        if (box.min.x >= box.max.x || box.min.y >= box.max.y)
+        {
+          return false;
+        }
+      }
+
+      Ray ray = vp->RayFromMousePosition(); // Game viewport sets the mouse location at its update.
+
+      float t = 0.0f;
       if (RayBoxIntersection(ray, box, t))
       {
         return true;
@@ -111,6 +126,36 @@ namespace ToolKit
   }
 
   CameraPtr UIManager::GetUICamera() { return m_uiCamera; }
+
+  FontAtlasPtr UIManager::GetFontAtlas(const String& file, float pixelHeight)
+  {
+    const int pixels = glm::max(1, (int) std::round(pixelHeight));
+    const String key = file + "|" + std::to_string(pixels);
+
+    auto cached      = m_fontAtlases.find(key);
+    if (cached != m_fontAtlases.end())
+    {
+      if (FontAtlasPtr atlas = cached->second.lock())
+      {
+        return atlas;
+      }
+    }
+
+    // Drop the entries whose atlas is gone, so the map does not grow with every size ever used.
+    for (auto entry = m_fontAtlases.begin(); entry != m_fontAtlases.end();)
+    {
+      entry = entry->second.expired() ? m_fontAtlases.erase(entry) : std::next(entry);
+    }
+
+    FontAtlasPtr atlas = MakeNewPtr<FontAtlas>();
+    if (!atlas->Load(file, (float) pixels))
+    {
+      return nullptr;
+    }
+
+    m_fontAtlases[key] = atlas;
+    return atlas;
+  }
 
   void UIManager::SetUICamera(CameraPtr cam) { m_uiCamera = cam; }
 

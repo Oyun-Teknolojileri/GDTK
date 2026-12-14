@@ -14,6 +14,7 @@
 #include <Canvas.h>
 #include <Dpad.h>
 #include <Surface.h>
+#include <Text.h>
 
 namespace ToolKit
 {
@@ -64,6 +65,17 @@ namespace ToolKit
             btn->Update(Vec2(100.0f, 30.0f));
             btn->GetMeshComponent()->Init(false);
             currScene->AddEntity(btn);
+          }
+        }
+
+        if (ImGui::MenuItem("Text"))
+        {
+          if (failCheckFn())
+          {
+            TextPtr text = MakeNewPtr<Text>();
+            text->Update(Vec2(200.0f, 40.0f), Vec2(0.0f));
+            text->GetMeshComponent()->Init(false);
+            currScene->AddEntity(text);
           }
         }
 

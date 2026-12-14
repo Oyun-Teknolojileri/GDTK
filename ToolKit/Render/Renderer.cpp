@@ -37,6 +37,7 @@
 #include "Viewport.h"
 
 #include <cstring>
+#include <limits>
 
 #include "DebugNew.h"
 
@@ -401,6 +402,7 @@ namespace ToolKit
     }
 
     FeedUniforms(m_currentProgram, job);
+    ApplyJobClip(job);
 
     const Mesh* mesh = job.Mesh;
 
@@ -418,6 +420,61 @@ namespace ToolKit
     }
 
     Stats::IncrementStat(FrameStatType::DrawCall);
+  }
+
+  void Renderer::ApplyJobClip(const RenderJob& job)
+  {
+    if (!job.clipEnabled)
+    {
+      ResetJobClip();
+      return;
+    }
+
+    // Project the clip box to the screen. The box is flat for a ui element, its corners in x / y are enough.
+    const Mat4& projectionView = m_cameraCacheItem.data.projectionView;
+    const BoundingBox& box     = job.ClipBox;
+    const float depth          = (box.min.z + box.max.z) * 0.5f;
+    const Vec2 corners[4]      = {Vec2(box.min.x, box.min.y),
+                                  Vec2(box.max.x, box.min.y),
+                                  Vec2(box.min.x, box.max.y),
+                                  Vec2(box.max.x, box.max.y)};
+
+    Vec2 ndcMin(std::numeric_limits<float>::max());
+    Vec2 ndcMax(std::numeric_limits<float>::lowest());
+    for (const Vec2& corner : corners)
+    {
+      Vec4 clip = projectionView * Vec4(corner, depth, 1.0f);
+      if (std::abs(clip.w) > 0.0f)
+      {
+        clip /= clip.w;
+      }
+
+      ndcMin = glm::min(ndcMin, Vec2(clip));
+      ndcMax = glm::max(ndcMax, Vec2(clip));
+    }
+
+    // Scissor rectangles are in window coordinates with the origin at the bottom left; the backend converts
+    // when its convention differs.
+    const Vec2 size   = Vec2((float) m_viewportRect.x, (float) m_viewportRect.y);
+    const Vec2 origin = Vec2((float) m_viewportRect.z, (float) m_viewportRect.w);
+    const Vec2 lower  = glm::clamp((ndcMin * 0.5f + 0.5f) * size, Vec2(0.0f), size);
+    const Vec2 upper  = glm::clamp((ndcMax * 0.5f + 0.5f) * size, Vec2(0.0f), size);
+
+    const Vec2 start  = glm::round(lower);
+    const Vec2 extent = glm::max(glm::round(upper) - start, Vec2(0.0f));
+
+    m_backend->SetScissor((uint) (origin.x + start.x), (uint) (origin.y + start.y), (uint) extent.x, (uint) extent.y);
+    m_backend->EnableScissorTest(true);
+    m_jobClipActive = true;
+  }
+
+  void Renderer::ResetJobClip()
+  {
+    if (m_jobClipActive)
+    {
+      m_backend->EnableScissorTest(false);
+      m_jobClipActive = false;
+    }
   }
 
   void Renderer::RenderBatch(const RenderJob& job, uint instanceCount, uint firstInstance)
@@ -487,6 +544,9 @@ namespace ToolKit
                                 GraphicBitFields discardBits)
   {
     TK_PROFILE_FUNCTION();
+
+    // A scissor left on by a clipped job must neither clip this pass's clear nor its draws.
+    ResetJobClip();
 
     PassDesc desc;
     desc.target      = frameBuffer;

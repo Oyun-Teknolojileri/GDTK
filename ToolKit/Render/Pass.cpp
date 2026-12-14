@@ -169,7 +169,9 @@ namespace ToolKit
       BoundingBox bbox;
       bool cullFlip     = false;
       bool shadowCaster = true;
-      bool hasAnimData  = false;
+      bool clipEnabled  = false;
+      BoundingBox clipBox;
+      bool hasAnimData = false;
       AnimData animData;
     };
 
@@ -210,6 +212,7 @@ namespace ToolKit
       rd.bbox           = ntt->GetBoundingBox(true);
       rd.cullFlip       = ntt->m_node->RequireCullFlip();
       rd.shadowCaster   = meshComp->GetCastShadowVal();
+      rd.clipEnabled    = ntt->GetRenderClipBox(rd.clipBox);
 
       if (MaterialComponent* matComp = ntt->GetComponentFast<MaterialComponent>())
       {
@@ -329,6 +332,8 @@ namespace ToolKit
                       job.ShadowCaster    = rd.shadowCaster;
                       job.WorldTransform  = rd.worldTransform;
                       job.BoundingBox     = rd.bbox;
+                      job.clipEnabled     = rd.clipEnabled;
+                      job.ClipBox         = rd.clipBox;
 
                       if (rd.hasAnimData)
                       {

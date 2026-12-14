@@ -8,6 +8,7 @@
 #pragma once
 
 #include "Camera.h"
+#include "FontAtlas.h"
 #include "Surface.h"
 #include "Types.h"
 #include "Viewport.h"
@@ -152,6 +153,16 @@ namespace ToolKit
      */
     void SetUICamera(CameraPtr cam);
 
+    /**
+     * Returns the glyph atlas of a font at a pixel height, building it on the first request. Text entities of the
+     * same font and size share one atlas. The manager does not keep an atlas alive: it is released with the last
+     * Text that uses it, so changing a font size does not pile up textures.
+     * @param file Full path of the font file.
+     * @param pixelHeight Font height in pixels, rounded to a whole pixel for the lookup.
+     * @return The atlas, or nullptr if the font could not be loaded.
+     */
+    FontAtlasPtr GetFontAtlas(const String& file, float pixelHeight);
+
    private:
     /**
      * Update each layer with corresponding viewport.
@@ -192,6 +203,9 @@ namespace ToolKit
     bool m_mouseReleased = true;
 
     ViewportPtrArray m_viewportsToUpdateLayers; //!< UIManager only updates the layers in these viewports.
+
+    /** Atlases by "file|pixel height". Weak, see GetFontAtlas. Main thread only. */
+    std::unordered_map<String, FontAtlasWeakPtr> m_fontAtlases;
   };
 
 } // namespace ToolKit

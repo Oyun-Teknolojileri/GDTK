@@ -203,6 +203,8 @@ namespace ToolKit
         SurfaceCategory.Priority,
         true,
         true);
+
+    ClipByParent_Define(false, SurfaceCategory.Name, SurfaceCategory.Priority, true, true);
   }
 
   void Surface::ParameterEventConstructor()
@@ -248,6 +250,38 @@ namespace ToolKit
     m_onMouseExit  = nullptr;
     m_onMouseOver  = nullptr;
     m_onMouseClick = nullptr;
+  }
+
+  bool Surface::GetRenderClipBox(BoundingBox& clipBox)
+  {
+    if (!GetClipByParentVal())
+    {
+      return false;
+    }
+
+    EntityPtr parentNtt = Parent();
+    if (parentNtt == nullptr)
+    {
+      return false;
+    }
+
+    Surface* parentSurface = parentNtt->As<Surface>();
+    if (parentSurface == nullptr)
+    {
+      return false;
+    }
+
+    clipBox = parentSurface->GetBoundingBox(true);
+
+    // A clipped parent hands its own clip down, so nested clipping narrows instead of widening.
+    BoundingBox parentClip;
+    if (parentSurface->GetRenderClipBox(parentClip))
+    {
+      clipBox.min = glm::max(clipBox.min, parentClip.min);
+      clipBox.max = glm::max(clipBox.min, glm::min(clipBox.max, parentClip.max));
+    }
+
+    return true;
   }
 
   void Surface::CreateQuat()

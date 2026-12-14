@@ -1085,6 +1085,8 @@ namespace ToolKit
         return;
       }
       m_pendingPassDesc = desc;
+      m_passWidth       = m_swapchain->GetExtent().width;
+      m_passHeight      = m_swapchain->GetExtent().height;
       m_swapchain->BeginSwapchainPass(desc.clearColor);
       return;
     }
@@ -1122,6 +1124,8 @@ namespace ToolKit
 
     m_pendingPassDesc = desc;
     m_activePassFb    = fbData;
+    m_passWidth       = fbData->width;
+    m_passHeight      = fbData->height;
 
     if (VkCommandBuffer cb = m_swapchain->GetCurrentCommandBuffer(); cb != VK_NULL_HANDLE)
     {
@@ -1218,7 +1222,16 @@ namespace ToolKit
 
   void VulkanBackend::SetScissor(uint x, uint y, uint w, uint h)
   {
-    m_cachedScissor = {(uint32_t) x, (uint32_t) y, (uint32_t) w, (uint32_t) h, true};
+    // The engine passes a GL style rectangle, origin at the bottom left. The negative height viewport flips the
+    // image but not the scissor, which stays in framebuffer space with the origin at the top left.
+    const uint32_t top = (uint32_t) y + (uint32_t) h;
+    const uint32_t yVk = m_passHeight > top ? m_passHeight - top : 0u;
+    RecordScissor((uint32_t) x, yVk, (uint32_t) w, (uint32_t) h);
+  }
+
+  void VulkanBackend::RecordScissor(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+  {
+    m_cachedScissor = {x, y, w, h, true};
     if (m_swapchain == nullptr || !m_swapchain->IsFrameActive())
     {
       return;
@@ -3680,7 +3693,12 @@ namespace ToolKit
 
   void VulkanBackend::EnableScissorTest(bool enable)
   {
-    // Scissor is dynamic state in Vulkan; "disable" means a full-viewport scissor.
+    // Scissor is dynamic state in Vulkan; "disable" means a scissor covering the whole target. Enabling needs
+    // nothing: the rectangle SetScissor recorded is already in effect.
+    if (!enable && m_passWidth > 0 && m_passHeight > 0)
+    {
+      RecordScissor(0, 0, m_passWidth, m_passHeight);
+    }
   }
 
   void VulkanBackend::ReadPixels(int x, int y, int w, int h, GraphicTypes format, GraphicTypes type, void* data)

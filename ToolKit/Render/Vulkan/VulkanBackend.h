@@ -274,6 +274,14 @@ namespace ToolKit
     CachedRect2D m_cachedViewport {};
     CachedRect2D m_cachedScissor {};
 
+    /** Size of the target of the open pass. SetScissor flips its bottom left rectangle against the height, and
+     *  EnableScissorTest(false) restores a scissor covering all of it. */
+    uint32_t m_passWidth  = 0;
+    uint32_t m_passHeight = 0;
+
+    /** Records a scissor already in Vulkan's top left convention and caches it for FlushAndResetRing. */
+    void RecordScissor(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+
     /** Recovery for per-draw ring overflow: flush in-progress cb, wait, reset pools/cache/ring,
         re-issue dynamic state onto the new cb. Shadow state preserved. */
     void FlushAndResetRing();

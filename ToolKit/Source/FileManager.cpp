@@ -521,6 +521,15 @@ namespace ToolKit
     // Layers
     GetAllPaths(LayerPath(""));
 
+    // Fonts. A Text entity names its font in a string parameter and no resource manager tracks the file, so the
+    // project's font folder is packed whole. The engine fonts are already in through DefaultPath above.
+    std::error_code fontDirErr;
+    const String projectFonts = FontPath("");
+    if (std::filesystem::is_directory(projectFonts, fontDirErr))
+    {
+      GetAllPaths(projectFonts);
+    }
+
     // Light probe bakes. A .pbs is not a Resource: a component names it in a string parameter and
     // ProbeBrickPool.cpp loads it, so none of the managers above reports it. Without this walk a
     // published build keeps its scenes and silently loses its global illumination, because the

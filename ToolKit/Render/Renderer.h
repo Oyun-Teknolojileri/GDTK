@@ -651,6 +651,16 @@ namespace ToolKit
 
     void FeedUniforms(const GpuProgramPtr& program, const RenderJob& job);
 
+    /**
+     * Scissors the draw to the job's clip box (RenderJob::clipEnabled) projected with the bound camera, or turns
+     * a scissor left on by an earlier job off. SetFramebuffer turns it off as well, so a clip never leaks into the
+     * next pass.
+     */
+    void ApplyJobClip(const RenderJob& job);
+
+    /** Turns off a scissor ApplyJobClip turned on. */
+    void ResetJobClip();
+
     /** Maps the atlas blur UBO and draws the slot quads with the program bound for the current axis. */
     void DrawAtlasBlurSlots();
 
@@ -730,6 +740,9 @@ namespace ToolKit
 
     /** Current viewport size (x,y) and position (z,w) */
     UVec4 m_viewportRect;
+
+    /** A job clip has left the scissor test on. See ApplyJobClip. */
+    bool m_jobClipActive                           = false;
 
     /*
      * This framebuffer can ONLY have 1 color attachment and no other attachments.

@@ -35,6 +35,13 @@ namespace ToolKit
     virtual void ResetCallbacks();
 
     /**
+     * With ClipByParent set and a Surface (a Canvas included) as the parent, returns the parent's world box,
+     * narrowed by the parent's own clip box when the parent is clipped too. The parent does not have to be
+     * drawn: a Canvas clips by its size alone.
+     */
+    bool GetRenderClipBox(BoundingBox& clipBox) override;
+
+    /**
      * To reflect the size & pivot changes,this function regenerates the geometry.
      * @param byTexture - if true send, the geometry is updated based on material's diffuse texture.
      */
@@ -65,6 +72,7 @@ namespace ToolKit
     TKDeclareParam(Vec2, PivotOffset);
     TKDeclareParam(MaterialPtr, Material);
     TKDeclareParam(VariantCallback, UpdateSizeFromTexture);
+    TKDeclareParam(bool, ClipByParent);
 
     // UI states.
     bool m_mouseOver    = false;

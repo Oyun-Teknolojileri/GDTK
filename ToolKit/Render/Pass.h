@@ -145,10 +145,12 @@ namespace ToolKit
     bool ShadowCaster                                = true;    //!< Account in shadow map construction.
     bool frustumCulled                               = false;   //!< States that the job is culled by a camera.
     bool requireCullFlip = false; //!< Negative determinant in transform requires cull side flip.
+    bool clipEnabled     = false; //!< The draw is scissored to ClipBox, see Entity::GetRenderClipBox.
 
-    BoundingBox BoundingBox; //!< World space bounding box.
-    Mat4 WorldTransform;     //!< World transform of the entity.
-    AnimData animData;       //!< Animation data of render job.
+    BoundingBox BoundingBox;      //!< World space bounding box.
+    ToolKit::BoundingBox ClipBox; //!< World space clip box, valid when clipEnabled is set.
+    Mat4 WorldTransform;          //!< World transform of the entity.
+    AnimData animData;            //!< Animation data of render job.
 
     LightRawPtrArray lights;
   };

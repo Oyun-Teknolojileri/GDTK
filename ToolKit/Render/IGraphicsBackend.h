@@ -95,6 +95,7 @@ namespace ToolKit
     virtual void FinishPass()                                                                               = 0;
 
     virtual void SetViewport(uint x, uint y, uint w, uint h)                                                = 0;
+    /** Scissor rectangle in window coordinates, origin at the bottom left of the current target (GL convention). */
     virtual void SetScissor(uint x, uint y, uint w, uint h)                                                 = 0;
 
     virtual void ClearBuffer(GraphicBitFields fields, const Vec4& color)                                    = 0;
@@ -240,6 +241,7 @@ namespace ToolKit
 
     virtual bool ValidateBackbufferSrgbEncoding()                                                           = 0;
 
+    /** Turns the scissor test on or off. Off means the whole current target is drawn. */
     virtual void EnableScissorTest(bool enable)                                                             = 0;
 
     virtual void ReadPixels(int x, int y, int w, int h, GraphicTypes format, GraphicTypes type, void* data) = 0;

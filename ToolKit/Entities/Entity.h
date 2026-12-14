@@ -60,6 +60,14 @@ namespace ToolKit
     /** Returns the bounding box of the entity. If exist uses mesh to calculate boundary. */
     virtual const BoundingBox& GetBoundingBox(bool inWorld = false);
 
+    /**
+     * Returns the world space box the draws of this entity are clipped to. The renderer turns its x / y extent
+     * into a scissor rectangle, so the clip is axis aligned on the screen. Entities draw unclipped by default.
+     * @param clipBox World space clip box, valid only when true is returned.
+     * @return true if the entity's draws must be clipped.
+     */
+    virtual bool GetRenderClipBox(BoundingBox& clipBox);
+
     ObjectPtr Copy() const override;
 
     /**
