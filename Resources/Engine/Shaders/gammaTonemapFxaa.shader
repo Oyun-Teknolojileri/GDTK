@@ -40,6 +40,11 @@ TK_LOC(2) in vec2 v_texture;
 			{
 				fragColor.rgb = Gamma(fragColor.rgb);
 			}
+
+			// This is the picture the window shows, and alpha has no meaning there. A window surface with an
+			// alpha channel (Android) is composited by it, so the scene's alpha of 0 left the screen black
+			// everywhere but under the UI, which blends an alpha of its own in.
+			fragColor.a = 1.0;
 		}
 	-->
 	</source>
