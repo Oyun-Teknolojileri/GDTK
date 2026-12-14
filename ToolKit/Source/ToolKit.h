@@ -18,6 +18,7 @@
 #include "Types.h"
 
 #include <atomic>
+#include <ctime>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -148,6 +149,22 @@ namespace ToolKit
    * need to know about module handles at all.
    */
   TK_API void SetEngineBuildStampFn(const char* (*fn)());
+
+  /** Converts a calendar time to local time. Returns false when the conversion fails. */
+  using LocalTimeFn = bool (*)(std::time_t time, std::tm* local);
+
+  /**
+   * Lets the host say how a calendar time becomes local time. The thread safe conversion has a different name on
+   * every platform (localtime_s, localtime_r), so the core does not call one: the host assigns
+   * PlatformHelpers::ToLocalTime (Common/PlatformHelper.h) in its startup.
+   */
+  TK_API void SetLocalTimeFn(LocalTimeFn fn);
+
+  /**
+   * The current local time formatted with strftime, for file names and log lines. Without a host hook it falls back
+   * to the seconds since the epoch, which still sorts and is still unique per second.
+   */
+  TK_API String GetLocalTimeStamp(const char* format = "%Y%m%d_%H%M%S");
 
   /**
    * Main class that provides access to all sorts of manager and utility functionalities provided by the Engine.

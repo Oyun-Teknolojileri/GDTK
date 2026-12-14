@@ -585,6 +585,9 @@ namespace ToolKit
       return buffer;
     }
 
+    // Thread safe local time conversion, assigned to the engine with SetLocalTimeFn.
+    inline bool ToLocalTime(std::time_t time, std::tm* local) { return localtime_r(&time, local) != nullptr; }
+
     // Timestamp of the engine library that is loaded right now, which is what a host wants to show to
     // tell one build from another: rebuilding the library leaves the executable untouched, so the
     // executable's own timestamp would keep pointing at an older build. Reads the file time of the

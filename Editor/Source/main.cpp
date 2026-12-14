@@ -381,6 +381,7 @@ namespace ToolKit
             // Tell the engine how to report its build: the platform layer reads the timestamp of the
             // library that is actually loaded, the core stays free of module handles.
             SetEngineBuildStampFn(&PlatformHelpers::GetModuleBuildStamp);
+            SetLocalTimeFn(&PlatformHelpers::ToLocalTime);
 
             HandleArguments(argv, argc);
             g_app->m_displayBounds  = UVec2(displayBounds.w, displayBounds.h);

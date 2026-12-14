@@ -3166,7 +3166,7 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Editor lightmap bake runner | `Editor/Source/LightmapBaker.h` |
 | Probe refinement (varying density levels, written into the pool) | `Modules/LightProbeBake/Source/ProbeRefine.h` |
 | Open work collected from the retired plan docs | `gdtk-overview.md` 16 |
-| Host / platform glue (exec paths, shortcuts, app icon) | `ToolKit/Common/PlatformHelper.h` |
+| Host / platform glue (exec paths, shortcuts, app icon, local time) | `ToolKit/Common/PlatformHelper.h`; the engine reaches it only through host assigned hooks (`SetLocalTimeFn`, `SetEngineBuildStampFn`, `PluginManager` module hooks), see AGENTS.md "Platform-Specific Code" |
 | Workspace (project and workspace management) | `Modules/Workspace/Source/Workspace.h` |
 | Build deps | `BuildScripts/build_dependencies.py` |
 | Dep wrapper (assimp name fix, output dirs) | `Dependency/CMakeLists.txt` |

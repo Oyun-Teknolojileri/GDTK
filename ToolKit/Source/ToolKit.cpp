@@ -127,6 +127,26 @@ namespace ToolKit
 
   void SetEngineBuildStampFn(const char* (*fn)()) { g_engineBuildStampFn = fn; }
 
+  static LocalTimeFn g_localTimeFn = nullptr;
+
+  void SetLocalTimeFn(LocalTimeFn fn) { g_localTimeFn = fn; }
+
+  String GetLocalTimeStamp(const char* format)
+  {
+    const std::time_t now = std::time(nullptr);
+    std::tm local         = {};
+    if (g_localTimeFn != nullptr && g_localTimeFn(now, &local))
+    {
+      char buffer[64] = {};
+      if (std::strftime(buffer, sizeof(buffer), format, &local) > 0)
+      {
+        return String(buffer);
+      }
+    }
+
+    return std::to_string(int64(now));
+  }
+
   const char* GetEngineBuildStamp()
   {
     // The host knows how to read the timestamp of the library it loaded; the core does not touch the

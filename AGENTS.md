@@ -182,6 +182,62 @@ namespace ToolKit
 7. **Header-only when possible** - simple template classes can be header-only.
 8. **Serialization** - implement `SerializeImp` and `DeSerializeImp` for serializable classes.
 9. **Thread safety** - mark thread-unsafe members and document mutex usage.
+10. **No platform `#ifdef` in engine, module or editor code** - see "Platform-Specific Code" below.
+
+---
+
+## Platform-Specific Code
+
+Engine, module and editor sources never branch on the platform themselves. A line such as
+
+```cpp
+#ifdef _WIN32
+  localtime_s(&local, &now);
+#else
+  localtime_r(&now, &local);
+#endif
+```
+
+does not belong in `ToolKit/Source`, `ToolKit/Render`, `Modules/*` or `Editor/`, whether it tests `_WIN32`,
+`TK_WIN`, `__linux__`, `__ANDROID__` or `__EMSCRIPTEN__`. Platform code lives in exactly one place and is reached
+through a hook.
+
+### Where it goes
+
+1. **The implementation** goes into the platform layer, `ToolKit/Common/Win32Utils.h` and
+   `ToolKit/Common/LinuxUtils.h`, as a `PlatformHelpers::` function with the same signature in both. Callers include
+   `ToolKit/Common/PlatformHelper.h`, which is the only file that picks one of the two.
+2. **The engine** declares a hook for it - a function pointer or `std::function` plus a setter - and calls only the
+   hook. It never includes the platform layer.
+3. **The host** (`Editor/Source/main.cpp`, a game's `Main.cpp`, Packer, Launcher) assigns the hook from
+   `PlatformHelpers` in its startup, next to the hooks already there.
+4. **A hook nobody assigned** either has a portable fallback, or reports itself by name (`TK_ERR` plus
+   `TK_ASSERT_ONCE`) instead of calling an empty function.
+
+### Examples in the tree
+
+| Hook | Engine side | Platform side | Assigned by |
+|---|---|---|---|
+| Local time | `SetLocalTimeFn` / `GetLocalTimeStamp` (`ToolKit.h`) | `PlatformHelpers::ToLocalTime` | `Editor/Source/main.cpp` |
+| Engine build stamp | `SetEngineBuildStampFn` / `GetEngineBuildStamp` | `PlatformHelpers::GetModuleBuildStamp` | `Editor/Source/main.cpp` |
+| Plugin loading | `PluginManager::LoadModule`, `FreeModule`, `GetFunction`, `GetCreationTime` | `PlatformHelpers::TKLoadModule` and friends | `Editor/Source/main.cpp` |
+| Platform console | `Logger::SetPlatformConsoleFn` | `PlatformHelpers::OutputLog` | `Editor/Source/main.cpp` |
+
+`GetLocalTimeStamp` shows the fallback: without the hook it returns the seconds since the epoch, which still sorts
+and is still unique per second, so a game host that never assigns it still gets usable file names.
+
+### Allowed exceptions
+
+- `ToolKit/Source/Platform.h`, which defines the platform macros themselves (`TK_WIN`, `TK_API`, export rules).
+- Choosing a graphics API or a third party header that only exists on one platform, where there is no behaviour
+  to hook (for example which GL loader header to include).
+
+### Existing code
+
+Some `#ifdef`s predate this rule (`Modules/RenderDoc`, `Modules/LightProbeBake`, `Util.h`, a few editor
+headers). They are debt to migrate when the file is touched next, not precedent: copying one is how the rule gets
+broken. Before writing a new `#ifdef`, look for a `PlatformHelpers` function that already does the job, and add one
+to both platform headers when none does.
 
 ---
 

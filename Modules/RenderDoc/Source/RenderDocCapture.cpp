@@ -156,20 +156,7 @@ namespace ToolKit
         }
       }
 
-      String TimeStampNow()
-      {
-        const std::time_t now = std::time(nullptr);
-        std::tm local         = {};
-#ifdef TK_WIN
-        localtime_s(&local, &now);
-#else
-        localtime_r(&now, &local);
-#endif
-
-        char buffer[32] = {};
-        std::strftime(buffer, sizeof(buffer), "%Y%m%d-%H%M%S", &local);
-        return String(buffer);
-      }
+      String TimeStampNow() { return GetLocalTimeStamp("%Y%m%d-%H%M%S"); }
 
       /**
        * Turns a caller supplied name into something safe in a file name on every

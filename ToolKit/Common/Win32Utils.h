@@ -18,6 +18,7 @@
   #include <strsafe.h>
 
   #include <chrono>
+  #include <ctime>
   #include <filesystem>
   #include <fstream>
   #include <thread>
@@ -558,6 +559,9 @@ namespace ToolKit
 
       return time;
     }
+
+    // Thread safe local time conversion, assigned to the engine with SetLocalTimeFn.
+    inline bool ToLocalTime(std::time_t time, std::tm* local) { return localtime_s(local, &time) == 0; }
 
     // Timestamp of the engine library that is loaded right now, which is what a host wants to show to
     // tell one build from another: rebuilding the library leaves the executable untouched, so the
