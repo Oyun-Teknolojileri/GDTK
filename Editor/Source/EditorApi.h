@@ -94,14 +94,26 @@ namespace ToolKit
     /** Answers whether a module menu entry is enabled right now. Called per frame. */
     typedef std::function<bool()> MenuEnabledFn;
 
+    /** Answers whether a checkbox entry is ticked right now. Called per frame. */
+    typedef std::function<bool()> MenuCheckedFn;
+
+    /** What a Modules menu entry draws as. */
+    enum class ModuleMenuItemKind
+    {
+      Action,   //!< A plain entry; picking it runs the action.
+      Checkbox  //!< An entry with a check mark; picking it runs the action, which toggles the state.
+    };
+
     /** One entry of the Modules menu, as the editor draws it. */
     struct ModuleMenuItem
     {
-      String m_module;         //!< Submenu it belongs to, the module name.
-      String m_label;          //!< Text of the entry.
-      String m_shortcut;       //!< Display only; the editor binds no key for it.
-      MenuActionFn m_action;   //!< What picking it runs.
-      MenuEnabledFn m_enabled; //!< Optional; empty means always enabled.
+      String m_module;                                        //!< Submenu it belongs to, the module name.
+      String m_label;                                         //!< Text of the entry.
+      String m_shortcut;                                      //!< Display only; the editor binds no key for it.
+      ModuleMenuItemKind m_kind = ModuleMenuItemKind::Action; //!< How the entry is drawn.
+      MenuActionFn m_action;                                  //!< What picking it runs.
+      MenuEnabledFn m_enabled;                                //!< Optional; empty means always enabled.
+      MenuCheckedFn m_checked;                                //!< Checkbox only, whether it is ticked.
     };
 
     typedef std::vector<ModuleMenuItem> ModuleMenuItemArray;
@@ -129,6 +141,16 @@ namespace ToolKit
                                               const MenuActionFn& action,
                                               const MenuEnabledFn& enabled = nullptr,
                                               const String& shortcut       = "");
+
+    /**
+     * Adds a checkbox under Modules -> <moduleName>. Picking it runs `toggle`; the check mark shows what `checked`
+     * answers, so the state stays on the module's side. Same rules as RegisterModuleMenuItem.
+     */
+    TK_EDITOR_API bool RegisterModuleMenuCheckbox(const String& moduleName,
+                                                  const String& label,
+                                                  const MenuCheckedFn& checked,
+                                                  const MenuActionFn& toggle,
+                                                  const MenuEnabledFn& enabled = nullptr);
 
     /** Removes every entry of a module. Called from the module's shutdown. */
     TK_EDITOR_API void UnregisterModuleMenu(const String& moduleName);

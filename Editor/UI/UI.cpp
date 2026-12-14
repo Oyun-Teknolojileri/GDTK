@@ -1128,7 +1128,11 @@ TexturePtr UI::m_reflectionProbeIcon;
           const bool enabled   = item.m_enabled == nullptr ? true : item.m_enabled();
           const char* shortcut = item.m_shortcut.empty() ? nullptr : item.m_shortcut.c_str();
 
-          if (ImGui::MenuItem(item.m_label.c_str(), shortcut, false, enabled))
+          // A checkbox draws its check mark from the module's state; picking either kind runs the action.
+          const bool checked   = item.m_kind == ModuleMenuItemKind::Checkbox && item.m_checked != nullptr &&
+                               item.m_checked();
+
+          if (ImGui::MenuItem(item.m_label.c_str(), shortcut, checked, enabled))
           {
             item.m_action();
           }

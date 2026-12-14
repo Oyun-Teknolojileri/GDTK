@@ -221,6 +221,26 @@ namespace ToolKit
         return table.menus;
       }
 
+      /** Adds a filled entry to the module menu table unless the module already has one with the label. */
+      bool AddModuleMenuItem(const ModuleMenuItem& item)
+      {
+        const String& moduleName = item.m_module;
+        const String& label      = item.m_label;
+        std::lock_guard<std::mutex> lock(ModuleMenuMutex());
+
+        for (const ModuleMenuItem& existing : ModuleMenuTable())
+        {
+          if (existing.m_module == moduleName && existing.m_label == label)
+          {
+            TK_WRN("Module '%s' already registered the menu entry '%s'.", moduleName.c_str(), label.c_str());
+            return false;
+          }
+        }
+
+        ModuleMenuTable().push_back(item);
+        return true;
+      }
+
     } // namespace
 
     bool RegisterConsoleCommand(const String& name, const ConsoleCommandFn& fn, const String& owner)
@@ -291,6 +311,27 @@ namespace ToolKit
       }
     }
 
+    bool RegisterModuleMenuCheckbox(const String& moduleName,
+                                    const String& label,
+                                    const MenuCheckedFn& checked,
+                                    const MenuActionFn& toggle,
+                                    const MenuEnabledFn& enabled)
+    {
+      if (moduleName.empty() || label.empty() || checked == nullptr || toggle == nullptr)
+      {
+        return false;
+      }
+
+      ModuleMenuItem item;
+      item.m_module  = moduleName;
+      item.m_label   = label;
+      item.m_kind    = ModuleMenuItemKind::Checkbox;
+      item.m_action  = toggle;
+      item.m_checked = checked;
+      item.m_enabled = enabled;
+      return AddModuleMenuItem(item);
+    }
+
     bool RegisterModuleMenuItem(const String& moduleName,
                                 const String& label,
                                 const MenuActionFn& action,
@@ -302,26 +343,13 @@ namespace ToolKit
         return false;
       }
 
-      std::lock_guard<std::mutex> lock(ModuleMenuMutex());
-
-      for (const ModuleMenuItem& item : ModuleMenuTable())
-      {
-        if (item.m_module == moduleName && item.m_label == label)
-        {
-          TK_WRN("Module '%s' already registered the menu entry '%s'.", moduleName.c_str(), label.c_str());
-          return false;
-        }
-      }
-
       ModuleMenuItem item;
       item.m_module   = moduleName;
       item.m_label    = label;
       item.m_action   = action;
       item.m_enabled  = enabled;
       item.m_shortcut = shortcut;
-
-      ModuleMenuTable().push_back(item);
-      return true;
+      return AddModuleMenuItem(item);
     }
 
     void UnregisterModuleMenu(const String& moduleName)

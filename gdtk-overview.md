@@ -2465,6 +2465,9 @@ TK_EDITOR_API bool RegisterModuleMenuItem(const String& moduleName, const String
                                           const MenuActionFn& action,
                                           const MenuEnabledFn& enabled = nullptr,
                                           const String& shortcut = "");
+TK_EDITOR_API bool RegisterModuleMenuCheckbox(const String& moduleName, const String& label,
+                                              const MenuCheckedFn& checked, const MenuActionFn& toggle,
+                                              const MenuEnabledFn& enabled = nullptr);
 TK_EDITOR_API void UnregisterModuleMenu(const String& moduleName);
 TK_EDITOR_API ModuleMenuItemArray GetModuleMenuItems();
 
@@ -2494,7 +2497,10 @@ under **Modules -> `<moduleName>`** in the main menu bar, and
 `UI::ShowMenuModules` draws that menu from the registry. The top level `Modules`
 entry only exists while something is registered, a module that registers nothing
 gets no submenu, and the `enabled` predicate is what greys an entry out (the
-capture entries are disabled while RenderDoc is not in the process). Menus are
+capture entries are disabled while RenderDoc is not in the process).
+`RegisterModuleMenuCheckbox` adds an entry with a check mark: the module keeps the
+state and answers it through `checked`, picking the entry runs `toggle`
+(CollideAndSlide's *Show Physics Bodies*). Menus are
 deliberately a separate, action based table from the Add menus below: a module
 entry is a callback, not a class name. The `shortcut` argument is display text only;
 the editor binds no key for it.
