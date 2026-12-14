@@ -53,13 +53,18 @@ namespace ToolKit
     m_uiRenderData.jobs.clear();
     GetUIManager()->GetLayers(m_params.viewport->m_viewportId, layers);
 
+    // One call for every layer: CreateRenderJobs rebuilds its output array instead of appending to it, so a
+    // call per layer left only the jobs of the last layer and every layer under it vanished.
+    EntityRawPtrArray rawUINtties;
     for (const UILayerPtr& layer : layers)
     {
       const EntityPtrArray& uiNtties = layer->m_scene->GetEntities();
-
-      EntityRawPtrArray rawUINtties  = ToEntityRawPtrArray(uiNtties);
-      RenderJobProcessor::CreateRenderJobs(m_uiRenderData.jobs, rawUINtties);
+      for (const EntityPtr& ntt : uiNtties)
+      {
+        rawUINtties.push_back(ntt.get());
+      }
     }
+    RenderJobProcessor::CreateRenderJobs(m_uiRenderData.jobs, rawUINtties);
 
     RenderJobProcessor::SeperateRenderData(m_uiRenderData, true);
 

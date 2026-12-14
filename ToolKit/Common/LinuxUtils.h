@@ -253,10 +253,12 @@ namespace ToolKit
     }
 
     // Wrap `argv` so it runs inside a visible terminal window:
-    //   <emulator> <execFlag> sh -c "<shell-quoted argv>; hold prompt"
-    // The trailing read keeps the window open after the command exits so the
-    // user can read the output; while the command runs, sh's stdin is the
-    // terminal's, so interactive prompts (sudo password, y/n, ...) work too.
+    //   <emulator> <execFlag> sh -c "<shell-quoted argv>; hold on failure; exit <status>"
+    // A command that succeeds closes its window at once, so a chain of them (the packer's gradle build, the
+    // install, the launch) runs through on its own. A failing one keeps the window open with its exit code
+    // until Enter, so the error can be read. The script exits with the command's own status: the trailing
+    // read used to make every command look successful. While the command runs, sh's stdin is the terminal's,
+    // so interactive prompts (sudo password, y/n, ...) work too.
     // Falls back to `argv` unchanged when no emulator is installed.
     inline StringArray WrapInTerminal(const StringArray& argv)
     {
@@ -278,7 +280,9 @@ namespace ToolKit
         }
         cmdString += ShellQuote(argv[i]);
       }
-      cmdString += "; echo; echo '[Process finished - press Enter to close]'; read -r _";
+      cmdString += "; status=$?; if [ $status -ne 0 ]; then echo; "
+                   "echo \"[Process failed with exit code $status - press Enter to close]\"; read -r _; fi; "
+                   "exit $status";
 
       return {termBin, termFlag, "sh", "-c", cmdString};
     }
