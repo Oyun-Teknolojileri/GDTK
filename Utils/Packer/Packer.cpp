@@ -79,7 +79,11 @@ namespace ToolKit
 
     void SetAndroidOptions();
     void AndroidPrepareIcon();
-    void AndroidRunOnPhone(bool isAPKUnsigned);
+    /**
+     * Installs the built apk on the connected device and starts it.
+     * @return Whether the install went through; the launch runs on its own and is not waited for.
+     */
+    bool AndroidRunOnPhone(bool isAPKUnsigned);
     int PackResources();
 
     /** Path of the pak this publish produces. */
@@ -682,7 +686,7 @@ namespace ToolKit
     ImageFree(refImage);
   }
 
-  void Packer::AndroidRunOnPhone(bool isAPKUnsigned)
+  bool Packer::AndroidRunOnPhone(bool isAPKUnsigned)
   {
     // adb path is in: 'android-sdk/platform-tools'
     const char* sdkEnv = getenv("ANDROID_HOME");
@@ -695,8 +699,10 @@ namespace ToolKit
     String sdkPath = sdkEnv != nullptr ? String(sdkEnv) : String();
     if (sdkPath.empty())
     {
-      TK_WRN("ANDROID_HOME environment variable is not set.\n ");
-      return;
+      // Deploying was asked for, so not being able to is a failed publish, not a warning that scrolls
+      // away with a console that closes on success.
+      TK_ERR("ANDROID_HOME environment variable is not set, the apk can not be installed.\n");
+      return false;
     }
 
     m_workingDirectory = std::filesystem::current_path();
@@ -714,13 +720,15 @@ namespace ToolKit
     const String adbExecutable = "./adb";
 #endif
 
+    // Any non zero status is a failure. Only 1 used to count, which is adb's own code for most errors
+    // but not for a missing binary or a process that could not be started.
     const auto checkIfFailedFn = [this](int execResult, const String& command) -> bool
     {
-      if (execResult == 1)
+      if (execResult != 0)
       {
-        TK_LOG("%s command failed! exec result: %i\n", command.c_str(), execResult);
-        TK_WRN("Make sure that an android device is connected to your PC\n");
-        TK_WRN("if still doesn't work uninstall application and rebuild.\n");
+        TK_ERR("%s command failed! exec result: %i\n", command.c_str(), execResult);
+        TK_WRN("Make sure that an android device is connected to your PC and authorized (adb devices).\n");
+        TK_WRN("A signature mismatch (INSTALL_FAILED_UPDATE_INCOMPATIBLE) needs the old app uninstalled.\n");
 
         RestoreWorkingDirectory();
         return true;
@@ -742,11 +750,13 @@ namespace ToolKit
     String apkLocation = ConcatPaths({workspacePath, projectName, apkPath});
     String packageName = "com.otyazilim.toolkit." + projectName + "/com.otyazilim.toolkit.ToolKitActivity";
 
+    // The install runs in the packer's own console. A console of its own closed the moment adb exited,
+    // and took adb's reason for a failed "Performing Streamed Install" with it.
     int execResult;
-    execResult = PlatformHelpers::SysComExec({adbExecutable, String("install"), apkLocation}, false, true, nullptr);
+    execResult = PlatformHelpers::SysComExec({adbExecutable, String("install"), apkLocation}, false, false, nullptr);
     if (checkIfFailedFn(execResult, "adb install " + apkLocation))
     {
-      return;
+      return false;
     }
 
     execResult = PlatformHelpers::SysComExec(
@@ -756,10 +766,11 @@ namespace ToolKit
         nullptr);
     if (checkIfFailedFn(execResult, "adb shell am start -n " + packageName))
     {
-      return;
+      return false;
     }
 
     RestoreWorkingDirectory();
+    return true;
   }
 
   void Packer::SetAndroidOptions()
@@ -987,9 +998,10 @@ namespace ToolKit
       return -1;
     }
 
-    if (m_deployAfterBuild)
+    // A failed deploy fails the publish, so the console stays open on it and the editor reports it.
+    if (m_deployAfterBuild && !AndroidRunOnPhone(apkIsUnsigned))
     {
-      AndroidRunOnPhone(apkIsUnsigned);
+      return -1;
     }
 
     return 0;
