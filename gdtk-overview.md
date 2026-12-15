@@ -2284,12 +2284,16 @@ The asset browser has a second mode, the **unified view** (cube button next to t
 header, `FolderWindow::SetUnifiedView`). An import with a subdir spreads one asset over the
 resource folders (`Meshes/city`, `Textures/city`, `Materials/city`, ...); the unified view
 inverts that and lists every subfolder path that exists under any resource folder as one
-asset group (`FolderWindow::AssetGroup`, built by `ReconstructGroupTree`). Selecting a group
-draws one collapsible section per resource folder that has it, using the same `FolderView`s
-as the folder mode (`GetOrCreateView`, `FolderView::ShowGroupSection`), so selection,
-delete, drag to the viewport and double click work as before; a section header is the drop
-target for its folder. "Delete Group" removes the group's folder from every resource folder
-after a confirmation, dropping each file from its resource manager first. The mode and the
+asset group (`FolderWindow::AssetGroup`, built by `ReconstructGroupTree`). The content is a
+normal tab bar: the first tab is the group view (`FolderView::SetGroup`), which lists the
+group's folders as entries named after their resource folder (`DirectoryEntry::m_displayName`,
+`Meshes` for `Meshes/city`); opening one adds tabs for the real folder views
+(`GetOrCreateView`), so every folder view operation works there unchanged. The group view
+has no path of its own: a file pasted or dropped on it, or imported onto it, goes to the
+group's folder in the resource folder its type belongs to (`FolderView::GetGroupTarget`,
+first entry of `GetResourceLayers`), created on demand. "Delete Group" in the tree removes
+the group's folder from every resource folder after a confirmation; deleting a folder drops
+its resources from their managers first (`FolderView::RemoveFolder`). The mode and the
 active group are stored as `unifiedView` / `activeGroup`.
 
 Not every piece of editor state is ImGui's, and the ones that are not are stored by the

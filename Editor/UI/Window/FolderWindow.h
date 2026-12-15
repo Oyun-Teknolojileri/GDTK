@@ -38,7 +38,8 @@ namespace ToolKit
       ~FolderView();
       FolderView(FolderWindow* parent);
 
-      void Show();
+      /** Draws the view as a tab. tabLabel replaces the folder name on the tab when it is given. */
+      void Show(const String& tabLabel = String());
       void SetDirty();
       void SetPath(const String& path);
       const String& GetPath() const;
@@ -53,12 +54,7 @@ namespace ToolKit
       void Iterate();
       int Exist(const String& file, const String& ext);
 
-      /**
-       * Shows the context menus of an entry. windowMenu adds the menu of the view background, which
-       * creates content in the view's folder; a section of the unified view leaves it out, because
-       * several sections share one background there.
-       */
-      void ShowContextMenu(DirectoryEntry* entry = nullptr, bool windowMenu = true);
+      void ShowContextMenu(DirectoryEntry* entry = nullptr);
       void Refresh();
       float GetThumbnailZoomPercent(float thumbnailZoom);
 
@@ -77,41 +73,64 @@ namespace ToolKit
        */
       static void ReleaseFileOperationState();
 
-      /** Draws the search box, the thumbnail zoom and the save button. The search text goes to filter. */
-      void DrawSearchBar(String& filter);
+      /**
+       * Turns this view into the view of an asset group (see FolderWindow::SetUnifiedView). A group
+       * view has no folder of its own: it lists the group's folder in every resource folder as an
+       * entry named after the resource folder (Meshes, Textures, ...), and a file pasted or dropped
+       * on it goes to the group's folder in the resource folder its type belongs to.
+       * @param name Name shown on the tab.
+       * @param groupPath Path of the group relative to the resource folders, empty for the root group.
+       * @param folders Resource folder name and absolute path of each of the group's folders.
+       */
+      void SetGroup(const String& name, const String& groupPath, const std::vector<std::pair<String, String>>& folders);
+
+      /** Whether this is the view of an asset group, see SetGroup. */
+      bool IsGroupView() const;
+
+      /** Path of the asset group relative to the resource folders, empty for the root group. */
+      const String& GetGroupPath() const;
 
       /**
-       * Draws the files of this folder as one section of the unified view: a collapsible header named
-       * title, which also takes dropped files, followed by the items that pass the filter. Subfolders
-       * are left out, the unified view lists them as asset groups of their own.
-       * @return Whether an item of the section was clicked.
+       * Returns the folder a file of the given type goes to when it is pasted or dropped on this
+       * group view, creating nothing. Empty, with the reason filled, when the entry has no resource
+       * folder to go to (a folder, an untyped file).
        */
-      bool ShowGroupSection(const String& title, const String& filter);
-
-      /** Returns the number of files ShowGroupSection would draw with the given filter. */
-      int CountGroupSectionItems(const String& filter) const;
+      String GetGroupTarget(const DirectoryEntry& entry, String* reason) const;
 
       /**
-       * Handles the copy / cut / delete keys for the selection. allowPaste lets Ctrl+V paste into this
-       * view's folder; the unified view turns it off, its sections do not own the shared background.
+       * Removes a folder with its content. Every resource in it is dropped from the manager that owns
+       * it first, the same way a single file is deleted. Failures are reported, not thrown.
+       * @return Whether the folder is gone.
        */
-      void HandleCopyPasteDelete(bool allowPaste = true);
+      static bool RemoveFolder(const String& path);
+
+     private:
+      /** Draws the search box, the thumbnail zoom and the save button. */
+      void DrawSearchBar();
+
+      /**
+       * Draws the items of the view.
+       * @return Whether an item was clicked.
+       */
+      bool DrawItems();
+
+      /** Fills the entries of a group view from its folders. */
+      void IterateGroup();
+
+      void HandleCopyPasteDelete();
 
       /**
        * Drops the drag state once ImGui has ended the drag, and clears the selection on a click on the
-       * background of the current window. This is the part of the background handling that does not
-       * depend on a destination folder.
+       * background of the current window.
        * @return Whether a browser drag is still in progress.
        */
       static bool ReleaseFinishedDrag();
 
-     private:
       /**
-       * Draws the items of the view. groupSection leaves the subfolders and the background context menu
-       * out, which is how the unified view shows a folder.
-       * @return Whether an item was clicked.
+       * Whether every dragged entry can be moved to dst, filling reason when it cannot. For a group
+       * view, its own (empty) path means the group: every entry goes to the folder of its type.
        */
-      bool DrawItems(const String& filter, bool groupSection);
+      bool CanTakeDraggedEntries(const String& dst, String* reason) const;
 
       /**
        * Handles a drop on the background of the view, plus the feedback for a payload the view
@@ -126,7 +145,8 @@ namespace ToolKit
        */
       void DeleteEntry(DirectoryEntry* entry);
 
-      static void PasteFiles(const String& path);
+      /** Pastes the clipboard into path. A group view's own (empty) path sends each file to its type's folder. */
+      void PasteFiles(const String& path);
       void CreateItemActions();
       void MoveTo(const String& dst); // Imgui Drop target.
 
@@ -170,6 +190,13 @@ namespace ToolKit
       String m_filter        = "";
       std::unordered_map<String, std::function<void(DirectoryEntry*, FolderView*)>> m_itemActions;
 
+      /** States that this is the view of an asset group, see SetGroup. */
+      bool m_isGroupView = false;
+      /** Path of the asset group relative to the resource folders. */
+      String m_groupPath;
+      /** Resource folder name and absolute path of each of the group's folders. */
+      std::vector<std::pair<String, String>> m_groupFolders;
+
       // If you change this value, change the calculation of thumbnail zoom
       float m_thumbnailMaxZoom = 300.f;
     };
@@ -191,9 +218,12 @@ namespace ToolKit
       void UpdateContent();
       /** Returns the view in the given index of the entry list. */
       FolderView& GetView(int indx);
-      /** Returns active folder view. */
+      /**
+       * Returns active folder view. In the unified view this is the folder opened inside the active
+       * asset group, or the view of the group itself.
+       */
       FolderView* GetActiveView();
-      /** Sets the active view. */
+      /** Sets the active view. In the unified view the folder opens inside the active asset group. */
       void SetActiveView(int index);
       /** Sets the active view. */
       void SetActiveView(FolderView* view);
@@ -242,8 +272,9 @@ namespace ToolKit
       /**
        * Switches between the folder view and the unified view. The folder view shows the resource
        * folders as they are on disk (Meshes/city, Textures/city, ...). The unified view groups the
-       * same subfolder of every resource folder into one asset group (city: meshes, textures, ...),
-       * so an import can be looked at and removed in one place.
+       * same subfolder of every resource folder into one asset group, whose tab lists those folders
+       * by the resource folder they are in (city: Meshes, Textures, ...). Opening one shows the real
+       * folder with the usual folder view, so an import can be looked at and removed in one place.
        */
       void SetUnifiedView(bool unified);
       bool IsUnifiedView() const;
@@ -279,7 +310,10 @@ namespace ToolKit
       void ReconstructGroupTree();
       void ShowGroupTree();
       void DrawGroupTreeRec(int index);
-      /** Draws the content of the active asset group, one section per resource folder. */
+      /**
+       * Draws the tab bar of the unified view: the active asset group first, then the folders from
+       * the group's folder that is open down to the open folder.
+       */
       void ShowGroupContent();
       /** Returns the index of the asset group with the given relative path, -1 if there is none. */
       int FindGroup(const String& relPath) const;
@@ -353,8 +387,12 @@ namespace ToolKit
       bool m_groupsDirty = true;
       /** Relative path of the asset group whose content is shown. Empty for the root group. */
       String m_activeGroup;
-      /** Search text of the unified view. */
-      String m_groupFilter;
+      /** View of the active asset group. A member, the selection points into its entries. */
+      FolderView m_groupView = FolderView(this);
+      /** States if the group view needs to be set up again for the active group. */
+      bool m_groupViewDirty  = true;
+      /** Folder opened inside the active asset group, empty while the group itself is shown. */
+      String m_unifiedFolder;
     };
 
   } // namespace Editor

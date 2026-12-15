@@ -117,13 +117,10 @@ namespace ToolKit
       g_coppiedFiles.clear();
     }
 
-    /**
-     * Thumbnail size, shared by every view. It lives at file scope because the unified view draws
-     * the items of several views under a single search bar, which is where the zoom is changed.
-     */
+    /** Thumbnail size, shared by every view. */
     static float g_thumbnailZoom = 0.0f;
 
-    void FolderView::DrawSearchBar(String& filter)
+    void FolderView::DrawSearchBar()
     {
       // Handle Item Icon size.
       ImGuiIO io           = ImGui::GetIO();
@@ -160,7 +157,7 @@ namespace ToolKit
 
       // Handle searchbar
       ImGui::PushItemWidth(-1);
-      ImGui::InputTextWithHint(" Search", "Search", &filter);
+      ImGui::InputTextWithHint(" Search", "Search", &m_filter);
       ImGui::PopItemWidth();
 
       // Zoom.
@@ -207,11 +204,29 @@ namespace ToolKit
 
       for (size_t i = 0ull; i < g_coppiedFiles.size(); ++i)
       {
-        DirectoryEntry* entry  = g_coppiedFiles[i];
-        String src             = entry->GetFullPath();
-        String dst             = ConcatPaths({path, entry->m_fileName + entry->m_ext});
+        DirectoryEntry* entry = g_coppiedFiles[i];
+        String src            = entry->GetFullPath();
 
-        pastedDirectory       |= entry->m_isDirectory;
+        // A group view's own path is empty: the file goes to the group's folder for its type.
+        String folder         = path;
+        if (m_isGroupView && path.empty())
+        {
+          String refusal;
+          folder = GetGroupTarget(*entry, &refusal);
+          if (folder.empty())
+          {
+            TK_ERR("Paste refused: %s", refusal.c_str());
+            GetApp()->SetStatusMsg(g_statusFailed);
+            continue;
+          }
+
+          std::error_code dirEc;
+          std::filesystem::create_directories(folder, dirEc);
+        }
+
+        String dst       = ConcatPaths({folder, entry->m_fileName + entry->m_ext});
+
+        pastedDirectory |= entry->m_isDirectory;
 
         if (g_copyingFiles)
         {
@@ -238,10 +253,11 @@ namespace ToolKit
 
       // A paste can land in another asset browser than the one that cut or copied, and a pasted
       // folder adds a whole branch to the hierarchy of every tree.
-      FolderWindow::RefreshAllAssetBrowsers(pastedDirectory);
+      // Pasting into a group can create the group's folder in a resource folder that had none.
+      FolderWindow::RefreshAllAssetBrowsers(pastedDirectory || (m_isGroupView && path.empty()));
     }
 
-    void FolderView::HandleCopyPasteDelete(bool allowPaste)
+    void FolderView::HandleCopyPasteDelete()
     {
       bool ctrlDown = ImGui::IsKeyDown(ImGuiKey_LeftCtrl);
       if (ctrlDown && ImGui::IsKeyPressed(ImGuiKey_C))
@@ -268,7 +284,7 @@ namespace ToolKit
         g_selectedFiles.clear();
       }
 
-      if (allowPaste && ImGui::IsKeyPressed(ImGuiKey_V) && g_dragBeginView != nullptr &&
+      if (ImGui::IsKeyPressed(ImGuiKey_V) && g_dragBeginView != nullptr &&
           g_dragBeginView != this) // be sure we are not dropping to same file
       {
         PasteFiles(m_path);
@@ -288,10 +304,9 @@ namespace ToolKit
       // std::filesystem::remove() aborted the editor with "Directory not empty" as soon as
       // Delete was pressed on a folder that had content, which is exactly what the key path
       // used to call.
-      std::error_code ec;
       if (entry->m_isDirectory)
       {
-        std::filesystem::remove_all(path, ec);
+        RemoveFolder(path);
       }
       else
       {
@@ -300,13 +315,13 @@ namespace ToolKit
           rm->Remove(path);
         }
 
+        std::error_code ec;
         std::filesystem::remove(path, ec);
-      }
-
-      if (ec)
-      {
-        TK_ERR("Delete failed for \"%s\": %s", path.c_str(), ec.message().c_str());
-        GetApp()->SetStatusMsg(g_statusFailed);
+        if (ec)
+        {
+          TK_ERR("Delete failed for \"%s\": %s", path.c_str(), ec.message().c_str());
+          GetApp()->SetStatusMsg(g_statusFailed);
+        }
       }
 
       // Folders can be added and removed outside of the editor, so the hierarchies of every
@@ -382,11 +397,14 @@ namespace ToolKit
       ImGui::PushStyleColor(ImGuiCol_Button, buttonColor);
     }
 
-    void FolderView::Show()
+    void FolderView::Show(const String& tabLabel)
     {
       ImGuiTabItemFlags flags = m_active ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
 
-      const bool open         = ImGui::BeginTabItem(m_folder.c_str(), nullptr, flags);
+      // The id comes from the path: two folders of the same name (the Meshes of the project and of
+      // the engine, Meshes/city and Textures/city) are different tabs.
+      const String label      = (tabLabel.empty() ? m_folder : tabLabel) + "###" + (m_isGroupView ? "##group" : m_path);
+      const bool open         = ImGui::BeginTabItem(label.c_str(), nullptr, flags);
 
       // ImGui queues the focus of a clicked tab and applies it on the next frame, so the click is
       // read here, where the tab item exists, and kept for the frame the tab comes up selected.
@@ -417,7 +435,7 @@ namespace ToolKit
 
         m_visible = true;
 
-        DrawSearchBar(m_filter);
+        DrawSearchBar();
 
         if (m_dirty)
         {
@@ -449,7 +467,7 @@ namespace ToolKit
           return;
         }
 
-        bool anyButtonClicked = DrawItems(m_filter, false);
+        bool anyButtonClicked = DrawItems();
 
         // Mouse released on an empty position of this view. The carrying flag is process wide and
         // this block runs for every view that draws, so without the hover test the files went to
@@ -465,7 +483,7 @@ namespace ToolKit
       }
     }
 
-    bool FolderView::DrawItems(const String& filter, bool groupSection)
+    bool FolderView::DrawItems()
     {
       m_iconSize            = Vec2(glm::max(g_thumbnailZoom, m_thumbnailMaxZoom / 6.f));
 
@@ -480,13 +498,7 @@ namespace ToolKit
 
         DirectoryEntry& dirEnt = m_entries[i];
 
-        if (filter.size() > 0 && !Utf8CaseInsensitiveSearch(dirEnt.m_fileName, filter))
-        {
-          continue;
-        }
-
-        // The unified view lists the subfolders as asset groups of their own.
-        if (groupSection && dirEnt.m_isDirectory)
+        if (m_filter.size() > 0 && !Utf8CaseInsensitiveSearch(dirEnt.GetDisplayName(), m_filter))
         {
           continue;
         }
@@ -613,7 +625,7 @@ namespace ToolKit
         ImGui::PopStyleColor(2);
 
         // Handle context menu.
-        ShowContextMenu(&dirEnt, !groupSection);
+        ShowContextMenu(&dirEnt);
 
         // Handle if item is directory.
         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
@@ -626,7 +638,9 @@ namespace ToolKit
         }
 
         // Handle mouse hover tips.
-        String fullName = dirEnt.m_fileName + dirEnt.m_ext;
+        // An entry shown under another name tells where it really is.
+        String fullName = dirEnt.m_displayName.empty() ? dirEnt.m_fileName + dirEnt.m_ext
+                                                       : GetRelativeResourcePath(dirEnt.GetFullPath());
         UI::HelpMarker(TKLoc + fullName, fullName.c_str());
 
         // Handle drag - drop to scene / inspector.
@@ -665,7 +679,7 @@ namespace ToolKit
 
         // Handle Item sub text.
         ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + m_iconSize.x);
-        ImGui::TextWrapped("%s", dirEnt.m_fileName.c_str());
+        ImGui::TextWrapped("%s", dirEnt.GetDisplayName().c_str());
 
         ImGui::PopTextWrapPos();
         ImGui::EndGroup();
@@ -716,7 +730,7 @@ namespace ToolKit
       const bool released = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
 
       String refusal;
-      const bool acceptable = CanMoveDraggedEntries(m_path, &refusal);
+      const bool acceptable = CanTakeDraggedEntries(m_path, &refusal);
 
       // A destination that cannot take the payload is marked red while the pointer is over it, so a
       // refused drop is visible before the button comes up. No text here: the reason is reported
@@ -780,99 +794,121 @@ namespace ToolKit
       return false;
     }
 
-    /**
-     * Whether DrawItems draws a file with the given extension when the view shows only native types.
-     * It has to list the extensions DrawItems has an icon or a thumbnail for.
-     */
-    static bool IsNativeFileType(const String& ext)
+    bool FolderView::CanTakeDraggedEntries(const String& dst, String* reason) const
     {
-      static const std::unordered_set<String> nativeExtensions {SCENE,
-                                                                LAYER,
-                                                                ANIM,
-                                                                WAW,
-                                                                MP3,
-                                                                SHADER,
-                                                                SKELETON,
-                                                                PNG,
-                                                                JPG,
-                                                                JPEG,
-                                                                TGA,
-                                                                BMP,
-                                                                PSD,
-                                                                HDR,
-                                                                KTX2,
-                                                                MESH,
-                                                                SKINMESH,
-                                                                MATERIAL};
-
-      return nativeExtensions.count(ext) > 0;
-    }
-
-    int FolderView::CountGroupSectionItems(const String& filter) const
-    {
-      int count = 0;
-      for (const DirectoryEntry& dirEnt : m_entries)
+      if (!(m_isGroupView && dst.empty()))
       {
-        if (dirEnt.m_isDirectory)
-        {
-          continue;
-        }
-
-        if (filter.size() > 0 && !Utf8CaseInsensitiveSearch(dirEnt.m_fileName, filter))
-        {
-          continue;
-        }
-
-        if (m_onlyNativeTypes && !IsNativeFileType(dirEnt.m_ext))
-        {
-          continue;
-        }
-
-        count++;
+        return CanMoveDraggedEntries(dst, reason);
       }
 
-      return count;
-    }
-
-    bool FolderView::ShowGroupSection(const String& title, const String& filter)
-    {
-      if (m_dirty)
+      for (int i = 0; i < g_fileDragData.NumFiles; ++i)
       {
-        Iterate();
-        m_dirty = false;
+        if (GetGroupTarget(*g_fileDragData.Entries[i], reason).empty())
+        {
+          return false;
+        }
       }
 
-      const int itemCount = CountGroupSectionItems(filter);
-      if (itemCount == 0)
+      return true;
+    }
+
+    void FolderView::SetGroup(const String& name,
+                              const String& groupPath,
+                              const std::vector<std::pair<String, String>>& folders)
+    {
+      m_isGroupView  = true;
+      m_groupPath    = groupPath;
+      m_groupFolders = folders;
+
+      // No folder of its own: an empty path is what tells the paste and drop code to route by type,
+      // and it never matches the path of a real folder view.
+      m_path.clear();
+      m_folder              = name;
+
+      m_lastClickedEntryIdx = -1;
+      IterateGroup();
+    }
+
+    bool FolderView::IsGroupView() const { return m_isGroupView; }
+
+    const String& FolderView::GetGroupPath() const { return m_groupPath; }
+
+    String FolderView::GetGroupTarget(const DirectoryEntry& entry, String* reason) const
+    {
+      const StringArray layers = entry.m_isDirectory ? StringArray() : GetResourceLayers(entry.m_ext);
+      if (layers.empty())
       {
+        if (reason != nullptr)
+        {
+          *reason = Format("%s has no resource folder to go to, open one of the group's folders for it.",
+                           entry.GetDisplayName().c_str());
+        }
+
+        return String();
+      }
+
+      // The first layer is where the importer writes the type (a scene goes to Scenes, not Prefabs).
+      const String layerPath = ConcatPaths({ToAbsolutePath(ResourcePath()), layers.front()});
+      return m_groupPath.empty() ? layerPath : ConcatPaths({layerPath, m_groupPath});
+    }
+
+    void FolderView::IterateGroup()
+    {
+      m_entries.clear();
+
+      for (const std::pair<String, String>& folder : m_groupFolders)
+      {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(folder.second, ec) || ec)
+        {
+          continue;
+        }
+
+        const size_t lastSep = folder.second.find_last_of(GetPathSeparator());
+        if (lastSep == String::npos)
+        {
+          continue;
+        }
+
+        DirectoryEntry entry;
+        entry.m_isDirectory = true;
+        entry.m_rootPath    = folder.second.substr(0, lastSep);
+        entry.m_fileName    = folder.second.substr(lastSep + 1);
+        entry.m_displayName = folder.first;
+        m_entries.push_back(entry);
+      }
+    }
+
+    bool FolderView::RemoveFolder(const String& path)
+    {
+      std::error_code iterEc;
+      for (auto it = std::filesystem::recursive_directory_iterator(path, iterEc);
+           !iterEc && it != std::filesystem::recursive_directory_iterator();
+           it.increment(iterEc))
+      {
+        std::error_code entEc;
+        if (!it->is_regular_file(entEc) || entEc)
+        {
+          continue;
+        }
+
+        DirectoryEntry entry(NormalizePath(PathToString(it->path())));
+        if (ResourceManager* rm = entry.GetManager())
+        {
+          rm->Remove(entry.GetFullPath());
+        }
+      }
+
+      std::error_code ec;
+      std::filesystem::remove_all(path, ec);
+      if (ec)
+      {
+        TK_ERR("Delete failed for \"%s\": %s", path.c_str(), ec.message().c_str());
+        GetApp()->SetStatusMsg(g_statusFailed);
         return false;
       }
 
-      bool anyButtonClicked = false;
-
-      // The path keeps the ids of the sections apart, they all draw into the same child window.
-      ImGui::PushID(m_path.c_str());
-
-      String header   = Format("%s (%d)###Section", title.c_str(), itemCount);
-      const bool open = ImGui::CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
-
-      // The header is where files are dropped into this folder: the sections share one background,
-      // so a drop on it could not tell which folder it is meant for.
-      MoveTo(m_path);
-
-      if (ImGui::IsItemHovered())
-      {
-        UI::HelpMarker(TKLoc + m_path, GetRelativeResourcePath(m_path).c_str());
-      }
-
-      if (open)
-      {
-        anyButtonClicked = DrawItems(filter, true);
-      }
-
-      ImGui::PopID();
-
-      return anyButtonClicked;
+      return true;
     }
 
     void FolderView::SetDirty() { m_dirty = true; }
@@ -912,6 +948,12 @@ namespace ToolKit
 
     void FolderView::Iterate()
     {
+      if (m_isGroupView)
+      {
+        IterateGroup();
+        return;
+      }
+
       // Temporary vectors that holds DirectoryEntries.
       std::vector<DirectoryEntry> tempDirs;
       std::vector<DirectoryEntry> tempFiles;
@@ -1001,7 +1043,7 @@ namespace ToolKit
       return shiftDown || ctrlDown;
     }
 
-    void FolderView::ShowContextMenu(DirectoryEntry* entry, bool windowMenu)
+    void FolderView::ShowContextMenu(DirectoryEntry* entry)
     {
       StringArray commands;
       String path = m_path + GetPathSeparatorAsStr();
@@ -1048,15 +1090,22 @@ namespace ToolKit
 
         m_itemActions["FileSystem/Cut"](entry, this);
         m_itemActions["FileSystem/Copy"](entry, this);
-        m_itemActions["FileSystem/Duplicate"](entry, this);
+        // A group's folder is one of several with the same name, duplicating or renaming it alone
+        // would take it out of the group.
+        if (!m_isGroupView)
+        {
+          m_itemActions["FileSystem/Duplicate"](entry, this);
+        }
         m_itemActions["FileSystem/Delete"](entry, this);
-        m_itemActions["FileSystem/Rename"](entry, this);
+        if (!m_isGroupView)
+        {
+          m_itemActions["FileSystem/Rename"](entry, this);
+        }
 
         ImGui::EndPopup();
       }
 
-      if (windowMenu &&
-          ImGui::BeginPopupContextWindow(nullptr, ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
+      if (ImGui::BeginPopupContextWindow(nullptr, ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
       {
         for (const String& cmd : commands)
         {
@@ -1066,9 +1115,16 @@ namespace ToolKit
         {
           m_itemActions["FileSystem/Paste"](nullptr, this);
         }
-        m_itemActions["FileSystem/MakeDir"](nullptr, this);
+        // A group view has no folder of its own to create a folder in or to open.
+        if (!m_isGroupView)
+        {
+          m_itemActions["FileSystem/MakeDir"](nullptr, this);
+        }
         m_itemActions["Refresh"](nullptr, this);
-        m_itemActions["FileSystem/Show In Explorer"](nullptr, this);
+        if (!m_isGroupView)
+        {
+          m_itemActions["FileSystem/Show In Explorer"](nullptr, this);
+        }
 
         ImGui::EndPopup();
       }
@@ -1307,7 +1363,7 @@ namespace ToolKit
         {
           // PasteFiles refreshes every asset browser itself, and the hierarchies too when it
           // pasted a folder, so there is nothing left to do here.
-          PasteFiles(thisView->m_path);
+          thisView->PasteFiles(thisView->m_path);
           ImGui::CloseCurrentPopup();
         }
       };
@@ -1429,10 +1485,11 @@ namespace ToolKit
 
     void FolderView::DropFiles(const String& dst)
     {
-      bool moved            = false;
-      bool movedDir         = false;
+      bool moved         = false;
+      bool movedDir      = false;
 
-      const String dstLayer = GetResourceLayer(dst);
+      // A group view's own path is empty: every entry goes to the group's folder for its type.
+      const bool toGroup = m_isGroupView && dst.empty();
 
       for (int i = 0; i < g_fileDragData.NumFiles; ++i)
       {
@@ -1442,6 +1499,24 @@ namespace ToolKit
           TK_WRN("Move skipped: \"%s\" is not there anymore.", GetRelativeResourcePath(entry.GetFullPath()).c_str());
           continue;
         }
+
+        String target = dst;
+        if (toGroup)
+        {
+          String refusal;
+          target = GetGroupTarget(entry, &refusal);
+          if (target.empty())
+          {
+            TK_WRN("Move refused: %s", refusal.c_str());
+            GetApp()->SetStatusMsg(g_statusFailed);
+            continue;
+          }
+
+          std::error_code dirEc;
+          std::filesystem::create_directories(target, dirEc);
+        }
+
+        const String dstLayer = GetResourceLayer(target);
 
         // Last line of defence: a typed resource only goes into a layer the engine resolves it
         // through, so it never ends up somewhere no path can reach it.
@@ -1454,7 +1529,7 @@ namespace ToolKit
         }
 
         const String src = entry.GetFullPath();
-        String newPath   = ConcatPaths({dst, entry.m_fileName + entry.m_ext});
+        String newPath   = ConcatPaths({target, entry.m_fileName + entry.m_ext});
         std::error_code errCode;
         std::filesystem::rename(src, newPath, errCode);
         if (errCode)
@@ -1477,9 +1552,10 @@ namespace ToolKit
       // A drag can move the entry between two asset browsers, so both ends are refreshed: only
       // marking the views of this window left the browser the entry came from showing a file
       // that is no longer there. Moving a folder relocates a whole branch for every tree too.
+      // Routing into a group can create the group's folder in a resource folder that had none.
       if (moved)
       {
-        FolderWindow::RefreshAllAssetBrowsers(movedDir);
+        FolderWindow::RefreshAllAssetBrowsers(movedDir || toGroup);
       }
 
       g_dragBeginView = nullptr;
@@ -1502,7 +1578,7 @@ namespace ToolKit
         {
           if (drag->IsDataType("BrowserDragZone"))
           {
-            acceptable = CanMoveDraggedEntries(dst, &reason);
+            acceptable = CanTakeDraggedEntries(dst, &reason);
           }
         }
 

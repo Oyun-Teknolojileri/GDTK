@@ -1334,7 +1334,10 @@ TexturePtr UI::m_reflectionProbeIcon;
           ImGui::Text(" %s\n\n", text.c_str());
         }
 
-        text = GetRelativeResourcePath(ImportData.ActiveView->GetPath());
+        // An asset group of the unified view has no folder of its own, the import goes into the group.
+        const bool groupView = ImportData.ActiveView->IsGroupView();
+        text                 = groupView ? "Asset group " + ImportData.ActiveView->m_folder
+                                         : GetRelativeResourcePath(ImportData.ActiveView->GetPath());
         ImGui::Text("Import Target: %s\n\n", text.c_str());
         ImGui::Separator();
 
@@ -1374,7 +1377,12 @@ TexturePtr UI::m_reflectionProbeIcon;
         const String viewPath = ImportData.ActiveView->GetPath();
         const bool engineView = viewPath.rfind(DefaultPath(), 0) == 0;
         String importFolder;
-        if (!ImportData.ActiveView->m_currRoot || engineView)
+        if (groupView)
+        {
+          // The group path is the folder inside every layer, which is exactly what -t takes.
+          importFolder = ImportData.ActiveView->GetGroupPath();
+        }
+        else if (!ImportData.ActiveView->m_currRoot || engineView)
         {
           importFolder = StripResourceLayer(GetRelativeResourcePath(viewPath));
         }
@@ -1395,7 +1403,23 @@ TexturePtr UI::m_reflectionProbeIcon;
           String ext;
           DecomposePath(file, nullptr, nullptr, &ext);
 
-          if (SupportedImageFormat(ext))
+          if (SupportedImageFormat(ext) && groupView)
+          {
+            // Images are copied, not imported: they go to the group's folder in Textures.
+            DirectoryEntry imageEntry(file);
+            const String dst = ImportData.ActiveView->GetGroupTarget(imageEntry, nullptr);
+
+            std::error_code copyEc;
+            std::filesystem::create_directories(dst, copyEc);
+            std::filesystem::copy(file, dst, std::filesystem::copy_options::overwrite_existing, copyEc);
+            if (copyEc)
+            {
+              TK_ERR("Copying \"%s\" failed: %s", file.c_str(), copyEc.message().c_str());
+              GetApp()->SetStatusMsg(g_statusFailed);
+            }
+            ImportData.Files.erase(ImportData.Files.begin() + i);
+          }
+          else if (SupportedImageFormat(ext))
           {
             String viewPath    = ImportData.ActiveView->GetPath();
             String texturePath = TexturePath("");
@@ -1536,7 +1560,15 @@ TexturePtr UI::m_reflectionProbeIcon;
         if (ImGui::Button("Search", ImVec2(120, 0)))
         {
           String target = ImportData.SubDir;
-          if (!ImportData.ActiveView->m_root)
+          if (ImportData.ActiveView->IsGroupView())
+          {
+            const String& groupPath = ImportData.ActiveView->GetGroupPath();
+            if (!groupPath.empty())
+            {
+              target = ImportData.SubDir.empty() ? groupPath : ConcatPaths({groupPath, ImportData.SubDir});
+            }
+          }
+          else if (!ImportData.ActiveView->m_root)
           {
             target = ConcatPaths({ImportData.ActiveView->m_folder, ImportData.SubDir});
           }

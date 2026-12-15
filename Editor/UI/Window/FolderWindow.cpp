@@ -752,6 +752,8 @@ namespace ToolKit
       {
         view.SetDirty();
       }
+
+      m_groupView.SetDirty();
     }
 
     void FolderWindow::SetTreeDirty() { m_treeDirty = true; }
@@ -774,6 +776,13 @@ namespace ToolKit
 
     FolderView* FolderWindow::GetActiveView()
     {
+      // The unified view shows the folder opened inside the active group, or the group itself.
+      if (m_unifiedView)
+      {
+        int indx = m_unifiedFolder.empty() ? -1 : Exist(m_unifiedFolder);
+        return indx == -1 ? &m_groupView : &m_entries[indx];
+      }
+
       // m_activeFolder can outlive the entry it points to, a failed iteration
       // leaves the entries empty for example.
       if (m_activeFolder < 0 || m_activeFolder >= (int) m_entries.size())
@@ -787,14 +796,29 @@ namespace ToolKit
 
     void FolderWindow::SetActiveView(int index)
     {
-      if (index >= 0 && index < (int) m_entries.size())
+      if (index < 0 || index >= (int) m_entries.size())
       {
-        m_activeFolder = index;
+        return;
       }
+
+      // The unified view keeps a folder of its own, so the folder view comes back where it was left.
+      if (m_unifiedView)
+      {
+        m_unifiedFolder = m_entries[index].GetPath();
+        return;
+      }
+
+      m_activeFolder = index;
     }
 
     void FolderWindow::SetActiveView(FolderView* view)
     {
+      if (m_unifiedView && view == &m_groupView)
+      {
+        m_unifiedFolder.clear();
+        return;
+      }
+
       int indx = Exist(view->GetPath());
       SetActiveView(indx);
     }
@@ -842,8 +866,9 @@ namespace ToolKit
         FolderView::ReleaseFileOperationState();
       }
 
-      m_unifiedView = unified;
-      m_groupsDirty = true;
+      m_unifiedView    = unified;
+      m_groupsDirty    = true;
+      m_groupViewDirty = true;
     }
 
     bool FolderWindow::IsUnifiedView() const { return m_unifiedView; }
@@ -897,7 +922,8 @@ namespace ToolKit
 
     void FolderWindow::ReconstructGroupTree()
     {
-      m_groupsDirty = false;
+      m_groupsDirty    = false;
+      m_groupViewDirty = true;
       m_groups.clear();
 
       // Group path -> (resource folder, absolute folder path). The map is ordered, so a group comes
@@ -969,6 +995,7 @@ namespace ToolKit
       if (FindGroup(m_activeGroup) == -1)
       {
         m_activeGroup.clear();
+        m_unifiedFolder.clear();
       }
     }
 
@@ -1043,6 +1070,8 @@ namespace ToolKit
           // The selection points into the sections of the group that was shown.
           FolderView::ReleaseFileOperationState();
           m_activeGroup = group.relPath;
+          m_unifiedFolder.clear();
+          m_groupViewDirty = true;
         }
       }
 
@@ -1085,69 +1114,87 @@ namespace ToolKit
         return;
       }
 
-      // Copied, the delete button can rebuild the groups while the content is still drawn.
-      const AssetGroup group = m_groups[groupIndex];
+      const AssetGroup& group = m_groups[groupIndex];
 
-      // The views of the group's folders. They are the views of the folder view, so a change made in
-      // one mode shows up in the other one, and the views outlive a single frame as the selection
-      // needs them to.
-      std::vector<std::pair<String, FolderView*>> sections;
-      for (const GroupFolder& folder : group.folders)
+      if (m_groupViewDirty)
       {
-        if (FolderView* view = GetOrCreateView(folder.path))
+        m_groupViewDirty = false;
+
+        std::vector<std::pair<String, String>> folders;
+        for (const GroupFolder& folder : group.folders)
         {
-          sections.push_back({folder.layer, view});
+          folders.push_back({folder.layer, folder.path});
+        }
+
+        m_groupView.SetGroup(group.name, group.relPath, folders);
+      }
+
+      // The open folder is one of the group's folders or below one; that folder's tab is named after
+      // its resource folder. A folder that is gone or left the group closes and the group shows.
+      const String sep = GetPathSeparatorAsStr();
+      String layerFolder, layerName;
+      if (!m_unifiedFolder.empty())
+      {
+        for (const GroupFolder& folder : group.folders)
+        {
+          if (m_unifiedFolder == folder.path || StartsWith(m_unifiedFolder, folder.path + sep))
+          {
+            layerFolder = folder.path;
+            layerName   = folder.layer;
+            break;
+          }
+        }
+
+        std::error_code ec;
+        if (layerFolder.empty() || !std::filesystem::is_directory(m_unifiedFolder, ec) || ec)
+        {
+          m_unifiedFolder.clear();
+          layerFolder.clear();
         }
       }
 
-      if (sections.empty())
+      // The folders from the group's folder down to the open one. Collected before any tab is drawn,
+      // a click on a tab changes the open folder.
+      StringArray chain;
+      if (!layerFolder.empty())
       {
-        ImGui::TextUnformatted("No resources.");
-        ImGui::EndGroup();
-        ImGui::PopID();
-        return;
-      }
+        chain.push_back(layerFolder);
 
-      sections.front().second->DrawSearchBar(m_groupFilter);
+        StringArray subDirs;
+        Split(m_unifiedFolder.substr(layerFolder.size()), sep, subDirs);
 
-      // Group header: the name of the group, and its removal for every group but the root.
-      String title = group.relPath.empty() ? String("Resources") : group.relPath;
-      ImGui::AlignTextToFramePadding();
-      ImGui::Text(ICON_FA_CUBES " %s", title.c_str());
-
-      if (groupIndex != 0)
-      {
-        ImGui::SameLine();
-        if (ImGui::Button(ICON_FA_TRASH " Delete Group"))
+        String chainPath = layerFolder;
+        for (const String& subDir : subDirs)
         {
-          RequestDeleteGroup(groupIndex);
+          chainPath = ConcatPaths({chainPath, subDir});
+          chain.push_back(chainPath);
         }
-        UI::HelpMarker(TKLoc, "Deletes the folder of this group from every resource folder, with its content.");
       }
 
-      ImGui::BeginChild("##Content");
+      const String openFolder = m_unifiedFolder;
 
-      // Selection keys act on the shared selection, so one view handles them for every section. Paste
-      // has no folder to go into: the sections share one background.
-      sections.front().second->HandleCopyPasteDelete(false);
-
-      bool anyShown = false;
-      for (const auto& section : sections)
+      if (ImGui::BeginTabBar("GroupFolders", ImGuiTabBarFlags_None))
       {
-        anyShown |= section.second->CountGroupSectionItems(m_groupFilter) > 0;
-        section.second->ShowGroupSection(section.first, m_groupFilter);
+        m_groupView.m_active = openFolder.empty();
+        m_groupView.Show();
+        m_groupView.m_visible = m_groupView.m_active;
+
+        for (const String& path : chain)
+        {
+          // The deque keeps the views where they are while new ones are added.
+          FolderView* view = GetOrCreateView(path);
+          if (view == nullptr)
+          {
+            continue;
+          }
+
+          view->m_active = path == openFolder;
+          view->Show(path == layerFolder ? layerName : String());
+          view->m_visible = view->m_active;
+        }
+
+        ImGui::EndTabBar();
       }
-
-      if (!anyShown)
-      {
-        ImGui::TextDisabled(m_groupFilter.empty() ? "This group has no files of its own, see its subgroups."
-                                                  : "No file matches the search.");
-      }
-
-      // The sections take drops on their headers, so the background only ends a finished drag.
-      FolderView::ReleaseFinishedDrag();
-
-      ImGui::EndChild();
 
       ImGui::EndGroup();
       ImGui::PopID();
@@ -1181,33 +1228,7 @@ namespace ToolKit
 
         for (const String& folder : folders)
         {
-          // Every resource in the folder is dropped from the manager that owns it first, the same
-          // way a single file is deleted.
-          std::error_code iterEc;
-          for (auto it = std::filesystem::recursive_directory_iterator(folder, iterEc);
-               !iterEc && it != std::filesystem::recursive_directory_iterator();
-               it.increment(iterEc))
-          {
-            std::error_code entEc;
-            if (!it->is_regular_file(entEc) || entEc)
-            {
-              continue;
-            }
-
-            DirectoryEntry entry(NormalizePath(PathToString(it->path())));
-            if (ResourceManager* rm = entry.GetManager())
-            {
-              rm->Remove(entry.GetFullPath());
-            }
-          }
-
-          std::error_code ec;
-          std::filesystem::remove_all(folder, ec);
-          if (ec)
-          {
-            TK_ERR("Delete failed for \"%s\": %s", folder.c_str(), ec.message().c_str());
-            GetApp()->SetStatusMsg(g_statusFailed);
-          }
+          FolderView::RemoveFolder(folder);
         }
 
         FolderWindow::RefreshAllAssetBrowsers(true);
@@ -1273,12 +1294,15 @@ namespace ToolKit
       // The index is what an editor that predates the path below wrote, and it is all a settings
       // file from that version has to offer.
       int legacyActiveFolder    = 0;
+      // Applied last: the folder restored below belongs to the folder view.
+      bool unifiedView          = false;
+      m_unifiedView             = false;
       String activePath;
       if (folderWindowNode != nullptr)
       {
         ReadAttr(folderWindowNode, "activeFolder", legacyActiveFolder);
         ReadAttr(folderWindowNode, "showStructure", m_showStructure);
-        ReadAttr(folderWindowNode, "unifiedView", m_unifiedView);
+        ReadAttr(folderWindowNode, "unifiedView", unifiedView);
         ReadAttr(folderWindowNode, "activeGroup", m_activeGroup);
 
         String rootTag, folderPath;
@@ -1318,6 +1342,8 @@ namespace ToolKit
       {
         SetActiveView(legacyActiveFolder);
       }
+
+      SetUnifiedView(unifiedView);
 
       return nullptr;
     }

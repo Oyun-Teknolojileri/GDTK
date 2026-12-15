@@ -32,6 +32,8 @@ namespace ToolKit
 
     String DirectoryEntry::GetFullPath() const { return ConcatPaths({m_rootPath, m_fileName + m_ext}); }
 
+    const String& DirectoryEntry::GetDisplayName() const { return m_displayName.empty() ? m_fileName : m_displayName; }
+
     ResourceManager* DirectoryEntry::GetManager() const
     {
       using GetterFunction = std::function<ResourceManager*()>;
