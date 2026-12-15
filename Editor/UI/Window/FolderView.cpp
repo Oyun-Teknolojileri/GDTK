@@ -108,23 +108,29 @@ namespace ToolKit
 
     void FolderView::ReleaseFileOperationState()
     {
-      g_fileDragData   = FileDragData{};
-      g_carryingFiles  = false;
-      g_copyingFiles   = false;
-      g_cuttingFiles   = false;
-      g_dragBeginView  = nullptr;
+      g_fileDragData  = FileDragData {};
+      g_carryingFiles = false;
+      g_copyingFiles  = false;
+      g_cuttingFiles  = false;
+      g_dragBeginView = nullptr;
       g_selectedFiles.clear();
       g_coppiedFiles.clear();
     }
 
-    void FolderView::DrawSearchBar()
+    /**
+     * Thumbnail size, shared by every view. It lives at file scope because the unified view draws
+     * the items of several views under a single search bar, which is where the zoom is changed.
+     */
+    static float g_thumbnailZoom = 0.0f;
+
+    void FolderView::DrawSearchBar(String& filter)
     {
       // Handle Item Icon size.
-      ImGuiIO io                 = ImGui::GetIO();
-      float delta                = io.MouseWheel;
+      ImGuiIO io           = ImGui::GetIO();
+      float delta          = io.MouseWheel;
 
-      // Initial zoom value
-      static float thumbnailZoom = m_thumbnailMaxZoom / 6.f;
+      // The zoom is clamped below, which also gives it its initial value.
+      float& thumbnailZoom = g_thumbnailZoom;
 
       // Zoom in and out
       if (io.KeyCtrl && ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows))
@@ -154,7 +160,7 @@ namespace ToolKit
 
       // Handle searchbar
       ImGui::PushItemWidth(-1);
-      ImGui::InputTextWithHint(" Search", "Search", &m_filter);
+      ImGui::InputTextWithHint(" Search", "Search", &filter);
       ImGui::PopItemWidth();
 
       // Zoom.
@@ -235,7 +241,7 @@ namespace ToolKit
       FolderWindow::RefreshAllAssetBrowsers(pastedDirectory);
     }
 
-    void FolderView::HandleCopyPasteDelete()
+    void FolderView::HandleCopyPasteDelete(bool allowPaste)
     {
       bool ctrlDown = ImGui::IsKeyDown(ImGuiKey_LeftCtrl);
       if (ctrlDown && ImGui::IsKeyPressed(ImGuiKey_C))
@@ -262,7 +268,7 @@ namespace ToolKit
         g_selectedFiles.clear();
       }
 
-      if (ImGui::IsKeyPressed(ImGuiKey_V) && g_dragBeginView != nullptr &&
+      if (allowPaste && ImGui::IsKeyPressed(ImGuiKey_V) && g_dragBeginView != nullptr &&
           g_dragBeginView != this) // be sure we are not dropping to same file
       {
         PasteFiles(m_path);
@@ -310,35 +316,8 @@ namespace ToolKit
 
     int FolderView::SelectFolder(FolderWindow* parent, const String& path)
     {
-      // Create the views of the folders leading to the target as well: the tab
-      // bar lists the whole path from the tree root down to it, and a parent tab
-      // is the way back up the hierarchy.
-      StringArray chainPaths = parent->GetFolderChain(path);
-      for (const String& chainPath : chainPaths)
-      {
-        if (parent->Exist(chainPath) != -1)
-        {
-          continue;
-        }
-
-        FolderView view(parent);
-        view.SetPath(chainPath);
-        view.Iterate();
-        view.Refresh();
-        parent->AddEntry(view);
-      }
-
-      int selected = parent->Exist(path);
-      if (selected == -1)
-      {
-        FolderView view(parent);
-        view.SetPath(path);
-        view.Iterate();
-        view.Refresh();
-        parent->AddEntry(view);
-        selected = parent->Exist(path);
-      }
-
+      // The views of the folders leading to the target are created with it, the tab bar lists them.
+      int selected = parent->GetOrCreateView(path) != nullptr ? parent->Exist(path) : -1;
       parent->SetActiveView(selected);
 
       return selected;
@@ -438,7 +417,7 @@ namespace ToolKit
 
         m_visible = true;
 
-        DrawSearchBar();
+        DrawSearchBar(m_filter);
 
         if (m_dirty)
         {
@@ -470,209 +449,7 @@ namespace ToolKit
           return;
         }
 
-        bool anyButtonClicked = false;
-        // Draw folder items.
-        for (int i = 0; i < (int) m_entries.size(); i++)
-        {
-          // Prepare Item Icon.
-          ImGuiStyle& style      = ImGui::GetStyle();
-          float visX2            = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
-
-          DirectoryEntry& dirEnt = m_entries[i];
-
-          if (m_filter.size() > 0 && !Utf8CaseInsensitiveSearch(dirEnt.m_fileName, m_filter))
-          {
-            continue;
-          }
-
-          bool flipRenderTarget = false;
-          uint64 iconId         = EditorImGuiTextureCache::Acquire(UI::m_fileIcon);
-
-          std::unordered_map<String, uint64> extensionIconMap {
-              {SCENE,    EditorImGuiTextureCache::Acquire(UI::m_worldIcon)},
-              {LAYER,    EditorImGuiTextureCache::Acquire(UI::m_worldIcon)},
-              {ANIM,     EditorImGuiTextureCache::Acquire(UI::m_clipIcon) },
-              {WAW,      EditorImGuiTextureCache::Acquire(UI::m_audioIcon)},
-              {MP3,      EditorImGuiTextureCache::Acquire(UI::m_audioIcon)},
-              {SHADER,   EditorImGuiTextureCache::Acquire(UI::m_codeIcon) },
-              {LAYER,    EditorImGuiTextureCache::Acquire(UI::m_worldIcon)},
-              {SKELETON, EditorImGuiTextureCache::Acquire(UI::m_boneIcon) }
-          };
-
-          static std::unordered_set<String>
-              thumbExtensions {PNG, JPG, JPEG, TGA, BMP, PSD, HDR, KTX2, MESH, SKINMESH, MATERIAL, WAW, MP3};
-
-          if (dirEnt.m_isDirectory)
-          {
-            iconId = EditorImGuiTextureCache::Acquire(UI::m_folderIcon);
-          }
-          else if (extensionIconMap.count(dirEnt.m_ext) > 0)
-          {
-            iconId = extensionIconMap[dirEnt.m_ext];
-          }
-          else if (thumbExtensions.count(dirEnt.m_ext) > 0)
-          {
-            if (GetThumbnailManager()->TryGetThumbnail(iconId, dirEnt))
-            {
-              flipRenderTarget = true;
-            }
-            else
-            {
-              iconId = EditorImGuiTextureCache::Acquire(UI::m_imageIcon);
-            }
-          }
-          else if (m_onlyNativeTypes)
-          {
-            continue;
-          }
-
-          ImGui::PushID(i);
-          ImGui::BeginGroup();
-
-          DirectoryEntry* entryPtr = m_entries.data() + i;
-
-          bool isSelected          = contains(g_selectedFiles, entryPtr);
-          // this function will push color. we are popping it down below this if block.
-          DetermineAndSetBackgroundColor(isSelected, i);
-
-          // Draw Item Icon.
-          char iconChId[32];
-          snprintf(iconChId, sizeof(iconChId), "##%llu", (unsigned long long) iconId);
-          if (UI::ImageButton(iconChId, ConvertUIntImGuiTexture(iconId), m_iconSize, flipRenderTarget))
-          {
-            anyButtonClicked |= true;
-            bool shiftDown    = ImGui::IsKeyDown(ImGuiKey_LeftShift);
-            bool ctrlDown     = ImGui::IsKeyDown(ImGuiKey_LeftCtrl);
-            // handle multi selection and input
-            if (!shiftDown && !ctrlDown)
-            {
-              // this means not multi selecting so select only this.
-              g_selectedFiles.clear();
-              g_selectedFiles.push_back(entryPtr);
-            }
-            else if (ctrlDown && isSelected)
-            {
-              erase_if(g_selectedFiles, [entryPtr](DirectoryEntry* other) -> bool { return other == entryPtr; });
-            }
-            else if (shiftDown && m_lastClickedEntryIdx != -1)
-            {
-              SelectFilesInRange(m_lastClickedEntryIdx, i);
-            }
-            else
-            {
-              g_selectedFiles.push_back(entryPtr);
-            }
-
-            m_lastClickedEntryIdx = i;
-          }
-
-          if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-          {
-            if (ResourceManager* rm = dirEnt.GetManager())
-            {
-              if (rm->m_baseType == Material::StaticClass())
-              {
-                MaterialPtr mat                  = rm->Create<Material>(dirEnt.GetFullPath());
-                MaterialWindowPtr materialWindow = MakeNewPtr<MaterialWindow>();
-                materialWindow->SetMaterial(mat);
-                materialWindow->AddToUI();
-              }
-              else if (rm->m_baseType == Mesh::StaticClass())
-              {
-                GetApp()->GetPropInspector()->SetMeshView(rm->Create<Mesh>(dirEnt.GetFullPath()));
-              }
-              else if (rm->m_baseType == SkinMesh::StaticClass())
-              {
-                GetApp()->GetPropInspector()->SetMeshView(rm->Create<SkinMesh>(dirEnt.GetFullPath()));
-              }
-              else if (rm->m_baseType == Skeleton::StaticClass())
-              {
-                SkeletonPtr skeleton             = rm->Create<Skeleton>(dirEnt.GetFullPath());
-                SkeletonWindowPtr skeletonWindow = MakeNewPtr<SkeletonWindow>();
-                skeletonWindow->SetSkeleton(skeleton);
-                skeletonWindow->AddToUI();
-              }
-              else if (rm->m_baseType == Animation::StaticClass())
-              {
-                AnimationPtr anim             = rm->Create<Animation>(dirEnt.GetFullPath());
-                AnimationWindowPtr animWindow = MakeNewPtr<AnimationWindow>();
-                animWindow->SetAnimation(anim);
-                animWindow->AddToUI();
-              }
-            }
-          }
-
-          // pop colors that comming from DeterminateAndSetBackgroundColor
-          // function
-          ImGui::PopStyleColor(2);
-
-          // Handle context menu.
-          ShowContextMenu(&dirEnt);
-
-          // Handle if item is directory.
-          if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-          {
-            if (ImGui::IsItemHovered() && dirEnt.m_isDirectory && m_parent != nullptr)
-            {
-              String path = ConcatPaths({dirEnt.m_rootPath, dirEnt.m_fileName});
-              SelectFolder(m_parent, path);
-            }
-          }
-
-          // Handle mouse hover tips.
-          String fullName = dirEnt.m_fileName + dirEnt.m_ext;
-          UI::HelpMarker(TKLoc + fullName, fullName.c_str());
-
-          // Handle drag - drop to scene / inspector.
-          if (!dirEnt.m_isDirectory)
-          {
-            ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-
-            if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
-            {
-              // if the file that we are holding is not selected
-              if (!isSelected)
-              {
-                // add to selection
-                g_selectedFiles.push_back(&dirEnt);
-              }
-              g_fileDragData.Entries  = g_selectedFiles.data();
-              g_fileDragData.NumFiles = (int) g_selectedFiles.size();
-              g_dragBeginView         = this;
-              g_carryingFiles         = true;
-
-              ImGui::SetDragDropPayload("BrowserDragZone", &g_fileDragData, sizeof(FileDragData));
-
-              char iconChId[16];
-              snprintf(iconChId, sizeof(iconChId), "##dragIcon%d", i);
-              UI::ImageButton(iconChId, ConvertUIntImGuiTexture(iconId), m_iconSize);
-              ImGui::EndDragDropSource();
-            }
-            ImGui::PopStyleColor();
-          }
-
-          // Make directories drop target for resources.
-          if (dirEnt.m_isDirectory)
-          {
-            MoveTo(ConcatPaths({dirEnt.m_rootPath, dirEnt.m_fileName}));
-          }
-
-          // Handle Item sub text.
-          ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + m_iconSize.x);
-          ImGui::TextWrapped("%s", dirEnt.m_fileName.c_str());
-
-          ImGui::PopTextWrapPos();
-          ImGui::EndGroup();
-          ImGui::PopID();
-
-          // Handle next column / row.
-          float lastBtnX2 = ImGui::GetItemRectMax().x;
-          float nextBtnX2 = lastBtnX2 + style.ItemSpacing.x + m_iconSize.x;
-          if (nextBtnX2 < visX2)
-          {
-            ImGui::SameLine();
-          }
-        } // Tab item handling ends(for loop).
+        bool anyButtonClicked = DrawItems(m_filter, false);
 
         // Mouse released on an empty position of this view. The carrying flag is process wide and
         // this block runs for every view that draws, so without the hover test the files went to
@@ -688,6 +465,231 @@ namespace ToolKit
       }
     }
 
+    bool FolderView::DrawItems(const String& filter, bool groupSection)
+    {
+      m_iconSize            = Vec2(glm::max(g_thumbnailZoom, m_thumbnailMaxZoom / 6.f));
+
+      bool anyButtonClicked = false;
+      bool lineOpen         = false;
+      // Draw folder items.
+      for (int i = 0; i < (int) m_entries.size(); i++)
+      {
+        // Prepare Item Icon.
+        ImGuiStyle& style      = ImGui::GetStyle();
+        float visX2            = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+
+        DirectoryEntry& dirEnt = m_entries[i];
+
+        if (filter.size() > 0 && !Utf8CaseInsensitiveSearch(dirEnt.m_fileName, filter))
+        {
+          continue;
+        }
+
+        // The unified view lists the subfolders as asset groups of their own.
+        if (groupSection && dirEnt.m_isDirectory)
+        {
+          continue;
+        }
+
+        bool flipRenderTarget = false;
+        uint64 iconId         = EditorImGuiTextureCache::Acquire(UI::m_fileIcon);
+
+        std::unordered_map<String, uint64> extensionIconMap {
+            {SCENE,    EditorImGuiTextureCache::Acquire(UI::m_worldIcon)},
+            {LAYER,    EditorImGuiTextureCache::Acquire(UI::m_worldIcon)},
+            {ANIM,     EditorImGuiTextureCache::Acquire(UI::m_clipIcon) },
+            {WAW,      EditorImGuiTextureCache::Acquire(UI::m_audioIcon)},
+            {MP3,      EditorImGuiTextureCache::Acquire(UI::m_audioIcon)},
+            {SHADER,   EditorImGuiTextureCache::Acquire(UI::m_codeIcon) },
+            {LAYER,    EditorImGuiTextureCache::Acquire(UI::m_worldIcon)},
+            {SKELETON, EditorImGuiTextureCache::Acquire(UI::m_boneIcon) }
+        };
+
+        static std::unordered_set<String>
+            thumbExtensions {PNG, JPG, JPEG, TGA, BMP, PSD, HDR, KTX2, MESH, SKINMESH, MATERIAL, WAW, MP3};
+
+        if (dirEnt.m_isDirectory)
+        {
+          iconId = EditorImGuiTextureCache::Acquire(UI::m_folderIcon);
+        }
+        else if (extensionIconMap.count(dirEnt.m_ext) > 0)
+        {
+          iconId = extensionIconMap[dirEnt.m_ext];
+        }
+        else if (thumbExtensions.count(dirEnt.m_ext) > 0)
+        {
+          if (GetThumbnailManager()->TryGetThumbnail(iconId, dirEnt))
+          {
+            flipRenderTarget = true;
+          }
+          else
+          {
+            iconId = EditorImGuiTextureCache::Acquire(UI::m_imageIcon);
+          }
+        }
+        else if (m_onlyNativeTypes)
+        {
+          continue;
+        }
+
+        ImGui::PushID(i);
+        ImGui::BeginGroup();
+
+        DirectoryEntry* entryPtr = m_entries.data() + i;
+
+        bool isSelected          = contains(g_selectedFiles, entryPtr);
+        // this function will push color. we are popping it down below this if block.
+        DetermineAndSetBackgroundColor(isSelected, i);
+
+        // Draw Item Icon.
+        char iconChId[32];
+        snprintf(iconChId, sizeof(iconChId), "##%llu", (unsigned long long) iconId);
+        if (UI::ImageButton(iconChId, ConvertUIntImGuiTexture(iconId), m_iconSize, flipRenderTarget))
+        {
+          anyButtonClicked |= true;
+          bool shiftDown    = ImGui::IsKeyDown(ImGuiKey_LeftShift);
+          bool ctrlDown     = ImGui::IsKeyDown(ImGuiKey_LeftCtrl);
+          // handle multi selection and input
+          if (!shiftDown && !ctrlDown)
+          {
+            // this means not multi selecting so select only this.
+            g_selectedFiles.clear();
+            g_selectedFiles.push_back(entryPtr);
+          }
+          else if (ctrlDown && isSelected)
+          {
+            erase_if(g_selectedFiles, [entryPtr](DirectoryEntry* other) -> bool { return other == entryPtr; });
+          }
+          else if (shiftDown && m_lastClickedEntryIdx != -1)
+          {
+            SelectFilesInRange(m_lastClickedEntryIdx, i);
+          }
+          else
+          {
+            g_selectedFiles.push_back(entryPtr);
+          }
+
+          m_lastClickedEntryIdx = i;
+        }
+
+        if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+        {
+          if (ResourceManager* rm = dirEnt.GetManager())
+          {
+            if (rm->m_baseType == Material::StaticClass())
+            {
+              MaterialPtr mat                  = rm->Create<Material>(dirEnt.GetFullPath());
+              MaterialWindowPtr materialWindow = MakeNewPtr<MaterialWindow>();
+              materialWindow->SetMaterial(mat);
+              materialWindow->AddToUI();
+            }
+            else if (rm->m_baseType == Mesh::StaticClass())
+            {
+              GetApp()->GetPropInspector()->SetMeshView(rm->Create<Mesh>(dirEnt.GetFullPath()));
+            }
+            else if (rm->m_baseType == SkinMesh::StaticClass())
+            {
+              GetApp()->GetPropInspector()->SetMeshView(rm->Create<SkinMesh>(dirEnt.GetFullPath()));
+            }
+            else if (rm->m_baseType == Skeleton::StaticClass())
+            {
+              SkeletonPtr skeleton             = rm->Create<Skeleton>(dirEnt.GetFullPath());
+              SkeletonWindowPtr skeletonWindow = MakeNewPtr<SkeletonWindow>();
+              skeletonWindow->SetSkeleton(skeleton);
+              skeletonWindow->AddToUI();
+            }
+            else if (rm->m_baseType == Animation::StaticClass())
+            {
+              AnimationPtr anim             = rm->Create<Animation>(dirEnt.GetFullPath());
+              AnimationWindowPtr animWindow = MakeNewPtr<AnimationWindow>();
+              animWindow->SetAnimation(anim);
+              animWindow->AddToUI();
+            }
+          }
+        }
+
+        // pop colors that comming from DeterminateAndSetBackgroundColor
+        // function
+        ImGui::PopStyleColor(2);
+
+        // Handle context menu.
+        ShowContextMenu(&dirEnt, !groupSection);
+
+        // Handle if item is directory.
+        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+        {
+          if (ImGui::IsItemHovered() && dirEnt.m_isDirectory && m_parent != nullptr)
+          {
+            String path = ConcatPaths({dirEnt.m_rootPath, dirEnt.m_fileName});
+            SelectFolder(m_parent, path);
+          }
+        }
+
+        // Handle mouse hover tips.
+        String fullName = dirEnt.m_fileName + dirEnt.m_ext;
+        UI::HelpMarker(TKLoc + fullName, fullName.c_str());
+
+        // Handle drag - drop to scene / inspector.
+        if (!dirEnt.m_isDirectory)
+        {
+          ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+
+          if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
+          {
+            // if the file that we are holding is not selected
+            if (!isSelected)
+            {
+              // add to selection
+              g_selectedFiles.push_back(&dirEnt);
+            }
+            g_fileDragData.Entries  = g_selectedFiles.data();
+            g_fileDragData.NumFiles = (int) g_selectedFiles.size();
+            g_dragBeginView         = this;
+            g_carryingFiles         = true;
+
+            ImGui::SetDragDropPayload("BrowserDragZone", &g_fileDragData, sizeof(FileDragData));
+
+            char iconChId[16];
+            snprintf(iconChId, sizeof(iconChId), "##dragIcon%d", i);
+            UI::ImageButton(iconChId, ConvertUIntImGuiTexture(iconId), m_iconSize);
+            ImGui::EndDragDropSource();
+          }
+          ImGui::PopStyleColor();
+        }
+
+        // Make directories drop target for resources.
+        if (dirEnt.m_isDirectory)
+        {
+          MoveTo(ConcatPaths({dirEnt.m_rootPath, dirEnt.m_fileName}));
+        }
+
+        // Handle Item sub text.
+        ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + m_iconSize.x);
+        ImGui::TextWrapped("%s", dirEnt.m_fileName.c_str());
+
+        ImGui::PopTextWrapPos();
+        ImGui::EndGroup();
+        ImGui::PopID();
+
+        // Handle next column / row.
+        float lastBtnX2 = ImGui::GetItemRectMax().x;
+        float nextBtnX2 = lastBtnX2 + style.ItemSpacing.x + m_iconSize.x;
+        lineOpen        = nextBtnX2 < visX2;
+        if (lineOpen)
+        {
+          ImGui::SameLine();
+        }
+      } // Tab item handling ends(for loop).
+
+      // Close the row the last item left open, so whatever comes next starts on its own line.
+      if (lineOpen)
+      {
+        ImGui::NewLine();
+      }
+
+      return anyButtonClicked;
+    }
+
     /**
      * Handles a drop on the background of this view, and the feedback for a payload it cannot take.
      *
@@ -701,37 +703,17 @@ namespace ToolKit
      */
     void FolderView::HandleDropOnBackground(bool anyButtonClicked)
     {
+      if (!ReleaseFinishedDrag())
+      {
+        return;
+      }
+
       const ImGuiHoveredFlags hoverFlags =
           ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem;
 
-      // ImGui owns the payload lifecycle, so the drag ends when ImGui says it does. The old code
-      // cleared the carrying flag on the mouse release for every view that drew, which let the
-      // first one to draw cancel the drop before the view under the pointer could take it.
-      const ImGuiPayload* drag = ImGui::GetDragDropPayload();
-      const bool dragging      = drag != nullptr && drag->IsDataType("BrowserDragZone");
-      const bool carrying      = dragging && g_carryingFiles;
-
-      const bool hovered       = ImGui::IsWindowHovered(hoverFlags);
-      const bool released      = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-
-      if (!dragging)
-      {
-        // The selection and the drag data are released here, once the payload is gone, and not on
-        // the release frame: the payload points into g_selectedFiles and the viewport reads it when
-        // the drop lands there. Freeing it on the release frame handed the viewport a stale entry.
-        const bool carried = g_carryingFiles;
-        g_carryingFiles    = false;
-        g_dragBeginView    = nullptr;
-        g_fileDragData     = FileDragData {};
-
-        if ((carried || (released && hovered)) && !ImGui::IsKeyDown(ImGuiKey_LeftShift) &&
-            !ImGui::IsKeyDown(ImGuiKey_LeftCtrl))
-        {
-          g_selectedFiles.clear();
-        }
-
-        return;
-      }
+      const bool carrying = g_carryingFiles;
+      const bool hovered  = ImGui::IsWindowHovered(hoverFlags);
+      const bool released = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
 
       String refusal;
       const bool acceptable = CanMoveDraggedEntries(m_path, &refusal);
@@ -762,6 +744,135 @@ namespace ToolKit
           DropFiles(m_path);
         }
       }
+    }
+
+    bool FolderView::ReleaseFinishedDrag()
+    {
+      // ImGui owns the payload lifecycle, so the drag ends when ImGui says it does. The old code
+      // cleared the carrying flag on the mouse release for every view that drew, which let the
+      // first one to draw cancel the drop before the view under the pointer could take it.
+      const ImGuiPayload* drag = ImGui::GetDragDropPayload();
+      if (drag != nullptr && drag->IsDataType("BrowserDragZone"))
+      {
+        return true;
+      }
+
+      const ImGuiHoveredFlags hoverFlags =
+          ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem;
+
+      const bool hovered  = ImGui::IsWindowHovered(hoverFlags);
+      const bool released = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+
+      // The selection and the drag data are released here, once the payload is gone, and not on
+      // the release frame: the payload points into g_selectedFiles and the viewport reads it when
+      // the drop lands there. Freeing it on the release frame handed the viewport a stale entry.
+      const bool carried  = g_carryingFiles;
+      g_carryingFiles     = false;
+      g_dragBeginView     = nullptr;
+      g_fileDragData      = FileDragData {};
+
+      if ((carried || (released && hovered)) && !ImGui::IsKeyDown(ImGuiKey_LeftShift) &&
+          !ImGui::IsKeyDown(ImGuiKey_LeftCtrl))
+      {
+        g_selectedFiles.clear();
+      }
+
+      return false;
+    }
+
+    /**
+     * Whether DrawItems draws a file with the given extension when the view shows only native types.
+     * It has to list the extensions DrawItems has an icon or a thumbnail for.
+     */
+    static bool IsNativeFileType(const String& ext)
+    {
+      static const std::unordered_set<String> nativeExtensions {SCENE,
+                                                                LAYER,
+                                                                ANIM,
+                                                                WAW,
+                                                                MP3,
+                                                                SHADER,
+                                                                SKELETON,
+                                                                PNG,
+                                                                JPG,
+                                                                JPEG,
+                                                                TGA,
+                                                                BMP,
+                                                                PSD,
+                                                                HDR,
+                                                                KTX2,
+                                                                MESH,
+                                                                SKINMESH,
+                                                                MATERIAL};
+
+      return nativeExtensions.count(ext) > 0;
+    }
+
+    int FolderView::CountGroupSectionItems(const String& filter) const
+    {
+      int count = 0;
+      for (const DirectoryEntry& dirEnt : m_entries)
+      {
+        if (dirEnt.m_isDirectory)
+        {
+          continue;
+        }
+
+        if (filter.size() > 0 && !Utf8CaseInsensitiveSearch(dirEnt.m_fileName, filter))
+        {
+          continue;
+        }
+
+        if (m_onlyNativeTypes && !IsNativeFileType(dirEnt.m_ext))
+        {
+          continue;
+        }
+
+        count++;
+      }
+
+      return count;
+    }
+
+    bool FolderView::ShowGroupSection(const String& title, const String& filter)
+    {
+      if (m_dirty)
+      {
+        Iterate();
+        m_dirty = false;
+      }
+
+      const int itemCount = CountGroupSectionItems(filter);
+      if (itemCount == 0)
+      {
+        return false;
+      }
+
+      bool anyButtonClicked = false;
+
+      // The path keeps the ids of the sections apart, they all draw into the same child window.
+      ImGui::PushID(m_path.c_str());
+
+      String header   = Format("%s (%d)###Section", title.c_str(), itemCount);
+      const bool open = ImGui::CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+
+      // The header is where files are dropped into this folder: the sections share one background,
+      // so a drop on it could not tell which folder it is meant for.
+      MoveTo(m_path);
+
+      if (ImGui::IsItemHovered())
+      {
+        UI::HelpMarker(TKLoc + m_path, GetRelativeResourcePath(m_path).c_str());
+      }
+
+      if (open)
+      {
+        anyButtonClicked = DrawItems(filter, true);
+      }
+
+      ImGui::PopID();
+
+      return anyButtonClicked;
     }
 
     void FolderView::SetDirty() { m_dirty = true; }
@@ -890,7 +1001,7 @@ namespace ToolKit
       return shiftDown || ctrlDown;
     }
 
-    void FolderView::ShowContextMenu(DirectoryEntry* entry)
+    void FolderView::ShowContextMenu(DirectoryEntry* entry, bool windowMenu)
     {
       StringArray commands;
       String path = m_path + GetPathSeparatorAsStr();
@@ -944,7 +1055,8 @@ namespace ToolKit
         ImGui::EndPopup();
       }
 
-      if (ImGui::BeginPopupContextWindow(nullptr, ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
+      if (windowMenu &&
+          ImGui::BeginPopupContextWindow(nullptr, ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
       {
         for (const String& cmd : commands)
         {
@@ -1317,8 +1429,8 @@ namespace ToolKit
 
     void FolderView::DropFiles(const String& dst)
     {
-      bool moved    = false;
-      bool movedDir = false;
+      bool moved            = false;
+      bool movedDir         = false;
 
       const String dstLayer = GetResourceLayer(dst);
 

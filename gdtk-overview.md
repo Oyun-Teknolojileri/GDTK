@@ -2280,6 +2280,18 @@ handed to ImGui with `SetNextItemOpen` on the first draw of each node after a lo
 an expanded tree node is ImGui state that no layout file holds. `showStructure` and the
 legacy index of the active folder are still written alongside.
 
+The asset browser has a second mode, the **unified view** (cube button next to the tree
+header, `FolderWindow::SetUnifiedView`). An import with a subdir spreads one asset over the
+resource folders (`Meshes/city`, `Textures/city`, `Materials/city`, ...); the unified view
+inverts that and lists every subfolder path that exists under any resource folder as one
+asset group (`FolderWindow::AssetGroup`, built by `ReconstructGroupTree`). Selecting a group
+draws one collapsible section per resource folder that has it, using the same `FolderView`s
+as the folder mode (`GetOrCreateView`, `FolderView::ShowGroupSection`), so selection,
+delete, drag to the viewport and double click work as before; a section header is the drop
+target for its folder. "Delete Group" removes the group's folder from every resource folder
+after a confirmation, dropping each file from its resource manager first. The mode and the
+active group are stored as `unifiedView` / `activeGroup`.
+
 Not every piece of editor state is ImGui's, and the ones that are not are stored by the
 window that owns them, into the same `Editor.settings`:
 

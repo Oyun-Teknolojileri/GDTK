@@ -52,7 +52,13 @@ namespace ToolKit
 
       void Iterate();
       int Exist(const String& file, const String& ext);
-      void ShowContextMenu(DirectoryEntry* entry = nullptr);
+
+      /**
+       * Shows the context menus of an entry. windowMenu adds the menu of the view background, which
+       * creates content in the view's folder; a section of the unified view leaves it out, because
+       * several sections share one background there.
+       */
+      void ShowContextMenu(DirectoryEntry* entry = nullptr, bool windowMenu = true);
       void Refresh();
       float GetThumbnailZoomPercent(float thumbnailZoom);
 
@@ -71,8 +77,41 @@ namespace ToolKit
        */
       static void ReleaseFileOperationState();
 
+      /** Draws the search box, the thumbnail zoom and the save button. The search text goes to filter. */
+      void DrawSearchBar(String& filter);
+
+      /**
+       * Draws the files of this folder as one section of the unified view: a collapsible header named
+       * title, which also takes dropped files, followed by the items that pass the filter. Subfolders
+       * are left out, the unified view lists them as asset groups of their own.
+       * @return Whether an item of the section was clicked.
+       */
+      bool ShowGroupSection(const String& title, const String& filter);
+
+      /** Returns the number of files ShowGroupSection would draw with the given filter. */
+      int CountGroupSectionItems(const String& filter) const;
+
+      /**
+       * Handles the copy / cut / delete keys for the selection. allowPaste lets Ctrl+V paste into this
+       * view's folder; the unified view turns it off, its sections do not own the shared background.
+       */
+      void HandleCopyPasteDelete(bool allowPaste = true);
+
+      /**
+       * Drops the drag state once ImGui has ended the drag, and clears the selection on a click on the
+       * background of the current window. This is the part of the background handling that does not
+       * depend on a destination folder.
+       * @return Whether a browser drag is still in progress.
+       */
+      static bool ReleaseFinishedDrag();
+
      private:
-      void HandleCopyPasteDelete();
+      /**
+       * Draws the items of the view. groupSection leaves the subfolders and the background context menu
+       * out, which is how the unified view shows a folder.
+       * @return Whether an item was clicked.
+       */
+      bool DrawItems(const String& filter, bool groupSection);
 
       /**
        * Handles a drop on the background of the view, plus the feedback for a payload the view
@@ -88,7 +127,6 @@ namespace ToolKit
       void DeleteEntry(DirectoryEntry* entry);
 
       static void PasteFiles(const String& path);
-      void DrawSearchBar();
       void CreateItemActions();
       void MoveTo(const String& dst); // Imgui Drop target.
 
@@ -195,6 +233,21 @@ namespace ToolKit
       /** Iterates the folders in the resource path. */
       void IterateFolders(bool includeEngine);
 
+      /**
+       * Returns the view of the given folder, creating it and the views of the folders leading to it
+       * when they do not exist yet. The active view is left alone.
+       */
+      FolderView* GetOrCreateView(const String& path);
+
+      /**
+       * Switches between the folder view and the unified view. The folder view shows the resource
+       * folders as they are on disk (Meshes/city, Textures/city, ...). The unified view groups the
+       * same subfolder of every resource folder into one asset group (city: meshes, textures, ...),
+       * so an import can be looked at and removed in one place.
+       */
+      void SetUnifiedView(bool unified);
+      bool IsUnifiedView() const;
+
      protected:
       XmlNode* SerializeImp(XmlDocument* doc, XmlNode* parent) const override;
       XmlNode* DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent) override;
@@ -215,6 +268,43 @@ namespace ToolKit
       int CreateTreeRec(const String& path);
       void DrawTreeRec(int index, float depth);
       void Iterate(const String& path, bool clear, bool addEngine = true);
+
+      /** Draws the button that switches between the folder view and the unified view. */
+      void ShowViewModeToggle();
+
+      // Unified view
+      //////////////////////////////////////////
+
+      /** Rebuilds the asset groups from the project resource folders. */
+      void ReconstructGroupTree();
+      void ShowGroupTree();
+      void DrawGroupTreeRec(int index);
+      /** Draws the content of the active asset group, one section per resource folder. */
+      void ShowGroupContent();
+      /** Returns the index of the asset group with the given relative path, -1 if there is none. */
+      int FindGroup(const String& relPath) const;
+      /** Asks for confirmation, then removes every folder of the asset group and the resources in them. */
+      void RequestDeleteGroup(int index);
+
+     private:
+      /** A folder that belongs to an asset group: the resource folder it is under and its path. */
+      struct GroupFolder
+      {
+        String layer;
+        String path;
+      };
+
+      /**
+       * The same subfolder of every resource folder. The group with the empty relative path is the
+       * resource folders themselves, the files that are in no subfolder.
+       */
+      struct AssetGroup
+      {
+        String relPath;
+        String name;
+        std::vector<GroupFolder> folders;
+        IntArray childs;
+      };
 
      private:
       struct FolderNode
@@ -254,6 +344,17 @@ namespace ToolKit
       std::set<String> m_openFolders;
       /** Open folders whose stored state has already been handed to ImGui. */
       std::set<String> m_restoredFolders;
+
+      /** States if the unified view is shown instead of the folder view. */
+      bool m_unifiedView = false;
+      /** Asset groups, the first one is the root group. */
+      std::vector<AssetGroup> m_groups;
+      /** States if the asset groups need to be rebuilt before they are drawn next time. */
+      bool m_groupsDirty = true;
+      /** Relative path of the asset group whose content is shown. Empty for the root group. */
+      String m_activeGroup;
+      /** Search text of the unified view. */
+      String m_groupFilter;
     };
 
   } // namespace Editor
