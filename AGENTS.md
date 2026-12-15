@@ -1179,6 +1179,13 @@ From `Bin<Config>/` (its `../Resources/Engine` must resolve), with
 <only pack>             # 1 packs and stops; otherwise packing needs --pack (see Web)
 ```
 
+**Pack only when a resource changed.** A code-only change (the game's `Codes/`, the engine
+sources) needs no `--pack`: run `Packer.exe` without it and the build ships the `MinResources.pak`
+already on disk, which skips minutes of packing on a project with big scenes. Pass `--pack` when a
+scene, prefab, material, texture, mesh, shader or config under the project's `Resources/` or
+`Config/` changed since the last pack, or when no pak exists yet. When unsure, check the
+timestamps (`find Resources Config -newer MinResources.pak`) instead of packing by default.
+
 The project's `Android/` folder has to exist already - the packer rewrites
 `Android/app/build.gradle` from the template but does not scaffold the folder.
 Output lands in `<project>/Publish/Android/<AppName>_<config>.apk`.
