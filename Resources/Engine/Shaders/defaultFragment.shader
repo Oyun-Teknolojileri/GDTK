@@ -213,7 +213,16 @@
 	#endif
 
 	#if ProbeGIDensity
-		// A light probe volume's VisualiseDensity: the pixel shows the lattice level it read.
+		// A light probe volume's VisualiseDensity: the pixel shows the lattice level it read. A
+		// lightmapped surface skipped the lookup above, so the view reads the volume here, or the
+		// whole lightmapped scene shows as uncovered.
+		#if INDIRECT_HAS_LIGHTMAP && INDIRECT_HAS_PROBE
+		if (perDraw._lightmapParams.x > 0.0)
+		{
+			float densityWeight = 0.0;
+			ProbeIrradiance(v_worldPos, n, v_worldNormal, densityWeight);
+		}
+		#endif
 		fragColor = vec4(ProbeGIDensityColor(n, e), 1.0);
 		return;
 	#endif

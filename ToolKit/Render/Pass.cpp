@@ -711,6 +711,14 @@ namespace ToolKit
             continue;
           }
 
+          // Only a volume whose entity is still in this scene lights it. A volume outliving its
+          // entity is a leftover of a reload and holds a bake the scene no longer names.
+          EntityPtr owner = probe->OwnerEntity();
+          if (owner == nullptr || owner->m_scene.lock() != scene)
+          {
+            continue;
+          }
+
           const BoundingBox vbb = probe->GetSampledBoundingBox();
           if (BoxBoxIntersection(vbb, job.BoundingBox) == IntersectResult::Outside)
           {

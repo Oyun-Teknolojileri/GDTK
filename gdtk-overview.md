@@ -1767,7 +1767,7 @@ when SSAO is off.
 - **Components.** `LightmapComponent` (per entity: `LightmapScale`, 0 excludes it, `Intensity`, and the
   bake written fields `BakeFile`, `UnwrapIndex`, `AtlasIndex`, `ScaleOffset`). The bake settings are not
   a component: `LightmapSettings` (`ToolKit/Source/LightmapSettings.h`: `TexelsPerUnit`, `AtlasSize`,
-  `MaxAtlases`, `BakeSamples`, `BakeBounces`, `BakeDenoise`, `BakeFile`, `BakeOnGpu`, and `Intensity`, a
+  `MaxAtlases`, `BakeSamples`, `BakeBounces`, `BakeDenoise`, `BakeFile`, and `Intensity`, a
   live multiplier of every lightmapped draw that `ForwardSceneRenderPath` hands the renderer as
   `Renderer::m_lightmapIntensity`) is owned by the
   scene (`Scene::m_lightmapSettings`) and written into the scene file as a `LightmapSettings` node next
@@ -1836,8 +1836,11 @@ when SSAO is off.
   Node layout is the CPU tree with both child boxes in the parent, nearer child first, stack in shared
   memory, work groups of 32 (wave32 on RDNA). On a Radeon 660M against a Ryzen 5 7535HS it traces a
   2.4 M texel, 128 sample scene in 44 s against 151 s; the BVH leaf size moved from 8 to 2 in the same
-  pass (faster on both). Without Vulkan or a 4.3 context, or with `BakeOnGpu` off / `ProbeBake --cpu`,
-  the CPU tracer runs. Vulkan and GL produce the same result up to float rounding.
+  pass (faster on both). There is no GPU switch in the editor (the old `BakeOnGpu` is dropped from scene files on
+  load): without Vulkan or a 4.3 context, when the tracer fails to start or a trace fails, or with
+  `ProbeBake --cpu`, the CPU tracer runs. Both editor bakes (lightmaps, probe volume) save the scene
+  once the result is applied (`App::SaveSceneAfterBake`), unless the game is running or the scene
+  has no file yet. Vulkan and GL produce the same result up to float rounding.
 - **Probe bake on the GPU.** `BakeRequest::gpu` puts the probe paths on the same tracer: a
   `PROBE_PASS` kernel traces each accepted probe over the whole sphere and projects onto SH9 as it
   goes (`GpuPathTracer::TraceProbes`, raw sums back, 4 pi / N and band factors on the CPU). Probe

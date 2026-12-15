@@ -88,6 +88,9 @@ namespace ToolKit
        */
       std::unique_ptr<LightProbeBake::GpuBakeContext> m_gpuContext;
       bool m_bakeSucceeded = false;
+
+      /** The scene being baked, saved once the bake is applied to it. */
+      std::weak_ptr<Scene> m_scene;
       String m_bakeFile;
       String m_status = "Not baked.";
     };

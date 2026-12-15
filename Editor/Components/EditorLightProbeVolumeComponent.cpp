@@ -7,6 +7,8 @@
 
 #include "EditorLightProbeVolumeComponent.h"
 
+#include "App.h"
+
 #include <Entity.h>
 #include <LightProbe.h>
 #include <ProbeRefine.h>
@@ -419,6 +421,17 @@ namespace ToolKit
       // suppresses it and loads the file exactly once; otherwise a re-bake of the same file kept
       // the previous bake on screen until the scene was reopened.
       ApplyBakeFile(ResolveBakeFile());
+
+      // BakeFile and the Size the bake grew to live in the scene file, so it is saved with them.
+      if (EntityPtr owner = OwnerEntity())
+      {
+        if (LightProbe* probe = owner->As<LightProbe>())
+        {
+          probe->SyncFromComponent();
+        }
+
+        GetApp()->SaveSceneAfterBake(owner->m_scene.lock(), "Probe bake");
+      }
     }
 
   } // namespace Editor

@@ -7,6 +7,8 @@
 
 #include "LightmapBaker.h"
 
+#include "App.h"
+
 #include <GpuPathTracer.h>
 #include <LightmapBake.h>
 #include <LightmapComponent.h>
@@ -136,10 +138,10 @@ namespace ToolKit
       // The worker must not reach the scene through the request.
       request.scene = nullptr;
 
-      // The GPU context is made here on the frame thread, which owns SDL's windows; the worker
-      // makes it current for the trace. Without one the bake simply runs on the CPU.
+      // Always on the GPU when there is one: Vulkan, else a GL 4.3 compute context, else the CPU.
+      // The context is made here on the frame thread, which owns SDL's windows; the worker makes it
+      // current for the trace, and a tracer that fails to start or to trace falls back to the CPU.
       m_gpuContext  = nullptr;
-      if (settings->GetBakeOnGpuVal())
       {
         auto context = std::make_unique<LightProbeBake::GpuBakeContext>();
         String gpuError;
@@ -168,6 +170,7 @@ namespace ToolKit
       }
 
       m_job           = job;
+      m_scene         = scene;
       m_bakeFile      = relativeFile;
       m_bakeSucceeded = false;
       m_cancel        = false;
@@ -199,7 +202,7 @@ namespace ToolKit
             else
             {
               m_status = Format("Baked %u entities into %u atlases of %ux%u (%zu texels, %.2f texels per unit) in "
-                                "%.1f s on %s. Save the scene to keep the links.",
+                                "%.1f s on %s.",
                                 stats.instances,
                                 stats.atlases,
                                 stats.atlasSize.x,
@@ -311,9 +314,13 @@ namespace ToolKit
       {
         LightProbeBake::ApplyLightmapBake(*m_job, m_bakeFile);
         TK_LOG("Lightmap bake: linked %zu entities to '%s'.", m_job->instances.size(), m_bakeFile.c_str());
+
+        // The links live in the scene file, so it is saved with them.
+        GetApp()->SaveSceneAfterBake(m_scene.lock(), "Lightmap bake");
       }
 
-      m_job = nullptr;
+      m_job   = nullptr;
+      m_scene.reset();
     }
 
   } // namespace Editor

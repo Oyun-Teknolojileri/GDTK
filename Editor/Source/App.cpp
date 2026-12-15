@@ -392,6 +392,34 @@ namespace ToolKit
       }
     }
 
+    bool App::SaveSceneAfterBake(const ScenePtr& scene, const String& what)
+    {
+      EditorScenePtr current = GetCurrentScene();
+      if (scene == nullptr || current == nullptr || !current->IsSame(scene.get()))
+      {
+        return false;
+      }
+
+      if (m_gameMod != GameMod::Stop)
+      {
+        TK_WRN("%s: the game is running, so the scene was not saved. Stop and save it to keep the bake.",
+               what.c_str());
+        return false;
+      }
+
+      const bool isDefault = GetSceneManager()->GetDefaultResource(Scene::StaticClass()) == current->GetFile();
+      if (current->m_newScene || isDefault)
+      {
+        TK_WRN("%s: the scene has no file yet. Save it to keep the bake.", what.c_str());
+        return false;
+      }
+
+      current->Save(false);
+      TK_LOG("%s: saved the scene to %s.", what.c_str(), current->GetFile().c_str());
+      SetStatusMsg(g_statusSceneSaved);
+      return true;
+    }
+
     void App::OnSaveAsScene()
     {
       if (!IsWorkspaceSane(true, true))

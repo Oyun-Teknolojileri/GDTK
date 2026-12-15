@@ -38,6 +38,9 @@ namespace ToolKit
    protected:
     void ParameterConstructor() override;
 
+    /** Drops BakeOnGpu, which an older scene still carries: the bake always takes the GPU it can get. */
+    XmlNode* DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent) override;
+
    public:
     /** Texels per world unit along each axis; LightmapComponent::LightmapScale multiplies it. */
     TKDeclareParam(float, TexelsPerUnit);
@@ -59,9 +62,6 @@ namespace ToolKit
 
     /** Output file relative to the Resources folder; empty picks Lightmaps/<scene>.lmp. */
     TKDeclareParam(String, BakeFile);
-
-    /** Trace on the GPU through an OpenGL 4.3 compute context; the CPU takes over when there is none. */
-    TKDeclareParam(bool, BakeOnGpu);
 
     /**
      * Multiplies the baked light of every lightmapped surface in the scene, on top of each entity's

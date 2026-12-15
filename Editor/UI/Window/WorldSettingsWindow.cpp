@@ -383,10 +383,6 @@ namespace ToolKit
       // Live: it scales the baked light every frame, so it stays editable during a bake too.
       CustomDataView::ShowVariant(&settings->ParamIntensity(), nullptr);
 
-      ImGui::BeginDisabled(baking);
-      CustomDataView::ShowVariant(&settings->ParamBakeOnGpu(), nullptr);
-      ImGui::EndDisabled();
-
       // The same controls as the probe volume's bake: a bar while it runs, centred buttons around it.
       if (baking)
       {

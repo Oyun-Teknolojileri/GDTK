@@ -213,20 +213,43 @@ namespace ToolKit
 
     // Every mirrored value has to reach the component: that is the copy the renderer and the bake
     // read, and the entity's own values are only the editable mirror the inspector shows.
-    const auto push = [this](Value&, Value&) -> void { SyncToComponent(); };
+    //
+    // Each value pushes only itself. The mirror is refreshed from the component once a frame, and
+    // the component changes its own values in between (a bake grows Size and writes BakeFile), so
+    // pushing every value on any edit wrote a stale Size and an empty BakeFile back over a finished
+    // bake: the bake was unloaded, and the scene saved without it.
+    const auto mirror = [this](ParameterVariant& param, auto apply) -> void
+    {
+      param.m_onValueChangedFn.push_back(
+          [this, apply](Value&, Value&) -> void
+          {
+            if (m_syncing)
+            {
+              return;
+            }
 
-    ParamSize().m_onValueChangedFn.push_back(push);
-    ParamPositionOffset().m_onValueChangedFn.push_back(push);
-    ParamBakeFile().m_onValueChangedFn.push_back(push);
-    ParamProbeSpacing().m_onValueChangedFn.push_back(push);
-    ParamProbeTraceDistance().m_onValueChangedFn.push_back(push);
-    ParamMemoryBudget().m_onValueChangedFn.push_back(push);
-    ParamBakeSamples().m_onValueChangedFn.push_back(push);
-    ParamBakeBounces().m_onValueChangedFn.push_back(push);
-    ParamBakeDenoise().m_onValueChangedFn.push_back(push);
-    ParamRefineLevels().m_onValueChangedFn.push_back(push);
-    ParamIntensity().m_onValueChangedFn.push_back(push);
-    ParamAmbientOcclusionStrength().m_onValueChangedFn.push_back(push);
+            if (LightProbeVolumeComponentPtr probe = GetProbeVolume())
+            {
+              apply(*probe);
+            }
+          });
+    };
+
+    using Volume = LightProbeVolumeComponent;
+    mirror(ParamSize(), [this](Volume& probe) { probe.SetSizeVal(GetSizeVal()); });
+    mirror(ParamPositionOffset(), [this](Volume& probe) { probe.SetPositionOffsetVal(GetPositionOffsetVal()); });
+    mirror(ParamBakeFile(), [this](Volume& probe) { probe.SetBakeFileVal(GetBakeFileVal()); });
+    mirror(ParamProbeSpacing(), [this](Volume& probe) { probe.SetProbeSpacingVal(GetProbeSpacingVal()); });
+    mirror(ParamProbeTraceDistance(),
+           [this](Volume& probe) { probe.SetProbeTraceDistanceVal(GetProbeTraceDistanceVal()); });
+    mirror(ParamMemoryBudget(), [this](Volume& probe) { probe.SetMemoryBudgetVal(GetMemoryBudgetVal()); });
+    mirror(ParamBakeSamples(), [this](Volume& probe) { probe.SetBakeSamplesVal(GetBakeSamplesVal()); });
+    mirror(ParamBakeBounces(), [this](Volume& probe) { probe.SetBakeBouncesVal(GetBakeBouncesVal()); });
+    mirror(ParamBakeDenoise(), [this](Volume& probe) { probe.SetBakeDenoiseVal(GetBakeDenoiseVal()); });
+    mirror(ParamRefineLevels(), [this](Volume& probe) { probe.SetRefineLevelsVal(GetRefineLevelsVal()); });
+    mirror(ParamIntensity(), [this](Volume& probe) { probe.SetIntensityVal(GetIntensityVal()); });
+    mirror(ParamAmbientOcclusionStrength(),
+           [this](Volume& probe) { probe.SetAmbientOcclusionStrengthVal(GetAmbientOcclusionStrengthVal()); });
   }
 
   XmlNode* LightProbe::DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent)

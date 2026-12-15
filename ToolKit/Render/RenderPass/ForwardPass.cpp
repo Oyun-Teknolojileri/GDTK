@@ -148,9 +148,17 @@ namespace ToolKit
      * The baked indirect light a job reads. Mirrors the per draw block Renderer fills: a lightmap with
      * an atlas wins, otherwise the probe volume the job sits in. The shader still checks the per draw
      * flags, so a probe volume whose textures are not ready yet reads as no probe, as before.
+     *
+     * The probe density view is the exception: it shows the probe volume's level on every surface the
+     * volume covers, and a lightmapped surface reads no probe, so the view painted a lightmapped scene
+     * grey from end to end. With the view on, a job in a volume takes the probe variant.
      */
-    int IndirectLightOf(const RenderJob& job)
+    int IndirectLightOf(const RenderJob& job, bool probeDensityView)
     {
+      if (probeDensityView && job.ProbeVolume != nullptr)
+      {
+        return IndirectProbe;
+      }
       if (job.Lightmap != nullptr && job.Lightmap->GetAtlasTexture() != nullptr)
       {
         return IndirectLightmap;
@@ -185,7 +193,7 @@ namespace ToolKit
     // skinned mesh never shares an instanced draw.
     const bool skinned     = !instanced && job.Mesh->IsSkinned();
     const int vertex       = instanced ? 1 : (skinned ? 2 : 0);
-    const int indirect     = IndirectLightOf(job);
+    const int indirect     = IndirectLightOf(job, m_probeGIDensity == 1);
     GpuProgramPtr& program = m_programs[vertex][indirect];
     if (program != nullptr)
     {

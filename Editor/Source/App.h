@@ -34,6 +34,16 @@ namespace ToolKit
       void OnNewScene(const String& name);
       void OnSaveScene();
       void OnSaveAsScene();
+
+      /**
+       * Saves `scene` after a bake applied its result, so the scene names the new bake file: a bake
+       * left unsaved was lost on the next Stop (which reloads the scene from disk) and never reached a
+       * packed build. Skipped, with the reason logged, when `scene` is not the scene being edited, the
+       * game is running (the scene holds play state then) or the scene has no file of its own yet.
+       * @param what Which bake, for the log line.
+       * @return True when the scene was written.
+       */
+      bool SaveSceneAfterBake(const ScenePtr& scene, const String& what);
       void OnQuit();
       void OnNewProject(const String& name);
       void OnNewPlugin(const String& name);

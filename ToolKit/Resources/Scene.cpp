@@ -602,6 +602,12 @@ namespace ToolKit
     m_lightCache.clear();
     m_directionalLightCache.clear();
     m_environmentVolumeCache.clear();
+
+    // The probe volumes too. The editor reloads a scene into the same object (Stop after Play, a game
+    // plugin reload), and a volume of the old entities left here kept its bake loaded and, listed
+    // first, won the job assignment over the reloaded one: a new bake never reached the screen and
+    // the old one stayed lit until the scene was reopened.
+    m_probeVolumeCache.clear();
     m_skyCache  = nullptr;
 
     m_loaded    = false;
@@ -716,7 +722,8 @@ namespace ToolKit
     {
       if (add)
       {
-        m_probeVolumeCache.push_back(probeComp);
+        // The component may already have registered itself from Init.
+        AddProbeVolume(probeComp);
       }
       else
       {

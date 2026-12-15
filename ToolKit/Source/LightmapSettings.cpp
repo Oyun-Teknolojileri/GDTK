@@ -70,13 +70,28 @@ namespace ToolKit
     BakeBounces_Define(DefaultBounces, Category, Priority, true, true, {false, true, 0.0f, (float) MaxBounces, 1.0f});
     BakeDenoise_Define(DefaultDenoise, Category, Priority, true, true, {false, true, 0.0f, (float) MaxDenoise, 1.0f});
     BakeFile_Define(String(""), Category, Priority, true, true);
-    BakeOnGpu_Define(true, Category, Priority, true, true);
     Intensity_Define(DefaultIntensity,
                      Category,
                      Priority,
                      true,
                      true,
                      {false, true, 0.0f, MaxIntensity, IntensityStep});
+  }
+
+  XmlNode* LightmapSettings::DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent)
+  {
+    XmlNode* node = Super::DeSerializeImp(info, parent);
+
+    // An unknown parameter is kept as custom data, so the retired switch would show up there.
+    for (int i = (int) m_localData.m_variants.size() - 1; i >= 0; --i)
+    {
+      if (m_localData.m_variants[i].m_name == "BakeOnGpu")
+      {
+        m_localData.Remove(i);
+      }
+    }
+
+    return node;
   }
 
   String LightmapSettings::ResolveBakeFile(const Scene* scene) const
