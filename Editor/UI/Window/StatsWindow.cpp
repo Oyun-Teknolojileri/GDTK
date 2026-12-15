@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <EngineSettings.h>
+#include <Profiler.h>
 #include <Stats.h>
 
 namespace ToolKit
@@ -206,13 +207,25 @@ namespace ToolKit
           Profiler::SetProfilerEnabled(profilerEnabled);
         }
 
-        // The gpu half rides on the same switch and is refreshed every frame, not only when the
-        // checkbox moves: the window can open with the profiler already enabled, and switching it is
-        // a boolean assignment on the backend.
-        const bool gpuTimingOn = Stats::EnablePassGpuTiming(profilerEnabled);
-
         UI::AddTooltipToLastItem("Enable the cpu profiler and the per pass gpu timings.\n"
                                  "Shows nested timing information and what each pass costs the gpu.");
+
+        ImGui::SameLine();
+
+        // Stats are a switch of their own: counters, gpu debug groups and the gpu frame time.
+        bool statsEnabled = Stats::IsStatsEnabled();
+        if (ImGui::Checkbox("Enable Stats##StatsOn", &statsEnabled))
+        {
+          Stats::SetStatsEnabled(statsEnabled);
+        }
+
+        UI::AddTooltipToLastItem("Per frame counters, gpu debug groups and the gpu frame time.\n"
+                                 "Pass gpu timings ride on the debug groups, so they need this too.");
+
+        // The gpu half rides on the profiler switch and is refreshed every frame, not only when the
+        // checkbox moves: the window can open with the profiler already enabled, and switching it is
+        // a boolean assignment on the backend. It times the debug groups, so it also needs stats.
+        const bool gpuTimingOn = Stats::EnablePassGpuTiming(profilerEnabled && statsEnabled);
 
         ImGui::Separator();
 
@@ -290,7 +303,7 @@ namespace ToolKit
             else
             {
               ImGui::TextColored(UI::GetColor(EditorColor::ConsoleWarning),
-                                 "No profiling data. Use TK_PROFILE_SCOPE(\"name\") or Stats::BeginProfileScope().");
+                                 "No profiling data. Use TK_PROFILE_SCOPE(\"name\") or Profiler::BeginProfileScope().");
             }
           }
         }

@@ -16,6 +16,7 @@
 #include "MathUtil.h"
 #include "Mesh.h"
 #include "MeshComponent.h"
+#include "Profiler.h"
 #include "Renderer.h"
 #include "Scene.h"
 #include "Shader.h"

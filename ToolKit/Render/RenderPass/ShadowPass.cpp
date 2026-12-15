@@ -18,6 +18,7 @@
 #include "RenderSystem.h"
 #include "Scene.h"
 #include "SkeletonComponent.h"
+#include "Profiler.h"
 #include "Stats.h"
 #include "ToolKit.h"
 

@@ -23,6 +23,7 @@
 #include "Renderer.h"
 #include "Scene.h"
 #include "Shader.h"
+#include "Profiler.h"
 #include "Stats.h"
 #include "TKAssert.h"
 #include "Threads.h"
@@ -168,7 +169,8 @@ namespace ToolKit
     m_logger = new Logger();
     m_logger->Log("Main Constructed");
 
-    m_tkStats = CreateTKStats();
+    m_tkStats    = CreateTKStats();
+    m_tkProfiler = new TKProfiler();
   }
 
   Main::~Main()
@@ -181,6 +183,8 @@ namespace ToolKit
 
     DestroyTKStats(m_tkStats);
     m_tkStats = nullptr;
+
+    SafeDel(m_tkProfiler);
 
     m_logger->Log("Main Destructed");
     SafeDel(m_logger);
@@ -345,8 +349,6 @@ namespace ToolKit
     return m_proxy;
   }
 
-  Main* Main::GetInstance_noexcep() { return m_proxy; }
-
   void Main::SetProxy(Main* proxy)
   {
     bool singular = m_proxy == nullptr || m_proxy == proxy;
@@ -365,10 +367,10 @@ namespace ToolKit
 
   void Main::FrameBegin()
   {
-    // Begin profiler frame.
+    // Frame boundary for both switches: a SetProfilerEnabled / SetStatsEnabled request takes effect here, so
+    // every scope and debug group a frame opens is also closed in that frame.
     Profiler::BeginProfileFrame();
-
-    Stats::SwapFrameStats();
+    Stats::BeginStatsFrame();
 
     GetRenderSystem()->StartFrame();
   }
@@ -598,6 +600,16 @@ namespace ToolKit
     {
       return nullptr;
     }
+  }
+
+  TKProfiler* GetTKProfiler()
+  {
+    if (Main* main = Main::GetInstance_noexcep())
+    {
+      return main->m_tkProfiler;
+    }
+
+    return nullptr;
   }
 
   WorkerManager* GetWorkerManager() { return Main::GetInstance()->m_workerManager; }

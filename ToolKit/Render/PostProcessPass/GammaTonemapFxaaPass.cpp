@@ -8,7 +8,7 @@
 #include "GammaTonemapFxaaPass.h"
 
 #include "Material.h"
-#include "Stats.h"
+#include "Profiler.h"
 
 #include <DebugNew.h>
 

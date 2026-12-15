@@ -14,6 +14,7 @@
 #include "Mesh.h"
 #include "Scene.h"
 #include "Shader.h"
+#include "Profiler.h"
 #include "Stats.h"
 #include "Threads.h"
 

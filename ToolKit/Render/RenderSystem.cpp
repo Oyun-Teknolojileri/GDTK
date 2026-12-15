@@ -39,9 +39,24 @@ namespace ToolKit
     }
   }
 
-  void RenderPath::PreRender(Renderer* renderer) { renderer->StartTimerQuery(); }
+  // The frame timer is a stat: a gpu timer query plus a result read back every frame, which a phone pays
+  // for whether anyone looks at the number or not. The switch only changes at a frame boundary, so the
+  // two halves always agree.
+  void RenderPath::PreRender(Renderer* renderer)
+  {
+    if (Stats::IsStatsActive())
+    {
+      renderer->StartTimerQuery();
+    }
+  }
 
-  void RenderPath::PostRender(Renderer* renderer) { renderer->EndTimerQuery(); }
+  void RenderPath::PostRender(Renderer* renderer)
+  {
+    if (Stats::IsStatsActive())
+    {
+      renderer->EndTimerQuery();
+    }
+  }
 
   RenderSystem::RenderSystem()
   {

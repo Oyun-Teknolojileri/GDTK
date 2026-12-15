@@ -28,6 +28,7 @@
 #include "Scene.h"
 #include "Shader.h"
 #include "Skeleton.h"
+#include "Profiler.h"
 #include "Stats.h"
 #include "Surface.h"
 #include "TKAssert.h"

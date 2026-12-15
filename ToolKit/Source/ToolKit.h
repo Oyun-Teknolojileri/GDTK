@@ -167,6 +167,25 @@ namespace ToolKit
   TK_API String GetLocalTimeStamp(const char* format = "%Y%m%d_%H%M%S");
 
   /**
+   * On / off state of the diagnostic systems, the profiler (Profiler.h) and the stats (Stats.h).
+   *
+   * It lives on Main, the root object, so every module that shares the Main proxy also shares the switches.
+   * A global would not: a module that carries its own copy of the engine's statics keeps its own copy of
+   * the global too, which is exactly the case Main::SetProxy exists for.
+   *
+   * The setters write the requested state; the gates read the active state, which follows the request only
+   * at the frame boundary in Main::FrameBegin. Whatever a frame opens - a profiler scope, a gpu debug
+   * group - it therefore also closes, even when the switch is flipped in the middle of it.
+   */
+  struct DiagnosticSwitches
+  {
+    bool profilerRequested = true;
+    bool profilerActive    = true;
+    bool statsRequested    = true;
+    bool statsActive       = true;
+  };
+
+  /**
    * Main class that provides access to all sorts of manager and utility functionalities provided by the Engine.
    */
   class TK_API Main
@@ -225,7 +244,8 @@ namespace ToolKit
     StringView GetConfigPath();
 
     static Main* GetInstance();         //!< Access function for the instance of Main.
-    static Main* GetInstance_noexcep(); //!< Access function for the instance of Main. Does not perform debug checks.
+    /** Access function for the instance of Main. Does not perform debug checks. Inline: the diagnostic gates read it. */
+    static Main* GetInstance_noexcep() { return m_proxy; }
     static void SetProxy(Main* proxy);  //!< Sets the instance of Main that will be used afterwards.
 
     /**
@@ -303,6 +323,8 @@ namespace ToolKit
     class RenderSystem* m_renderSys            = nullptr;
     class EngineSettings* m_engineSettings     = nullptr;
     class TKStats* m_tkStats                   = nullptr;
+    class TKProfiler* m_tkProfiler             = nullptr;
+    DiagnosticSwitches m_diagnostics;
     class WorkerManager* m_workerManager       = nullptr;
     struct GlobalGpuBuffers* m_gpuBuffers      = nullptr;
     ObjectRegistry m_objectRegistry;
@@ -362,6 +384,7 @@ namespace ToolKit
   TK_API class EngineSettings& GetEngineSettings();
   TK_API class ObjectFactory* GetObjectFactory();
   TK_API class TKStats* GetTKStats();
+  TK_API class TKProfiler* GetTKProfiler();
   TK_API class WorkerManager* GetWorkerManager();
   TK_API Timing* GetTiming();
 

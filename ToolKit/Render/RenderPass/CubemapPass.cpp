@@ -9,7 +9,7 @@
 
 #include "Material.h"
 #include "Mesh.h"
-#include "Stats.h"
+#include "Profiler.h"
 #include "ToolKit.h"
 
 #include "DebugNew.h"

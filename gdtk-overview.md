@@ -128,7 +128,9 @@ Main
 ├── m_objectFactory       ObjectFactory
 ├── m_renderSys           RenderSystem
 ├── m_engineSettings      EngineSettings
-├── m_tkStats             TKStats
+├── m_tkStats             TKStats                 (counters, frame / pass gpu times, vram; Stats.h)
+├── m_tkProfiler          TKProfiler              (cpu scope tree; Profiler.h)
+├── m_diagnostics         DiagnosticSwitches      (profiler / stats on-off, applied in FrameBegin)
 ├── m_workerManager       WorkerManager          (thread pool)
 ├── m_gpuBuffers          GlobalGpuBuffers        (UBO bundle)
 ├── m_objectRegistry      ObjectRegistry          (unique ObjectId generator + live object registry)
@@ -149,10 +151,18 @@ one does not restart it, which is what makes the number positive). The GPU span 
 without the extension leaves the value at its 1 ms floor, so a device that cannot answer reads as
 1.00 ms rather than as a plausible wrong number. `Pass::PreRender/PostRender` also open a
 `Profiler` scope named after the pass, next to the GPU debug group of the same name, so the
-hierarchical profiler in `Stats.h` reports a per-pass breakdown. The game template switches the
+hierarchical profiler in `Profiler.h` reports a per-pass breakdown. The game template switches the
 profiler off after `Main::Init` (`Profiler::SetProfilerEnabled(false)`): nothing in a game reads it, and
 reading the cycle counter traps into the kernel on some ARM devices, which cost 5 ms of a 60 ms frame on
 a Mali G71 phone.
+
+Profiler and stats are two separate switches on `Main::m_diagnostics`, so every module that shares the
+Main proxy shares them. `Profiler::SetProfilerEnabled` gates the `TK_PROFILE_SCOPE` / `TK_PROFILE_FUNCTION`
+scopes and the pass scopes; `Stats::SetStatsEnabled` gates the per frame counters, the gpu debug groups
+(`Stats::BeginGpuScope`, what RenderDoc and Arm Frame Advisor show as passes) and the frame timer query.
+Each gate is an inline read of that flag: while a system is off its calls cost a load and a branch, and the
+macros do not evaluate their name argument. A request takes effect at the next `Main::FrameBegin`, so a
+scope or debug group a frame opens is closed in the same frame. Vram accounting is not gated.
 
 The cpu side of that breakdown says where time is spent *submitting*, which is not where the gpu spends
 it: a pass that costs 6 ms of gpu shows up as a fraction of a millisecond of submit time and one long
@@ -3186,6 +3196,8 @@ When writing/editing any `.h`/`.cpp` in this repo:
 |---|---|
 | Global access | `ToolKit/Source/ToolKit.h` |
 | Engine settings | `ToolKit/Source/EngineSettings.h` |
+| Cpu profiler, `TK_PROFILE_*` | `ToolKit/Source/Profiler.h` |
+| Stats, gpu debug groups, pass gpu timing | `ToolKit/Source/Stats.h` |
 | Render system | `ToolKit/Render/RenderSystem.h` |
 | Renderer | `ToolKit/Render/Renderer.h` |
 | Pass base | `ToolKit/Render/Pass.h` |

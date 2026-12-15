@@ -30,7 +30,7 @@
 #include "Plugin.h"
 #include "SDL.h"
 #include "Scene.h"
-#include "Stats.h"
+#include "Profiler.h"
 #include "ToolKit.h"
 #include "Types.h"
 #include "UIManager.h"
@@ -176,7 +176,11 @@ namespace ToolKit
 
     // The hierarchical profiler times every pass and draw scope. Nothing in a game reads it, and on a
     // phone it is not free: reading the cycle counter traps into the kernel on some ARM devices, which
-    // cost 5 ms of a 60 ms frame on a Mali G71 phone. A game that wants it switches it back on.
+    // cost 5 ms of a 60 ms frame on a Mali G71 phone. A game that wants it switches it back on. While off,
+    // every TK_PROFILE_* scope costs one flag test.
+    //
+    // Stats (Stats.h) are a separate switch and stay on: draw counters, the gpu debug groups frame
+    // debuggers show as passes, and the gpu frame time. Stats::SetStatsEnabled(false) drops those too.
     Profiler::SetProfilerEnabled(false);
 
     // The game viewport covers the whole window, its content area is already in window coordinates.

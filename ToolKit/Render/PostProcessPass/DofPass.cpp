@@ -8,7 +8,7 @@
 #include "DofPass.h"
 
 #include "Shader.h"
-#include "Stats.h"
+#include "Profiler.h"
 #include "ToolKit.h"
 
 #include <DebugNew.h>
@@ -86,7 +86,7 @@ namespace ToolKit
       return;
     }
 
-    // Depth source — gbuffer normal+depth is MSAA when the scene runs MSAA, and our depth-sampling
+    // Depth source - gbuffer normal+depth is MSAA when the scene runs MSAA, and our depth-sampling
     // shader is sampler2D (single-sample). Use the resolved twin in that case, matching SSAOPass.
     TexturePtr depthTex = m_params.DepthRt;
     if (depthTex != nullptr && depthTex->IsMultiSampled())
@@ -99,7 +99,7 @@ namespace ToolKit
     // creates the program (cached in the manager) and binds it.
     m_quadPass->SetFragmentShader(m_dofShader, renderer);
 
-    // Declarative requirements — explicit vert+frag+program so ApplyRequirements has no
+    // Declarative requirements - explicit vert+frag+program so ApplyRequirements has no
     // implicit fallbacks to do.
     m_requirements.fragmentShader = m_dofShader;
     m_requirements.vertexShader   = m_quadPass->m_material->GetVertexShaderVal();

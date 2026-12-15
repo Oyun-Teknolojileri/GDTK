@@ -8,7 +8,7 @@
 #include "BloomPass.h"
 
 #include "Shader.h"
-#include "Stats.h"
+#include "Profiler.h"
 #include "ToolKit.h"
 
 #include <DebugNew.h>

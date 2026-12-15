@@ -32,6 +32,7 @@
 #include <PluginManager.h>
 #include <Resource.h>
 #include <SDL.h>
+#include <Profiler.h>
 #include <Stats.h>
 #include <UIManager.h>
 
