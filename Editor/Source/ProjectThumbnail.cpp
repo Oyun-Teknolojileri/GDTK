@@ -117,11 +117,8 @@ namespace ToolKit
         pass->m_params.gamma                 = gamma;
         pass->m_params.screenSize            = Vec2(float(encoded->m_width), float(encoded->m_height));
 
-        // The three calls RenderPath::Render makes for every pass it runs.
-        pass->SetRenderer(renderer);
-        pass->PreRender();
-        pass->Render();
-        pass->PostRender();
+        // The way RenderPath::Render runs every pass.
+        pass->Execute(renderer);
 
         return encoded;
       }

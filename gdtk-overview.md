@@ -149,9 +149,12 @@ one does not restart it, which is what makes the number positive). The GPU span 
 `GL_TIME_ELAPSED_EXT` in nanoseconds: desktop reaches it through glad (core 3.3), GL ES through
 `GL_EXT_disjoint_timer_query`, whose five entry points `TKOpenGL.cpp` resolves at runtime. A driver
 without the extension leaves the value at its 1 ms floor, so a device that cannot answer reads as
-1.00 ms rather than as a plausible wrong number. `Pass::PreRender/PostRender` also open a
-`Profiler` scope named after the pass, next to the GPU debug group of the same name, so the
-hierarchical profiler in `Profiler.h` reports a per-pass breakdown. The game template switches the
+1.00 ms rather than as a plausible wrong number. A pass runs through `Pass::Execute(renderer)`
+(`RenderPath::Render`, `Pass::RenderSubPass`), which wraps `PreRender`, `Render` and `PostRender` in a
+`Profiler` scope and a GPU debug group, both named after the pass, so the hierarchical profiler in
+`Profiler.h` and `Stats::GetPassGpuTimes()` report the same per-pass breakdown. The bracket is around all
+three calls rather than inside `PreRender` / `PostRender`, where it crossed the `TK_PROFILE_FUNCTION`
+scopes of the overrides. The game template switches the
 profiler off after `Main::Init` (`Profiler::SetProfilerEnabled(false)`): nothing in a game reads it, and
 reading the cycle counter traps into the kernel on some ARM devices, which cost 5 ms of a 60 ms frame on
 a Mali G71 phone.

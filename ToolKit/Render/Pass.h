@@ -30,7 +30,7 @@ namespace ToolKit
    *   3. framebuffer + clear
    *   4. pass RenderState
    *   5. custom UBOs (pass-specific UBOs)
-   *   6. textures — semantic names are resolved to slots AFTER the program is bound, so
+   *   6. textures - semantic names are resolved to slots AFTER the program is bound, so
    *      "program not yet bound" silent no-ops become impossible.
    *
    * Render() itself becomes a pure draw call. No texture/program/state mutation inside.
@@ -46,13 +46,13 @@ namespace ToolKit
      *  vertex + fragment shaders. */
     GpuProgramPtr program    = nullptr;
 
-    /** Slot → texture bindings. Use this when you know the slot number directly. */
+    /** Slot -> texture bindings. Use this when you know the slot number directly. */
     std::unordered_map<int, TexturePtr> textures;
-    /** Semantic name (e.g. "s_normalDepth") → texture. Resolved to slot after program bind.
-     *  Use this for new code — it's the safe path that makes the SSAO bug class extinct. */
+    /** Semantic name (e.g. "s_normalDepth") -> texture. Resolved to slot after program bind.
+     *  Use this for new code - it's the safe path that makes the SSAO bug class extinct. */
     std::unordered_map<String, TexturePtr> semanticTextures;
 
-    /** Slot → uniform buffer. Pass-specific UBOs (DoF, Bloom, SSAO, GaussBlur) go here. */
+    /** Slot -> uniform buffer. Pass-specific UBOs (DoF, Bloom, SSAO, GaussBlur) go here. */
     std::unordered_map<int, UniformBuffer*> customUbos;
 
     /** Shader defines applied to the fragment shader before program creation. */
@@ -79,7 +79,7 @@ namespace ToolKit
     virtual ~Pass();
 
     /**
-     * Pure draw call. Subclasses should NOT mutate GPU state here — populate
+     * Pure draw call. Subclasses should NOT mutate GPU state here - populate
      * m_requirements in Setup()/PreRender() and let ApplyRequirements do the binding.
      */
     virtual void Render() = 0;
@@ -91,7 +91,17 @@ namespace ToolKit
     /** Cleanup. */
     virtual void PostRender();
 
-    /** Run a sub-pass. Same PreRender → Render → PostRender lifecycle, with this pass as renderer owner. */
+    /**
+     * Runs the pass: PreRender, Render and PostRender on the given renderer, bracketed by a profiler scope and a
+     * gpu debug group named after the pass. This is the one way to run a whole pass.
+     *
+     * The bracket sits here, around all three calls, and not inside PreRender / PostRender: an override that
+     * opens a TK_PROFILE_FUNCTION before calling Pass::PreRender would otherwise cross the two scopes, and the
+     * pass's own name ended up timing a fragment of PreRender while its Render was booked to the function.
+     */
+    void Execute(Renderer* renderer);
+
+    /** Run a sub-pass through Execute, with this pass's renderer. */
     void RenderSubPass(const PassPtr& pass);
 
     /** Apply m_requirements to the renderer. Called automatically by RenderPath::Render just

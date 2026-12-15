@@ -33,31 +33,29 @@ namespace ToolKit
 
   Pass::~Pass() {}
 
-  void Pass::PreRender()
-  {
-    Stats::BeginGpuScope(m_name);
+  void Pass::PreRender() {}
 
-    // The pass name also becomes a profiler scope, so a frame can be broken down to its passes from
-    // the stats API alone. It is the same bracket the gpu debug group uses: the inclusive time is
-    // what submitting the pass cost on the cpu, which is where a stall on a queued gpu buffer shows
+  void Pass::PostRender() {}
+
+  void Pass::Execute(Renderer* renderer)
+  {
+    // The pass name is both a gpu debug group and a profiler scope, so a frame can be broken down to its
+    // passes on either side: the gpu group carries the pass gpu timing, the profiler scope's inclusive time
+    // is what preparing and submitting the pass cost on the cpu, where a stall on a queued gpu buffer shows
     // up first.
+    Stats::BeginGpuScope(m_name);
     Profiler::BeginProfileScope(m_name);
-  }
 
-  void Pass::PostRender()
-  {
+    SetRenderer(renderer);
+    PreRender();
+    Render();
+    PostRender();
+
     Profiler::EndProfileScope();
     Stats::EndGpuScope();
   }
 
-  void Pass::RenderSubPass(const PassPtr& pass)
-  {
-    Renderer* renderer = GetRenderer();
-    pass->SetRenderer(renderer);
-    pass->PreRender();
-    pass->Render();
-    pass->PostRender();
-  }
+  void Pass::RenderSubPass(const PassPtr& pass) { pass->Execute(GetRenderer()); }
 
   void Pass::GatherRequirements(PassRequirements& reqs)
   {
@@ -76,9 +74,9 @@ namespace ToolKit
       }
     }
 
-    // Step 2: program — use the pre-built one or create from explicit vert+frag in
+    // Step 2: program - use the pre-built one or create from explicit vert+frag in
     // m_requirements. Caller MUST set either program OR (vertexShader + fragmentShader) in
-    // m_requirements before calling ApplyRequirements. If neither is set, fail loudly —
+    // m_requirements before calling ApplyRequirements. If neither is set, fail loudly -
     // implicit shader lookups (e.g. "any old m_program lying around") are exactly the bug
     // class we're killing.
     GpuProgramPtr program = m_requirements.program;
@@ -133,7 +131,7 @@ namespace ToolKit
       }
     }
 
-    // Step 7b: textures bound by semantic name. Program is already bound — slot lookup
+    // Step 7b: textures bound by semantic name. Program is already bound - slot lookup
     // is guaranteed to succeed. This is the path that fixes the SSAO bug: previously
     // SetTexture("s_normalDepth", ...) was called BEFORE the program was bound and
     // silently no-op'd because m_currentProgram was null.

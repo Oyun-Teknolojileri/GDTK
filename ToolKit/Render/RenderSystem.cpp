@@ -32,10 +32,7 @@ namespace ToolKit
   {
     for (PassPtr& pass : m_passArray)
     {
-      pass->SetRenderer(renderer);
-      pass->PreRender();
-      pass->Render();
-      pass->PostRender();
+      pass->Execute(renderer);
     }
   }
 

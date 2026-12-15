@@ -191,10 +191,7 @@ namespace ToolKit
     // are done.
     for (PassPtr& pass : m_passArray)
     {
-      pass->SetRenderer(renderer);
-      pass->PreRender();
-      pass->Render();
-      pass->PostRender();
+      pass->Execute(renderer);
     }
 
     // The depth this frame drew is what the grid is reduced from, so the camera that drew it travels with the read:
@@ -373,8 +370,11 @@ namespace ToolKit
       // asynchronous. Profiling them together cannot tell which is which.
       TK_PROFILE_SCOPE("BuildDepthGrid: grid pass");
 
+      // Run by hand rather than through Execute: PostRender has to wait until the read below is started.
+      Stats::BeginGpuScope("DepthGridPass");
       m_depthGridQuad->PreRender();
       m_depthGridQuad->Render();
+      Stats::EndGpuScope();
     }
 
     // Start the read instead of waiting for it. What the build used to cost was the wait for the GPU to finish
@@ -1421,8 +1421,11 @@ namespace ToolKit
     reqs.fragmentShader    = m_depthGridShader;
     reqs.textures[0]       = depthBuffer;
 
+    // Run by hand rather than through Execute: PostRender has to wait until the pixels are read back.
+    Stats::BeginGpuScope("DepthGridAuditPass");
     m_depthGridQuad->PreRender();
     m_depthGridQuad->Render();
+    Stats::EndGpuScope();
 
     const size_t count = size_t(gridW) * size_t(gridH);
     m_auditScratch.resize(count * 4);
