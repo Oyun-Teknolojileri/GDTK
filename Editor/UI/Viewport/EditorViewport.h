@@ -83,6 +83,12 @@ namespace ToolKit
 
       virtual void HandleDrop();
       virtual void DrawOverlays();
+
+      /**
+       * While a light probe volume shows its density (VisualiseDensity), a key in the lower left
+       * corner: the colour of each lattice level and its spacing.
+       */
+      void DrawProbeDensityLegend();
       virtual void ComitResize();
       virtual void UpdateSnaps();
 
@@ -149,8 +155,8 @@ namespace ToolKit
       Vec2 m_contentAreaMin;
       Vec2 m_contentAreaMax;
       IVec2 m_mousePosBegin;
-      bool m_needsResize          = false;
-      bool m_mouseOverContentArea = false;
+      bool m_needsResize                = false;
+      bool m_mouseOverContentArea       = false;
 
       // The image handed to ImGui last frame. A resize rebuilds the render target, and the frame the new
       // one appears in has nothing to show yet, so this is what the viewport draws until it does. Held as a
@@ -160,7 +166,7 @@ namespace ToolKit
 
      private:
       // States.
-      bool m_relMouseModBegin = true;
+      bool m_relMouseModBegin          = true;
 
       // Command palette states.
       bool m_commandPaletteOpen        = false;

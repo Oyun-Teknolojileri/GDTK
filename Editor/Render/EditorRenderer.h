@@ -58,6 +58,17 @@ namespace ToolKit
        */
       RenderTargetPtr PrepareViewportResolveTarget(RenderTargetPtr viewportColor);
 
+      /**
+       * What the last frame's light probe density view showed, for the viewport's legend: whether a
+       * volume had VisualiseDensity on, the base spacing of the first such volume (zero before a bake)
+       * and the deepest level its pool holds.
+       */
+      bool ShowsProbeDensity() const { return m_showProbeDensity; }
+
+      float ProbeDensityBaseSpacing() const { return m_probeDensitySpacing; }
+
+      uint ProbeDensityLevels() const { return m_probeDensityLevels; }
+
      private:
       void SetLitMode(Renderer* renderer, EditorLitMode mode);
       void InitRenderer();
@@ -99,6 +110,9 @@ namespace ToolKit
 
       /** A light probe volume in the scene has VisualiseDensity on; found while gathering samples. */
       bool m_showProbeDensity                = false;
+      /** Base spacing and deepest level of the first volume that showed its density. */
+      float m_probeDensitySpacing            = 0.0f;
+      uint m_probeDensityLevels              = 0;
       CameraPtr m_camera                     = nullptr;
 
       /** Selected entity list. */

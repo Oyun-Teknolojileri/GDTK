@@ -786,9 +786,24 @@ namespace ToolKit
         }
 
         const auto* editorVolume = volume->As<EditorLightProbeVolumeComponent>();
-        if (editorVolume != nullptr && editorVolume->GetVisualiseDensityVal())
+        if (editorVolume != nullptr && editorVolume->GetVisualiseDensityVal() && !m_showProbeDensity)
         {
-          m_showProbeDensity = true;
+          m_showProbeDensity         = true;
+
+          // The legend names each level's spacing: the base lattice's, divided by LevelSplit a level.
+          const ProbeBrickPool& pool = volume->GetBrickPool();
+          Vec3 bakedMin, bakedMax;
+          Mat4 bakedTransform;
+          if (volume->IsBaked() && pool.probeGrid.x > 0 && volume->GetBakedBox(bakedMin, bakedMax, bakedTransform))
+          {
+            m_probeDensitySpacing = (bakedMax.x - bakedMin.x) / (float) pool.probeGrid.x;
+            m_probeDensityLevels  = pool.levelCount;
+          }
+          else
+          {
+            m_probeDensitySpacing = 0.0f;
+            m_probeDensityLevels  = 0;
+          }
         }
 
         if (editorVolume == nullptr || !editorVolume->GetVisualiseProbeVal())

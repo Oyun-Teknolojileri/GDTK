@@ -1366,7 +1366,10 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   viewport by the lattice level `ProbeIrradiance` read for each pixel instead of lighting it: blue
   the base spacing, then green, yellow and red for levels 1 to 3, each a third of the spacing before
   it, and grey where the volume gives the pixel no GI (outside the box, no brick, nothing covered).
-  It shows where the refinement made the lattice dense. The view applies to the whole viewport while
+  It shows where the refinement made the lattice dense. While it is on the viewport draws a key in its
+  lower left corner (`EditorViewport::DrawProbeDensityLegend`): each level's colour and spacing, read
+  from the first volume showing its density (`EditorRenderer::ProbeDensityBaseSpacing` /
+  `ProbeDensityLevels`). The view applies to the whole viewport while
   any volume has it on. It is its own shader variant (`ProbeGIDensity`, declared in
   `probeGI.shader`): the default variant has no trace of it, so it costs nothing while off, and the
   editor sets `Renderer::m_probeGIDensity` for its own viewport frames only and clears it after. It

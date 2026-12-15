@@ -10,6 +10,7 @@
 #include "App.h"
 #include "ConsoleWindow.h"
 #include "DopeSheetView.h"
+#include "EditorRenderer.h"
 #include "Grid.h"
 #include "LeftBar.h"
 #include "Mod.h"
@@ -25,6 +26,7 @@
 #include <Mesh.h>
 #include <MeshComponent.h>
 #include <Prefab.h>
+#include <ProbeBrickPool.h>
 #include <SDL.h>
 #include <Util.h>
 
@@ -259,10 +261,10 @@ namespace ToolKit
 
     void EditorViewport::OpenCommandPalette()
     {
-      m_commandPaletteOpen         = true;
-      m_commandPaletteNeedsFocus   = true;
-      m_commandPaletteScrollToSel  = true;
-      m_commandPaletteSelection    = 0;
+      m_commandPaletteOpen        = true;
+      m_commandPaletteNeedsFocus  = true;
+      m_commandPaletteScrollToSel = true;
+      m_commandPaletteSelection   = 0;
       m_commandPaletteText.clear();
       m_commandPaletteLastToken.clear();
 
@@ -379,11 +381,11 @@ namespace ToolKit
     void EditorViewport::ShowCommandPalette()
     {
       // Keep the palette inside the viewport content area and center it.
-      const float margin = 16.0f;
-      const float maxW   = glm::max(m_wndContentAreaSize.x - 2.0f * margin, 120.0f);
-      const float width  = glm::min(glm::clamp(m_wndContentAreaSize.x * 0.6f, 220.0f, 520.0f), maxW);
-      const float centerX = (m_contentAreaMin.x + m_contentAreaMax.x) * 0.5f;
-      const float centerY = (m_contentAreaMin.y + m_contentAreaMax.y) * 0.5f;
+      const float margin    = 16.0f;
+      const float maxW      = glm::max(m_wndContentAreaSize.x - 2.0f * margin, 120.0f);
+      const float width     = glm::min(glm::clamp(m_wndContentAreaSize.x * 0.6f, 220.0f, 520.0f), maxW);
+      const float centerX   = (m_contentAreaMin.x + m_contentAreaMax.x) * 0.5f;
+      const float centerY   = (m_contentAreaMin.y + m_contentAreaMax.y) * 0.5f;
 
       ImGuiStyle& style     = ImGui::GetStyle();
       const float rowH      = ImGui::GetFrameHeightWithSpacing();
@@ -391,7 +393,7 @@ namespace ToolKit
 
       // Match count / geometry is evaluated from the last frame's text, the
       // popup is re-sized next frame when the text is edited.
-      String token = m_commandPaletteText;
+      String token          = m_commandPaletteText;
       const size_t spacePos = token.find(' ');
       if (spacePos != String::npos)
       {
@@ -400,13 +402,13 @@ namespace ToolKit
       const StringArray matches = FilterCommandPaletteMatches(token);
       const int matchCount      = static_cast<int>(matches.size());
 
-      const bool hasList     = matchCount > 0;
-      const float maxListH   = glm::max(m_wndContentAreaSize.y * 0.45f, rowH);
-      const int maxRowsByH   = glm::max(1, static_cast<int>(maxListH / rowH));
-      const int visibleRows  = glm::clamp(matchCount, 0, glm::min(8, maxRowsByH));
-      const float listH      = static_cast<float>(visibleRows) * rowH;
+      const bool hasList        = matchCount > 0;
+      const float maxListH      = glm::max(m_wndContentAreaSize.y * 0.45f, rowH);
+      const int maxRowsByH      = glm::max(1, static_cast<int>(maxListH / rowH));
+      const int visibleRows     = glm::clamp(matchCount, 0, glm::min(8, maxRowsByH));
+      const float listH         = static_cast<float>(visibleRows) * rowH;
 
-      float contentH         = rowH; // Command input.
+      float contentH            = rowH; // Command input.
       if (hasList)
       {
         contentH += style.ItemSpacing.y + listH;
@@ -415,10 +417,10 @@ namespace ToolKit
       {
         contentH += style.ItemSpacing.y + hintH; // "No matching command" row.
       }
-      contentH += style.ItemSpacing.y + hintH; // Key legend row.
-      const float windowH = contentH + 2.0f * style.WindowPadding.y;
+      contentH             += style.ItemSpacing.y + hintH; // Key legend row.
+      const float windowH   = contentH + 2.0f * style.WindowPadding.y;
 
-      const String popupId = "##ViewportCommandPalette_" + std::to_string(m_id);
+      const String popupId  = "##ViewportCommandPalette_" + std::to_string(m_id);
 
       ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, IM_COL32(0, 0, 0, 0));
       ImGui::SetNextWindowPos(ImVec2(centerX, centerY), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -427,9 +429,8 @@ namespace ToolKit
 
       if (!ImGui::BeginPopupModal(popupId.c_str(),
                                   nullptr,
-                                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
-                                      ImGuiWindowFlags_NoSavedSettings))
+                                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings))
       {
         // Popup could not be opened (e.g. closed by another popup). Drop the
         // open state so the palette is not re-opened on the next frame.
@@ -480,12 +481,11 @@ namespace ToolKit
 
         if (!matches.empty())
         {
-          m_commandPaletteSelection =
-              glm::clamp(m_commandPaletteSelection, 0, static_cast<int>(matches.size()) - 1);
+          m_commandPaletteSelection = glm::clamp(m_commandPaletteSelection, 0, static_cast<int>(matches.size()) - 1);
 
           // Arrow keys walk over the matches. The single line text field does
           // not consume them.
-          const int count = static_cast<int>(matches.size());
+          const int count           = static_cast<int>(matches.size());
           if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false))
           {
             m_commandPaletteSelection   = (m_commandPaletteSelection + 1) % count;
@@ -494,7 +494,7 @@ namespace ToolKit
 
           if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false))
           {
-            m_commandPaletteSelection = (m_commandPaletteSelection - 1 + count) % count;
+            m_commandPaletteSelection   = (m_commandPaletteSelection - 1 + count) % count;
             m_commandPaletteScrollToSel = true;
           }
         }
@@ -657,9 +657,9 @@ namespace ToolKit
         m_platformViewportId = platformViewport->ID;
       }
 
-      const Vec2 prevSize    = m_wndContentAreaSize;
+      const Vec2 prevSize  = m_wndContentAreaSize;
 
-      m_wndContentAreaSize   = glm::abs(m_contentAreaMax - m_contentAreaMin);
+      m_wndContentAreaSize = glm::abs(m_contentAreaMax - m_contentAreaMin);
 
       if (glm::all(glm::epsilonNotEqual(prevSize, m_wndContentAreaSize, 0.001f)))
       {
@@ -691,7 +691,7 @@ namespace ToolKit
 
       // What this frame's own target can show. A single sample one is drawn straight: this frame's render
       // task fills it, and the handle recorded here names the target it fills.
-      TexturePtr texture = nullptr;
+      TexturePtr texture           = nullptr;
       if (target != nullptr && !target->IsMultiSampled())
       {
         texture = target;
@@ -1041,14 +1041,14 @@ namespace ToolKit
     void EditorViewport::HandleDrop()
     {
       // Current scene
-      EditorScenePtr currScene = GetApp()->GetCurrentScene();
+      EditorScenePtr currScene        = GetApp()->GetCurrentScene();
 
       // Asset drag and drop loading variables
-      DragDropCache& cache      = GetDragDropCache();
-      LineBatchPtr& boundingBox = cache.boundingBox;
-      EntityPtr& dwMesh         = cache.draggedMesh;
-      bool& meshLoaded          = cache.meshLoaded;
-      bool& meshAddedToScene    = cache.meshAddedToScene;
+      DragDropCache& cache            = GetDragDropCache();
+      LineBatchPtr& boundingBox       = cache.boundingBox;
+      EntityPtr& dwMesh               = cache.draggedMesh;
+      bool& meshLoaded                = cache.meshLoaded;
+      bool& meshAddedToScene          = cache.meshAddedToScene;
 
       // Check if asset drop is activated.
       const ImGuiPayload* dragPayload = ImGui::GetDragDropPayload();
@@ -1074,7 +1074,7 @@ namespace ToolKit
         DirectoryEntry& entry = *dragData.Entries[0]; // get first entry
 
         // Check if the drag object is a mesh
-        Vec3 lastDragMeshPos         = Vec3(0.0f);
+        Vec3 lastDragMeshPos  = Vec3(0.0f);
         if (entry.m_ext == MESH || entry.m_ext == SKINMESH)
         {
           // Load mesh
@@ -1215,8 +1215,65 @@ namespace ToolKit
       HandleDropMesh(meshLoaded, meshAddedToScene, currScene, &dwMesh, &boundingBox);
     }
 
+    void EditorViewport::DrawProbeDensityLegend()
+    {
+      if (m_editorRenderer == nullptr || !m_editorRenderer->ShowsProbeDensity() || m_name == g_simulationViewStr)
+      {
+        return;
+      }
+
+      // The colours of ProbeGIDensityColor in probeGI.shader, level 0 first.
+      static const ImU32 levelColours[] = {IM_COL32(26, 64, 255, 255),
+                                           IM_COL32(26, 217, 26, 255),
+                                           IM_COL32(255, 230, 0, 255),
+                                           IM_COL32(255, 26, 0, 255)};
+      constexpr uint colourCount        = (uint) (sizeof(levelColours) / sizeof(levelColours[0]));
+
+      const float spacing               = m_editorRenderer->ProbeDensityBaseSpacing();
+      const uint levels                 = glm::min(m_editorRenderer->ProbeDensityLevels(), colourCount - 1);
+
+      std::vector<std::pair<ImU32, String>> rows;
+      for (uint level = 0; level <= levels; ++level)
+      {
+        const float levelSpacing = spacing / std::pow((float) ProbeBrickPool::LevelSplit, (float) level);
+        rows.push_back({levelColours[level],
+                        spacing > 0.0f ? Format("Level %u  %.2f m", level, levelSpacing) : Format("Level %u", level)});
+      }
+      rows.push_back({IM_COL32(77, 77, 77, 255), "No probe"});
+
+      const float lineHeight = ImGui::GetTextLineHeightWithSpacing();
+      const float swatch     = ImGui::GetTextLineHeight();
+      const float padding    = 6.0f;
+      float textWidth        = ImGui::CalcTextSize("Probe density").x;
+      for (const auto& row : rows)
+      {
+        textWidth = glm::max(textWidth, swatch + padding + ImGui::CalcTextSize(row.second.c_str()).x);
+      }
+
+      // Lower left, above the status bar.
+      constexpr float StatusBarClearance = 34.0f;
+      const ImVec2 size(textWidth + 2.0f * padding, lineHeight * (float) (rows.size() + 1) + 2.0f * padding);
+      const ImVec2 origin(m_contentAreaMin.x + padding, m_contentAreaMax.y - StatusBarClearance - size.y);
+
+      ImDrawList* drawList = ImGui::GetWindowDrawList();
+      drawList->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(20, 20, 20, 190), 4.0f);
+      drawList->AddText(ImVec2(origin.x + padding, origin.y + padding), IM_COL32(230, 230, 230, 255), "Probe density");
+      for (size_t index = 0; index < rows.size(); ++index)
+      {
+        const float y = origin.y + padding + lineHeight * (float) (index + 1);
+        drawList->AddRectFilled(ImVec2(origin.x + padding, y),
+                                ImVec2(origin.x + padding + swatch, y + swatch),
+                                rows[index].first);
+        drawList->AddText(ImVec2(origin.x + 2.0f * padding + swatch, y),
+                          IM_COL32(230, 230, 230, 255),
+                          rows[index].second.c_str());
+      }
+    }
+
     void EditorViewport::DrawOverlays()
     {
+      DrawProbeDensityLegend();
+
       if (GetApp()->m_showOverlayUI)
       {
         if (IsActive() || GetApp()->m_showOverlayUIAlways)
@@ -1396,7 +1453,7 @@ namespace ToolKit
       {
         // Remove debug bounding box mesh from scene
         currScene->RemoveEntity((*boundingBox)->GetIdVal());
-        meshLoaded = false;
+        meshLoaded       = false;
 
         // The drag session is over either way: when the mesh made it into the scene the scene
         // owns it now, otherwise it is discarded. Keeping a reference here would leak the
@@ -1405,7 +1462,7 @@ namespace ToolKit
         meshAddedToScene = false;
 
         // Unload bounding box mesh
-        *boundingBox = nullptr;
+        *boundingBox     = nullptr;
       }
     }
 
