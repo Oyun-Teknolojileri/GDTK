@@ -61,6 +61,7 @@ GDTK/
 ├── CMakeLists.txt               # Top-level CMake
 ├── BuildScripts/                # Cross-platform build scripts
 ├── PerfAnalysis/                # Device measurement snapshots (report + scripts + run logs)
+├── Docs/Agents/                 # Task guides split out of AGENTS.md (passes, frame capture, object lifetime, prefabs, builds)
 └── .clang-format                # Project formatting rules
 ```
 
