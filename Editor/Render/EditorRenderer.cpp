@@ -302,8 +302,8 @@ namespace ToolKit
 
     void EditorRenderer::PreRender(Renderer* renderer)
     {
-      App* app = m_params.App;
-      m_camera = m_params.Viewport->GetCamera();
+      App* app                            = m_params.App;
+      m_camera                            = m_params.Viewport->GetCamera();
 
       // No lit mode override for play: App::SetGameMod puts every viewport, the simulation one included, in
       // Game once when play starts, so a mode picked during play (overlay or LitMode) is what gets drawn.
@@ -823,8 +823,11 @@ namespace ToolKit
         }
         else
         {
+          // The grid the next bake would trace spans whole bricks, grown around the drawn box's
+          // centre (ComputeBakeSize); spreading it over Size would draw the probes closer than the
+          // spacing they will have.
           view.world  = probe->m_node->GetTransform(TransformationSpace::TS_WORLD);
-          view.size   = volume->GetSizeVal();
+          view.size   = volume->ComputeBakeSize();
           view.boxMin = volume->GetPositionOffsetVal() - view.size * 0.5f;
         }
         view.intensity           = volume->GetIntensityVal();

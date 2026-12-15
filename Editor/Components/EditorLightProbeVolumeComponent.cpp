@@ -127,31 +127,36 @@ namespace ToolKit
         return;
       }
 
-      // The spacing is kept as typed and the box grows to the grid it gives, around its own centre.
-      // The shader spreads the grid over Size, so this is what makes the probes it interpolates sit
-      // exactly ProbeSpacing apart. A box that already is that size is left as it is.
-      const Vec3 bakeSize = ComputeBakeSize();
-      if (glm::any(glm::greaterThan(glm::abs(bakeSize - GetSizeVal()), Vec3(1.0e-4f))))
-      {
-        TK_LOG("Light probe volume: grew Size from %.2f %.2f %.2f to %.2f %.2f %.2f, %ux%ux%u probes at "
-               "%.2f spacing.",
-               GetSizeVal().x,
-               GetSizeVal().y,
-               GetSizeVal().z,
-               bakeSize.x,
-               bakeSize.y,
-               bakeSize.z,
-               resolution.x,
-               resolution.y,
-               resolution.z,
-               GetProbeSpacingVal());
-        SetSizeVal(bakeSize);
-      }
+      // The spacing is kept as typed, so the grid covers whole 8 probe bricks and spans more than
+      // the drawn box: at 27 m spacing a brick is 216 m. The grid grows around the box's centre for
+      // the bake alone; Size stays the box the author drew, and is the focus the bake traces and
+      // refines in. Size used to be overwritten with the grown box, so the next bake started from it
+      // and the probes spread over land nobody asked for. The runtime reads the grid in the box the
+      // pool was baked in (GetBakedBox), not through Size.
+      const Vec3 bakeSize   = ComputeBakeSize();
 
       // The bake traces world space radiance, so it gets the world box. A rotated node is the one
       // case this does not represent exactly: the grid is traced axis aligned around the world
       // bounds while the shader maps it back through the node's inverse transform.
-      const BoundingBox box       = GetBoundingBox();
+      const BoundingBox box = GetBoundingBox();
+      const Vec3 drawnSize  = glm::max(GetSizeVal(), Vec3(1.0e-6f));
+      const Vec3 centre     = Vec3(box.min + box.max) * 0.5f;
+      const Vec3 grownHalf  = Vec3(box.max - box.min) * 0.5f * (bakeSize / drawnSize);
+      if (glm::any(glm::greaterThan(glm::abs(bakeSize - GetSizeVal()), Vec3(1.0e-4f))))
+      {
+        TK_LOG("Light probe volume: the %ux%ux%u probe grid at %.2f spacing spans %.2f %.2f %.2f around the "
+               "drawn box of %.2f %.2f %.2f; only the drawn box is traced and refined.",
+               resolution.x,
+               resolution.y,
+               resolution.z,
+               GetProbeSpacingVal(),
+               bakeSize.x,
+               bakeSize.y,
+               bakeSize.z,
+               GetSizeVal().x,
+               GetSizeVal().y,
+               GetSizeVal().z);
+      }
 
       const String relativeFile   = ResolveBakeFile();
       const bool absoluteBakeFile = std::filesystem::path(relativeFile).is_absolute();
@@ -159,8 +164,10 @@ namespace ToolKit
 
       LightProbeBake::BakeRequest request;
       request.scene             = scene.get();
-      request.boxMin            = Vec3(box.min);
-      request.boxMax            = Vec3(box.max);
+      request.boxMin            = centre - grownHalf;
+      request.boxMax            = centre + grownHalf;
+      request.focusMin          = Vec3(box.min);
+      request.focusMax          = Vec3(box.max);
       request.resolution        = resolution;
       request.samples           = GetBakeSamplesVal();
       request.bounces           = GetBakeBouncesVal();
@@ -213,7 +220,7 @@ namespace ToolKit
       // The paths trace on the GPU when a Vulkan device or a GL 4.3 context can be had. The context
       // is made here on the frame thread, which owns SDL's windows, and Create leaves the editor's own
       // context current, so the worker's traces can make a GL one current for themselves.
-      m_gpuContext = nullptr;
+      m_gpuContext           = nullptr;
       {
         auto context = std::make_unique<LightProbeBake::GpuBakeContext>();
         String gpuError;
@@ -228,12 +235,12 @@ namespace ToolKit
         }
       }
 
-      m_progress             = 0.0f;
-      m_cancel               = false;
-      m_baking               = true;
+      m_progress   = 0.0f;
+      m_cancel     = false;
+      m_baking     = true;
 
       // Joined by Update on the main thread, or by the destructor when the component dies first.
-      m_bakeThread           = std::thread(
+      m_bakeThread = std::thread(
           [this, snapshot, request, absoluteFile, resolution, refineLevels]() -> void
           {
             LightProbeBake::BakeResult result;

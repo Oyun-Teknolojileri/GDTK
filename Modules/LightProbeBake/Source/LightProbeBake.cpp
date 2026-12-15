@@ -487,6 +487,38 @@ namespace ToolKit
                       { data.surface[index] = scene.bvh.AnyWithin(positions[index], surfaceDistance) ? 1 : 0; });
       }
 
+      // Outside the box the author drew (more than a cell, so the drawn box still interpolates
+      // between traced probes up to its faces) nothing is traced and no brick earns a slot.
+      if (request.HasFocus())
+      {
+        const Vec3 focusMin = request.focusMin - cellSize;
+        const Vec3 focusMax = request.focusMax + cellSize;
+        size_t outside      = 0;
+        for (uint z = 0; z < resolution.z; ++z)
+        {
+          for (uint y = 0; y < resolution.y; ++y)
+          {
+            for (uint x = 0; x < resolution.x; ++x)
+            {
+              const Vec3 uvw((x + 0.5f) / (float) resolution.x,
+                             (y + 0.5f) / (float) resolution.y,
+                             (z + 0.5f) / (float) resolution.z);
+              const Vec3 local = request.boxMin + uvw * boxSize;
+              if (glm::any(glm::lessThan(local, focusMin)) || glm::any(glm::greaterThan(local, focusMax)))
+              {
+                data.surface[((size_t) z * resolution.y + y) * resolution.x + x] = 0;
+                ++outside;
+              }
+            }
+          }
+        }
+
+        if (request.verbose)
+        {
+          TK_LOG("Probe bake: %zu of %zu probes lie outside the drawn box and are left out.", outside, probeCount);
+        }
+      }
+
       {
         const UVec3 brickGrid = resolution / brickProbes;
         size_t surfaceBricks  = 0;
@@ -588,7 +620,7 @@ namespace ToolKit
       std::vector<Vec3> tracePositions = positions;
 
       // The CPU trace of one probe, at the position the placement chose for it.
-      const auto traceOnCpu = [&](size_t index)
+      const auto traceOnCpu            = [&](size_t index)
       {
         float* row = &data.coefficients[index * stride];
         Pcg32 rng  = ProbeRng(index, request.seed);

@@ -33,14 +33,29 @@ namespace ToolKit
     struct BakeRequest
     {
       /** Read synchronously on the calling thread. The snapshot owns nothing afterwards. */
-      Scene* scene               = nullptr;
+      Scene* scene         = nullptr;
 
       /** World transform of the volume box. */
-      Mat4 volumeTransform       = Mat4(1.0f);
+      Mat4 volumeTransform = Mat4(1.0f);
 
       /** The box in volume local space. */
-      Vec3 boxMin                = Vec3(0.0f);
-      Vec3 boxMax                = Vec3(0.0f);
+      Vec3 boxMin          = Vec3(0.0f);
+      Vec3 boxMax          = Vec3(0.0f);
+
+      /**
+       * The box the author drew, volume local; ignored unless focusMax > focusMin on every axis.
+       *
+       * The lattice has to cover whole 8 probe bricks at the asked spacing, so boxMin / boxMax are
+       * usually grown past the drawn box - at 27 m spacing a brick is 216 m, and a city box grew to
+       * 432 m and filled the land around the city with probes nobody asked for. Probes farther than a
+       * cell outside the focus are neither traced nor given a pool slot, and the refinement keeps
+       * none of its bricks there; the grid still spans the grown box, so the lookup addresses it.
+       */
+      Vec3 focusMin        = Vec3(0.0f);
+      Vec3 focusMax        = Vec3(0.0f);
+
+      /** True when a focus box is set. */
+      bool HasFocus() const { return glm::all(glm::greaterThan(focusMax, focusMin)); }
 
       /** Probes along each axis. Rounded up to a whole number of 8 probe bricks by the trace. */
       UVec3 resolution           = UVec3(8, 4, 8);

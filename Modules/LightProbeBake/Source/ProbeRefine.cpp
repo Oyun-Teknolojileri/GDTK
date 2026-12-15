@@ -924,6 +924,18 @@ namespace ToolKit
 
     namespace
     {
+      /** Whether an octant reaches into the box the author drew; true when the request has none. */
+      bool InFocus(const BakeRequest& request, const Vec3& boxMin, const Vec3& boxMax)
+      {
+        if (!request.HasFocus())
+        {
+          return true;
+        }
+
+        return glm::all(glm::lessThan(boxMin, request.focusMax)) &&
+               glm::all(glm::greaterThan(boxMax, request.focusMin));
+      }
+
       /** An octant's lattice position at its level, packed: 21 bits an axis. */
       uint64 OctantKey(const Vec3& boxMin, const Vec3& poolMin, float size)
       {
@@ -947,6 +959,7 @@ namespace ToolKit
        * of its own still goes early when it opens the way to a child holding a fence.
        */
       FeaturePlan BuildFeaturePlan(const BakeScene& scene,
+                                   const BakeRequest& request,
                                    const Mat4& transform,
                                    const Mat4& inverse,
                                    const std::vector<Vec3>& baseMins,
@@ -994,6 +1007,10 @@ namespace ToolKit
                           scan.boxMin          = frontierMins[index / childCount] + corner * childSize;
                           scan.boxMax          = scan.boxMin + Vec3(childSize);
                           scan.featureCellArea = fineCell * fineCell;
+                          if (!InFocus(request, scan.boxMin, scan.boxMax))
+                          {
+                            return;
+                          }
                           FindOctantGeometry(scene, transform, inverse, scan);
                           if (scan.geometry)
                           {
@@ -1195,7 +1212,7 @@ namespace ToolKit
         {
           baseMins.push_back(unit.boxMin);
         }
-        featurePlan = BuildFeaturePlan(scene, transform, inverse, baseMins, basePool.boxMin, baseCell, params);
+        featurePlan = BuildFeaturePlan(scene, request, transform, inverse, baseMins, basePool.boxMin, baseCell, params);
       }
 
       float cell = baseCell;
@@ -1251,6 +1268,13 @@ namespace ToolKit
                                               (float) (child / (split * split)));
                             scan.boxMin = unit.boxMin + corner * childSize;
                             scan.boxMax = scan.boxMin + Vec3(childSize);
+
+                            // Nothing is refined outside the box the author drew.
+                            if (!InFocus(request, scan.boxMin, scan.boxMax))
+                            {
+                              scan.planned = 0;
+                              continue;
+                            }
 
                             if (params.placement == RefinePlacement::Geometry)
                             {
@@ -1347,6 +1371,9 @@ namespace ToolKit
           fineRequest.cancel                 = params.cancel;
           fineRequest.gpuTracer              = gpuTracer;
           fineRequest.gpu                    = nullptr;
+          // The kept octants are already inside the focus; their margin is traced whole.
+          fineRequest.focusMin               = Vec3(0.0f);
+          fineRequest.focusMax               = Vec3(0.0f);
 
           BakeResult fineResult;
           if (!TraceBakeScene(scene, fineRequest, fineResult))

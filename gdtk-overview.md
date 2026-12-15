@@ -1322,9 +1322,12 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
 
   **Spacing, trace distance and budget are all in world units.** `ProbeSpacing` is kept exactly as
   typed: `ProbeLatticeFor` gives each axis as many probes as cover the box at that spacing, rounded up
-  to whole 8 probe bricks, and the editor's bake grows `Size` around its centre to `resolution *
-  spacing` (logged) - the box grows, the spacing never shrinks to fit it. A box already that size gets
-  the same grid back, so a second bake does not grow it again. There is no per axis cap any more; a
+  to whole 8 probe bricks, and the bake grid grows around the box's centre to `resolution *
+  spacing` (logged) - the grid grows, the spacing never shrinks to fit it. `Size` itself stays the box
+  the author drew: the editor passes it as `BakeRequest::focusMin` / `focusMax` (ProbeBake: the
+  `--box` before growing), and probes more than a cell outside it are neither traced nor slotted, and no
+  refinement brick is kept there. At 27 m spacing a brick is 216 m, and writing the grown box back
+  into `Size` spread probes over the land around a city and grew the next bake from there. There is no per axis cap any more; a
   grid is bounded by `MaxBakeProbes` (2^24, what the bake can hold densely, about 100 bytes a probe)
   and refused over it with the spacing that would fit.
 

@@ -343,8 +343,10 @@ namespace ToolKit
       }
       else
       {
+        // The grid covers whole bricks, so a bake spans the box grown to them, not Size itself.
+        const Vec3 bakeSize = ComputeBakeSize();
         const Vec3 fileSize = local.max - local.min;
-        const Vec3 drift    = glm::abs(fileSize - currentSize) / glm::max(currentSize, Vec3(MinProbeSpacing));
+        const Vec3 drift    = glm::abs(fileSize - bakeSize) / glm::max(bakeSize, Vec3(MinProbeSpacing));
         if (glm::any(glm::greaterThan(drift, Vec3(0.05f))))
         {
           TK_WRN("Light probe volume: the bake '%s' was traced for a %.2f x %.2f x %.2f volume but "
@@ -354,9 +356,9 @@ namespace ToolKit
                  fileSize.x,
                  fileSize.y,
                  fileSize.z,
-                 currentSize.x,
-                 currentSize.y,
-                 currentSize.z);
+                 bakeSize.x,
+                 bakeSize.y,
+                 bakeSize.z);
         }
       }
     }

@@ -121,8 +121,9 @@ namespace ToolKit
 
     /**
      * Probe grid a bake would produce: the box covered at exactly ProbeSpacing, rounded up to whole
-     * 8 probe bricks per axis (ProbeLatticeFor). ComputeBakeSize is the box that grid spans, which
-     * the bake grows Size to, so the spacing the shader interpolates is the one that was typed.
+     * 8 probe bricks per axis (ProbeLatticeFor). ComputeBakeSize is the box that grid spans, grown
+     * around Size's centre for the bake alone: Size stays the drawn box, and only it is traced and
+     * refined (BakeRequest::focusMin / focusMax).
      *
      * Whether a bake can hold it is a separate question, answered by ProbeGridFits: the bake refuses
      * a grid that does not, instead of silently covering a coarser one.
@@ -213,8 +214,8 @@ namespace ToolKit
 
     /**
      * Distance between neighbouring probes, in the volume's local units (metres on an unscaled
-     * node). Kept exactly: a bake grows Size to a whole number of 8 probe bricks at this spacing
-     * rather than shrinking the spacing to fit the box.
+     * node). Kept exactly: the bake grid grows past Size to a whole number of 8 probe bricks at this
+     * spacing rather than shrinking the spacing to fit the box; the grown margin is not traced.
      */
     TKDeclareParam(float, ProbeSpacing);
 
@@ -259,7 +260,6 @@ namespace ToolKit
 
     TKDeclareParam(float, Intensity);
     TKDeclareParam(float, AmbientOcclusionStrength);
-
 
     bool m_spatialCachesInvalidated = true;
 

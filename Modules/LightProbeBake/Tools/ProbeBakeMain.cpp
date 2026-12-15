@@ -2118,6 +2118,9 @@ namespace ToolKit
     {
       const Vec3 size    = request.boxMax - request.boxMin;
       const Vec3 centre  = (request.boxMin + request.boxMax) * 0.5f;
+      // The grown margin only completes the bricks: nothing is traced or refined there.
+      request.focusMin   = request.boxMin;
+      request.focusMax   = request.boxMax;
       request.resolution = ProbeLatticeFor(size, spacing);
       const Vec3 grown   = Vec3(request.resolution) * spacing;
       request.boxMin     = centre - grown * 0.5f;
