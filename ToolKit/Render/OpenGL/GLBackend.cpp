@@ -2162,7 +2162,7 @@ namespace ToolKit
     if (m_scopeTiming)
     {
       m_timerQueryWaiting = false;
-      m_gpuTime           = 1.0f;
+      m_gpuTime           = Stats::NoRenderTimeMs;
       return;
     }
 
@@ -2271,7 +2271,7 @@ namespace ToolKit
 
     // Nanoseconds to milliseconds. The floor of one keeps the FPS derived from it finite before the
     // first result arrives.
-    m_gpuTime           = glm::max(1.0f, (float) elapsedNs / 1000000.0f);
+    m_gpuTime           = glm::max(Stats::NoRenderTimeMs, (float) elapsedNs / 1000000.0f);
     m_timerQueryWaiting = false;
   }
 
@@ -2856,7 +2856,7 @@ namespace ToolKit
     // A timestamp, not an interval: GL ES allows one GL_TIME_ELAPSED query at a time and the passes
     // nest, while any number of timestamp counters can be in flight at once.
     WriteTimestamp(begin);
-    m_scopeRecorded.push_back({String(name), begin, end, m_scopeFrame});
+    m_scopeRecorded.push_back({String(name), begin, end, m_scopeFrame, !m_scopeOpen.empty()});
     m_scopeOpen.push_back({begin});
   }
 
@@ -2925,7 +2925,7 @@ namespace ToolKit
 
       if (endTime > beginTime)
       {
-        Stats::SetPassGpuMs(record.name, (float) ((endTime - beginTime) / 1000000.0));
+        Stats::SetPassGpuMs(record.name, (float) ((endTime - beginTime) / 1000000.0), record.nested, record.frame);
       }
 
       m_scopeQueryPool.push_back(record.beginQuery);

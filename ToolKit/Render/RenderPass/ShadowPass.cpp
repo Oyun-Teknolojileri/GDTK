@@ -318,7 +318,7 @@ namespace ToolKit
 
     if (light->GetLightType() == Light::LightType::Directional)
     {
-      Stats::BeginGpuScope("Directioal Shadow Map");
+      Stats::BeginGpuScope("Directional Shadow Map");
       DirectionalLight* dLight = static_cast<DirectionalLight*>(light);
 
       // The cascade cameras were fitted by CullShadowViews.

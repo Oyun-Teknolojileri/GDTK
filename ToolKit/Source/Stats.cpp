@@ -23,9 +23,6 @@ namespace ToolKit
     constexpr uint64 BytesPerKB = 1024;
     constexpr uint64 BytesPerMB = 1024 * 1024;
 
-    /** Frames the per frame render time is averaged over. */
-    constexpr uint RenderTimeAvgFrames = 100;
-
     /**
      * Samples a reported pass gpu time averages over.
      *
@@ -56,6 +53,12 @@ namespace ToolKit
       /** Average of the samples above, which is what a reader gets. */
       float ms                     = 0.0f;
       double reportedAt            = 0.0;
+      bool nested                  = false;
+
+      /** The frame being summed and its sum so far. It becomes a sample once a later frame reports. */
+      uint pendingFrame            = 0;
+      float pendingMs              = 0.0f;
+      bool hasPending              = false;
     };
 
     /** A per frame counter with its value in the previous frame. */
@@ -182,9 +185,9 @@ namespace ToolKit
       return false;
     }
 
-    std::unordered_map<String, float> GetPassGpuTimes()
+    std::unordered_map<String, PassGpuTime> GetPassGpuTimes()
     {
-      std::unordered_map<String, float> fresh;
+      std::unordered_map<String, PassGpuTime> fresh;
 
       TKStats* stats = GetTKStats();
       if (stats == nullptr)
@@ -202,14 +205,18 @@ namespace ToolKit
           continue;
         }
 
-        fresh[it->first] = it->second.ms;
+        if (it->second.count > 0)
+        {
+          fresh[it->first] = {it->second.ms, it->second.nested};
+        }
+
         ++it;
       }
 
       return fresh;
     }
 
-    void SetPassGpuMs(StringView name, float ms)
+    void SetPassGpuMs(StringView name, float ms, bool nested, uint frame)
     {
       TKStats* stats = GetTKStats();
       if (stats == nullptr)
@@ -217,9 +224,29 @@ namespace ToolKit
         return;
       }
 
-      PassGpuEntry& entry       = stats->m_passGpuTimes[String(name)];
+      PassGpuEntry& entry = stats->m_passGpuTimes[String(name)];
+      entry.nested        = nested;
 
-      entry.samples[entry.next] = ms;
+      // A frame's instances are summed first: the same pass in two viewports costs the frame both.
+      if (entry.hasPending && entry.pendingFrame == frame)
+      {
+        entry.pendingMs += ms;
+        return;
+      }
+
+      const bool hadPending = entry.hasPending;
+      const float finished  = entry.pendingMs;
+
+      entry.pendingFrame    = frame;
+      entry.pendingMs       = ms;
+      entry.hasPending      = true;
+
+      if (!hadPending)
+      {
+        return;
+      }
+
+      entry.samples[entry.next] = finished;
       entry.next                = (entry.next + 1) % PassGpuWindow;
       entry.count               = glm::min(entry.count + 1, PassGpuWindow);
 
@@ -248,6 +275,11 @@ namespace ToolKit
       }
 
       // Same window as the table: a scope that stopped running reads as zero, not as its last value.
+      if (it->second.count == 0)
+      {
+        return 0.0f;
+      }
+
       if (GetElapsedMilliSeconds() - it->second.reportedAt > PassGpuMaxAgeMs)
       {
         return 0.0f;
@@ -261,8 +293,8 @@ namespace ToolKit
 
     void GetRenderTime(float& cpu, float& gpu)
     {
-      cpu = 1.0f;
-      gpu = 1.0f;
+      cpu = NoRenderTimeMs;
+      gpu = NoRenderTimeMs;
 
       if (TKStats* stats = GetTKStats())
       {
@@ -273,8 +305,8 @@ namespace ToolKit
 
     void GetRenderTimeAvg(float& cpu, float& gpu)
     {
-      cpu = 1.0f;
-      gpu = 1.0f;
+      cpu = NoRenderTimeMs;
+      gpu = NoRenderTimeMs;
 
       if (TKStats* stats = GetTKStats())
       {
@@ -348,95 +380,6 @@ namespace ToolKit
       }
     }
 
-    // Report
-    //////////////////////////////////////////
-
-    String GetPerFrameStats()
-    {
-      if (GetTKStats() == nullptr)
-      {
-        return "";
-      }
-
-      float cpuTime = 0.0f, gpuTime = 0.0f;
-      float cpuTimeAvg = 0.0f, gpuTimeAvg = 0.0f;
-      GetRenderTime(cpuTime, gpuTime);
-      GetRenderTimeAvg(cpuTimeAvg, gpuTimeAvg);
-
-      const UVec2 appWndSize = GetRenderSystem()->GetAppWindowSize();
-
-      String stats;
-      char buffer[128];
-
-      if (!IsStatsEnabled())
-      {
-        stats += "Stats are off: counters, debug groups and gpu frame time are not recorded.\n";
-      }
-
-      snprintf(buffer, sizeof(buffer), "Window Resolution: %ux%u\n", appWndSize.x, appWndSize.y);
-      stats += buffer;
-
-      snprintf(buffer, sizeof(buffer), "Render Time (gpu-ms): %.2f, FPS: %.2f\n", gpuTime, 1000.0f / gpuTime);
-      stats += buffer;
-
-      snprintf(buffer, sizeof(buffer), "Render Time (gpuAvg-ms): %.2f, FPS: %.2f\n", gpuTimeAvg, 1000.0f / gpuTimeAvg);
-      stats += buffer;
-
-      snprintf(buffer, sizeof(buffer), "Render Time (cpu-ms): %.2f, FPS: %.2f\n", cpuTime, 1000.0f / cpuTime);
-      stats += buffer;
-
-      snprintf(buffer, sizeof(buffer), "Render Time (cpuAvg-ms): %.2f, FPS: %.2f\n", cpuTimeAvg, 1000.0f / cpuTimeAvg);
-      stats += buffer;
-
-      stats += "----------\n";
-
-      snprintf(buffer, sizeof(buffer), "Total Draw Call: %llu\n", GetStatPrev(FrameStatType::DrawCall));
-      stats += buffer;
-
-      // Batched draws and the objects they covered: without the second number the first one only
-      // says how many calls were instanced, not whether batching is worth anything.
-      snprintf(buffer,
-               sizeof(buffer),
-               "Instanced Batches: %llu (%llu objects)\n",
-               GetStatPrev(FrameStatType::InstancedBatch),
-               GetStatPrev(FrameStatType::InstancedObject));
-      stats += buffer;
-
-      // Local lights and meshes the depth grid proved hidden and dropped, with the shadow maps the
-      // lights would have cost and the draws the meshes would have issued.
-      snprintf(buffer,
-               sizeof(buffer),
-               "Depth Grid Culled Lights: %llu (Meshes: %llu)\n",
-               GetStatPrev(FrameStatType::DepthGridCulledLight),
-               GetStatPrev(FrameStatType::DepthGridCulledEntity));
-      stats += buffer;
-
-      snprintf(buffer, sizeof(buffer), "Total Hardware Render Pass ~ %llu\n", GetStatPrev(FrameStatType::RenderPass));
-      stats += buffer;
-
-      snprintf(buffer, sizeof(buffer), "Total VRAM Usage ~ %llu MB\n", GetVRAMUsage(MemoryUnit::MB));
-      stats += buffer;
-
-      snprintf(buffer,
-               sizeof(buffer),
-               "Light Cache Invalidation Per Frame: %llu\n",
-               GetStatPrev(FrameStatType::LightCacheInvalidation));
-      stats += buffer;
-
-      snprintf(buffer, sizeof(buffer), "Camera updates Per Frame: %llu\n", GetStatPrev(FrameStatType::CameraUpdate));
-      stats += buffer;
-
-      snprintf(buffer,
-               sizeof(buffer),
-               "Directional Light & PVM updates Per Frame: %llu\n",
-               GetStatPrev(FrameStatType::DirectionalLightUpdate));
-      stats += buffer;
-
-      snprintf(buffer, sizeof(buffer), "UBO updates Per Frame: %llu\n", GetStatPrev(FrameStatType::UboUpdates));
-      stats += buffer;
-
-      return stats;
-    }
   } // namespace Stats
 
 } // namespace ToolKit

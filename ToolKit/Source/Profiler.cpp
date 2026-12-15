@@ -55,7 +55,7 @@ namespace ToolKit
 
   TKProfiler::~TKProfiler() { Reset(); }
 
-  void TKProfiler::BeginScope(StringView name)
+  void TKProfiler::BeginScope(StringView name, ProfileScopeKind kind)
   {
     const uint64 nameHash = (uint64) std::hash<StringView> {}(name);
 
@@ -78,6 +78,7 @@ namespace ToolKit
       node           = new ProfilerNode();
       node->name     = String(name);
       node->nameHash = nameHash;
+      node->kind     = kind;
       node->depth    = (m_currentNode == nullptr) ? 0 : m_currentNode->depth + 1;
       node->parent   = m_currentNode;
 
@@ -132,8 +133,7 @@ namespace ToolKit
 
   void TKProfiler::EndFrame()
   {
-    m_frameTime             = GetElapsedMilliSeconds() - m_frameBeginTime;
-    m_accumulatedFrameTime += m_frameTime;
+    m_frameTime = GetElapsedMilliSeconds() - m_frameBeginTime;
     m_frameCount++;
 
     // Keep this frame's values for display and clear the counters for the next frame.
@@ -151,10 +151,9 @@ namespace ToolKit
     }
 
     m_rootNodes.clear();
-    m_currentNode          = nullptr;
-    m_frameTime            = 0.0f;
-    m_accumulatedFrameTime = 0.0f;
-    m_frameCount           = 0;
+    m_currentNode = nullptr;
+    m_frameTime   = 0.0f;
+    m_frameCount  = 0;
   }
 
   void TKProfiler::DeleteNodeRecursive(ProfilerNode* node)
@@ -181,14 +180,8 @@ namespace ToolKit
 
     EnsureCalibrated();
 
-    const float inclMs           = static_cast<float>(node->inclusiveCycles * m_cyclesToMs);
-    const float exclMs           = static_cast<float>(node->exclusiveCycles * m_cyclesToMs);
-
-    node->accumulatedIncl       += inclMs;
-    node->accumulatedExcl       += exclMs;
-
-    node->inclusiveTimePrev      = inclMs;
-    node->exclusiveTimePrev      = exclMs;
+    node->inclusiveTimePrev      = static_cast<float>(node->inclusiveCycles * m_cyclesToMs);
+    node->exclusiveTimePrev      = static_cast<float>(node->exclusiveCycles * m_cyclesToMs);
     node->hitCountPrev           = node->hitCount;
 
     node->inclusiveCycles        = 0;
@@ -280,11 +273,11 @@ namespace ToolKit
 
     TKProfiler* GetProfiler() { return GetTKProfiler(); }
 
-    void BeginProfileScopeImp(StringView name)
+    void BeginProfileScopeImp(StringView name, ProfileScopeKind kind)
     {
       if (TKProfiler* profiler = GetTKProfiler())
       {
-        profiler->BeginScope(name);
+        profiler->BeginScope(name, kind);
       }
     }
 

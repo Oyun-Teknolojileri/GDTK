@@ -225,6 +225,8 @@ namespace ToolKit
       uint beginQuery = 0;
       uint endQuery   = 0;
       uint frame      = 0;
+      /** Opened inside another timed scope, so its time is already part of the outer one. */
+      bool nested     = false;
     };
 
     /** Pairs recorded this frame, and pairs from earlier frames still waiting to be read back. */

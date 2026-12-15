@@ -170,11 +170,19 @@ scope or debug group a frame opens is closed in the same frame. Vram accounting 
 The cpu side of that breakdown says where time is spent *submitting*, which is not where the gpu spends
 it: a pass that costs 6 ms of gpu shows up as a fraction of a millisecond of submit time and one long
 stall somewhere else. `Stats::EnablePassGpuTiming(true)` therefore brackets every pass with a pair of
-timestamp queries and `Stats::GetPassGpuTimes()` answers with the latest value per scope. It is off by
-default - cheap, but it is still a measurement - and a scope that has not answered yet reads as zero.
-Scopes nest (a sub pass inside its parent pass), so the sum is an upper bound, and clear / tile store /
-present are not inside any scope: the numbers rank the passes against each other, they do not add up to
-the frame.
+timestamp queries (GL only; Vulkan has no per pass gpu timing). `Stats::GetPassGpuTimes()` answers per
+debug group name with the time per frame - every instance in a frame summed, so a pass that runs in two
+viewports reports both - averaged over 30 frames, and flags a group that ran inside another timed group as
+`nested`. The groups that are not nested add up to the gpu frame minus clears, tile stores and present,
+which are outside every group; while pass timing runs the frame timer query is off. It is off by default -
+cheap, but it is still a measurement - and a scope that has not answered yet is not listed. The profiler
+marks the scopes `Pass::Execute` opens as `ProfileScopeKind::Pass`, which is how a reader picks the passes
+out of the cpu tree.
+
+The editor's Statistics window (`Editor/UI/Window/StatsWindow.cpp`) presents all of it: switches for stats,
+the cpu profiler and pass gpu timing (owned by the window, on only while it is drawn), a summary row, the
+counters, a per pass table with cpu and gpu side by side, and the cpu scope tree. Values are averaged over
+250 ms windows and can be paused.
 
 Free accessors in `ToolKit.h`: `GetLogger()`, `GetRenderSystem()`, `GetMaterialManager()`, etc.
 

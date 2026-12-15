@@ -44,7 +44,7 @@ namespace ToolKit
     // is what preparing and submitting the pass cost on the cpu, where a stall on a queued gpu buffer shows
     // up first.
     Stats::BeginGpuScope(m_name);
-    Profiler::BeginProfileScope(m_name);
+    Profiler::BeginProfileScope(m_name, ProfileScopeKind::Pass);
 
     SetRenderer(renderer);
     PreRender();

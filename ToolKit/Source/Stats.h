@@ -42,7 +42,6 @@ namespace ToolKit
   enum class FrameStatType
   {
     LightCacheInvalidation,
-    MaterialCacheInvalidation,
     UboUpdates,
     CameraUpdate,
     DirectionalLightUpdate,
@@ -86,6 +85,12 @@ namespace ToolKit
       const Main* main = Main::GetInstance_noexcep();
       return main != nullptr && main->m_diagnostics.statsActive;
     }
+
+    /**
+     * Render time reported when there is no measurement: no Main, or a driver without timer queries or with
+     * no answer yet. It is a floor rather than zero so a frame rate derived from it stays finite.
+     */
+    constexpr float NoRenderTimeMs = 1.0f;
 
     /** Requests stats on or off. Takes effect at the next frame boundary. Needs a Main. */
     TK_API void SetStatsEnabled(bool enabled);
@@ -150,11 +155,26 @@ namespace ToolKit
      */
     TK_API bool EnablePassGpuTiming(bool enable);
 
-    /** Every scope that has answered, with its gpu time in milliseconds averaged over recent frames. */
-    TK_API std::unordered_map<String, float> GetPassGpuTimes();
+    /** Gpu time of one debug group name, as GetPassGpuTimes() reports it. */
+    struct PassGpuTime
+    {
+      /** Milliseconds per frame, summed over every instance of the name in a frame, averaged over frames. */
+      float ms    = 0.0f;
+      /** Ran inside another timed group, so its time is already counted in that group. */
+      bool nested = false;
+    };
 
-    /** Called by the backend when a scope's timestamps arrive. */
-    TK_API void SetPassGpuMs(StringView name, float ms);
+    /**
+     * Every debug group that has answered recently. The groups that are not nested add up to the gpu
+     * frame, minus clears, tile stores and present, which run outside any group.
+     */
+    TK_API std::unordered_map<String, PassGpuTime> GetPassGpuTimes();
+
+    /**
+     * Called by the backend when a group's timestamps arrive. frame is the backend's frame index: the
+     * calls of one frame are summed, so a pass that runs once per viewport reports its frame cost.
+     */
+    TK_API void SetPassGpuMs(StringView name, float ms, bool nested, uint frame);
 
     /** Gpu time of one scope in milliseconds. A scope that has not answered yet reads as zero. */
     TK_API float GetPassGpuMs(StringView name);
@@ -175,11 +195,6 @@ namespace ToolKit
     TK_API void RemoveVRAMUsageInBytes(uint64 bytes);
     TK_API void ResetVRAMUsage();
 
-    // Report
-    //////////////////////////////////////////
-
-    /** All of the above as readable text, one stat per line. */
-    TK_API String GetPerFrameStats();
   } // namespace Stats
 
 } // namespace ToolKit
