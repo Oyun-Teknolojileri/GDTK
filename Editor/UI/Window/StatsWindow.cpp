@@ -31,9 +31,6 @@ namespace ToolKit
       constexpr float DefaultWidth      = 760.0f;
       constexpr float DefaultHeight     = 540.0f;
 
-      /** How long the numbers are averaged before the window shows them. Short enough to follow a change. */
-      constexpr double RefreshIntervalMs = 250.0;
-
       /** Size of the summary values relative to the body text. */
       constexpr float MetricFontScale   = 1.5f;
 
@@ -188,6 +185,7 @@ namespace ToolKit
       // frame it is closed or tucked behind another tab. They time the debug groups, so they need stats.
       const bool wantGpuTiming = drawn && m_visible && m_gpuPassTiming && Stats::IsStatsEnabled();
       m_gpuPassTimingActive    = Stats::EnablePassGpuTiming(wantGpuTiming);
+      m_sampler.SetGpuPassTiming(m_gpuPassTimingActive);
       if (wantGpuTiming && !m_gpuPassTimingActive)
       {
         // The backend has no timestamp queries; there is nothing to switch on.
@@ -197,7 +195,7 @@ namespace ToolKit
       if (drawn)
       {
         HandleStates();
-        Sample();
+        m_sampler.Sample();
 
         ShowToolbar();
         ImGui::Spacing();
@@ -262,7 +260,7 @@ namespace ToolKit
 
       // Pause and Reset sit on the right edge.
       const ImGuiStyle& style = ImGui::GetStyle();
-      const char* pauseLabel  = m_paused ? "Resume" : "Pause";
+      const char* pauseLabel  = m_sampler.IsPaused() ? "Resume" : "Pause";
       const float buttonsW    = ImGui::CalcTextSize("Resume").x + ImGui::CalcTextSize("Reset").x +
                              style.FramePadding.x * 4.0f + style.ItemSpacing.x;
 
@@ -270,7 +268,7 @@ namespace ToolKit
 
       if (ImGui::Button(pauseLabel, ImVec2(ImGui::CalcTextSize("Resume").x + style.FramePadding.x * 2.0f, 0.0f)))
       {
-        m_paused = !m_paused;
+        m_sampler.SetPaused(!m_sampler.IsPaused());
       }
       UI::AddTooltipToLastItem("Freeze the numbers to read them.");
 
@@ -279,8 +277,7 @@ namespace ToolKit
       if (ImGui::Button("Reset"))
       {
         Profiler::ResetProfiler();
-        ClearSamples();
-        m_snapshot = Snapshot();
+        m_sampler.Clear();
       }
       UI::AddTooltipToLastItem("Drop the profiler tree and every sample.");
 
@@ -289,6 +286,8 @@ namespace ToolKit
 
     void StatsWindow::ShowSummary()
     {
+      const StatsSnapshot& snapshot = m_sampler.GetSnapshot();
+
       const bool statsOn = Stats::IsStatsEnabled();
       char value[MetricBufferSize];
 
@@ -301,17 +300,17 @@ namespace ToolKit
       ImGui::TableNextRow();
 
       ImGui::TableNextColumn();
-      snprintf(value, sizeof(value), "%d", m_snapshot.fps);
+      snprintf(value, sizeof(value), "%d", snapshot.fps);
       Metric(value, "FPS", "Frames drawn in the last second.");
 
       ImGui::TableNextColumn();
-      snprintf(value, sizeof(value), "%.2f", m_snapshot.frameMs);
+      snprintf(value, sizeof(value), "%.2f", snapshot.frameMs);
       Metric(value, "Frame ms", "Wall time between two frames, including any frame rate cap and vsync wait.");
 
       ImGui::TableNextColumn();
       if (statsOn)
       {
-        snprintf(value, sizeof(value), "%.2f", m_snapshot.cpuRenderMs);
+        snprintf(value, sizeof(value), "%.2f", snapshot.cpuRenderMs);
         Metric(value, "CPU render ms", "Cpu time of the render paths: preparing and submitting the frame.");
       }
       else
@@ -326,26 +325,26 @@ namespace ToolKit
       }
       else if (m_gpuPassTimingActive)
       {
-        snprintf(value, sizeof(value), "%.2f", m_snapshot.gpuPassTotalMs);
+        snprintf(value, sizeof(value), "%.2f", snapshot.gpuPassTotalMs);
         Metric(value,
                "GPU ms (passes)",
                "Sum of the timed passes. The frame timer is off while pass timing runs;\n"
                "clears, tile stores and present are not inside any pass.");
       }
-      else if (m_snapshot.gpuRenderMs <= Stats::NoRenderTimeMs)
+      else if (snapshot.gpuRenderMs <= Stats::NoRenderTimeMs)
       {
         Metric("n/a", "GPU ms", "The driver gave no gpu time: no timer queries, or no answer yet.", true);
       }
       else
       {
-        snprintf(value, sizeof(value), "%.2f", m_snapshot.gpuRenderMs);
+        snprintf(value, sizeof(value), "%.2f", snapshot.gpuRenderMs);
         Metric(value, "GPU ms", "Gpu time of the render paths, from a timer query.");
       }
 
       ImGui::TableNextColumn();
       if (statsOn)
       {
-        snprintf(value, sizeof(value), "%.0f", m_snapshot.counters[(int) FrameStatType::DrawCall]);
+        snprintf(value, sizeof(value), "%.0f", snapshot.counters[(int) FrameStatType::DrawCall]);
         Metric(value, "Draw calls", "Draw calls per frame. An instanced batch counts once.");
       }
       else
@@ -354,7 +353,7 @@ namespace ToolKit
       }
 
       ImGui::TableNextColumn();
-      snprintf(value, sizeof(value), "%llu", (unsigned long long) m_snapshot.vramMB);
+      snprintf(value, sizeof(value), "%llu", (unsigned long long) snapshot.vramMB);
       Metric(value, "VRAM MB", "Estimated from the meshes, textures and render targets the engine created.");
 
       ImGui::EndTable();
@@ -362,6 +361,8 @@ namespace ToolKit
 
     void StatsWindow::ShowOverviewTab()
     {
+      const StatsSnapshot& snapshot = m_sampler.GetSnapshot();
+
       const bool statsOn = Stats::IsStatsEnabled();
       if (!statsOn)
       {
@@ -379,7 +380,7 @@ namespace ToolKit
       ImGui::TableSetupScrollFreeze(0, 1);
       ImGui::TableHeadersRow();
 
-      const float* counters = m_snapshot.counters;
+      const float* counters = snapshot.counters;
 
       SectionRow("Resolution");
       if (EditorViewportPtr viewport = GetApp()->GetViewport(g_3dViewport))
@@ -444,13 +445,15 @@ namespace ToolKit
       ImGui::TableNextColumn();
       ImGui::TextUnformatted("VRAM estimate");
       ImGui::TableNextColumn();
-      ImGui::Text("%llu MB", (unsigned long long) m_snapshot.vramMB);
+      ImGui::Text("%llu MB", (unsigned long long) snapshot.vramMB);
 
       ImGui::EndTable();
     }
 
     void StatsWindow::ShowPassesTab()
     {
+      const StatsSnapshot& snapshot = m_sampler.GetSnapshot();
+
       const bool cpuOn = Profiler::IsProfilerEnabled();
       const bool gpuOn = m_gpuPassTimingActive;
 
@@ -460,13 +463,13 @@ namespace ToolKit
         return;
       }
 
-      ImGui::Text("CPU passes %.2f ms", m_snapshot.cpuPassTotalMs);
+      ImGui::Text("CPU passes %.2f ms", snapshot.cpuPassTotalMs);
       ImGui::SameLine();
       ImGui::TextDisabled("|");
       ImGui::SameLine();
       if (gpuOn)
       {
-        ImGui::Text("GPU passes %.2f ms", m_snapshot.gpuPassTotalMs);
+        ImGui::Text("GPU passes %.2f ms", snapshot.gpuPassTotalMs);
       }
       else
       {
@@ -488,7 +491,7 @@ namespace ToolKit
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableHeadersRow();
 
-        for (const PassRow& row : m_snapshot.passes)
+        for (const StatsPassRow& row : snapshot.passes)
         {
           ImGui::TableNextRow();
           ImGui::TableNextColumn();
@@ -497,12 +500,12 @@ namespace ToolKit
           ImGui::TableNextColumn();
           TextMs(row.cpuMs);
           ImGui::TableNextColumn();
-          ShareBar(row.cpuMs, m_snapshot.cpuPassTotalMs);
+          ShareBar(row.cpuMs, snapshot.cpuPassTotalMs);
 
           ImGui::TableNextColumn();
           TextMs(row.gpuMs);
           ImGui::TableNextColumn();
-          ShareBar(row.gpuMs, m_snapshot.gpuPassTotalMs);
+          ShareBar(row.gpuMs, snapshot.gpuPassTotalMs);
         }
 
         ImGui::EndTable();
@@ -514,6 +517,8 @@ namespace ToolKit
 
     void StatsWindow::ShowScopesTab()
     {
+      const StatsSnapshot& snapshot = m_sampler.GetSnapshot();
+
       if (!Profiler::IsProfilerEnabled())
       {
         Hint("The CPU profiler is off.");
@@ -521,13 +526,13 @@ namespace ToolKit
       }
 
       TKProfiler* profiler = Profiler::GetProfiler();
-      if (profiler == nullptr || m_snapshot.scopes.empty())
+      if (profiler == nullptr || snapshot.scopes.empty())
       {
         Hint("No scopes yet. Passes, TK_PROFILE_SCOPE and TK_PROFILE_FUNCTION show up here.");
         return;
       }
 
-      ImGui::Text("Profiled frame %.2f ms", m_snapshot.profilerFrameMs);
+      ImGui::Text("Profiled frame %.2f ms", snapshot.profilerFrameMs);
       UI::AddTooltipToLastItem("Wall time from Main::FrameBegin to Main::FrameEnd, the base of the shares.");
 
       const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
@@ -555,15 +560,17 @@ namespace ToolKit
 
     void StatsWindow::ShowScopeNode(const ProfilerNode* node)
     {
-      auto it = m_snapshot.scopes.find(node);
-      if (it == m_snapshot.scopes.end())
+      const StatsSnapshot& snapshot = m_sampler.GetSnapshot();
+
+      auto it = snapshot.scopes.find(node);
+      if (it == snapshot.scopes.end())
       {
         return;
       }
 
-      const ScopeValue& value = it->second;
+      const StatsScopeValue& value = it->second;
       const float share =
-          m_snapshot.profilerFrameMs > 0.0f ? value.inclusiveMs / m_snapshot.profilerFrameMs * Percent : 0.0f;
+          snapshot.profilerFrameMs > 0.0f ? value.inclusiveMs / snapshot.profilerFrameMs * Percent : 0.0f;
 
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
@@ -611,201 +618,6 @@ namespace ToolKit
 
         ImGui::TreePop();
       }
-    }
-
-    void StatsWindow::Sample()
-    {
-      Main* main = Main::GetInstance();
-      m_accumulator.frames++;
-      m_accumulator.frameMs += main->m_timing.GetDeltaTime();
-
-      float cpu = 0.0f, gpu = 0.0f;
-      Stats::GetRenderTime(cpu, gpu);
-      m_accumulator.cpuRenderMs += cpu;
-      m_accumulator.gpuRenderMs += gpu;
-
-      for (int i = 0; i < (int) FrameStatType::Count; ++i)
-      {
-        m_accumulator.counters[i] += (float) Stats::GetStatPrev((FrameStatType) i);
-      }
-
-      if (TKProfiler* profiler = Profiler::GetProfiler())
-      {
-        const uint frame = profiler->GetFrameCount();
-        if (frame < m_lastProfilerFrame)
-        {
-          // Reset by someone else: the nodes the samples point at are gone.
-          ClearSamples();
-        }
-
-        // Only a frame the profiler finished adds a sample; while it is off the count stands still.
-        if (frame != m_lastProfilerFrame)
-        {
-          m_lastProfilerFrame = frame;
-          m_accumulator.profilerFrames++;
-          m_accumulator.profilerFrameMs += profiler->GetFrameTime();
-
-          for (const ProfilerNode* root : profiler->GetRootNodes())
-          {
-            SampleScopes(root);
-          }
-        }
-      }
-
-      const double now = GetElapsedMilliSeconds();
-      if (!m_paused && now - m_lastPublishMs >= RefreshIntervalMs)
-      {
-        Publish();
-        m_lastPublishMs = now;
-      }
-    }
-
-    void StatsWindow::SampleScopes(const ProfilerNode* node)
-    {
-      // A scope that did not run last frame has no children that did.
-      if (node->hitCountPrev == 0)
-      {
-        return;
-      }
-
-      ScopeValue& value  = m_accumulator.scopes[node];
-      value.inclusiveMs += node->inclusiveTimePrev;
-      value.exclusiveMs += node->exclusiveTimePrev;
-      value.calls       += (float) node->hitCountPrev;
-
-      for (const ProfilerNode* child : node->children)
-      {
-        SampleScopes(child);
-      }
-    }
-
-    void StatsWindow::Publish()
-    {
-      Snapshot snapshot;
-      snapshot.fps    = Main::GetInstance()->m_timing.FramesPerSecond;
-      snapshot.vramMB = Stats::GetVRAMUsage(MemoryUnit::MB);
-
-      const Accumulator& acc = m_accumulator;
-      if (acc.frames > 0)
-      {
-        const float frames   = (float) acc.frames;
-        snapshot.frameMs     = acc.frameMs / frames;
-        snapshot.cpuRenderMs = acc.cpuRenderMs / frames;
-        snapshot.gpuRenderMs = acc.gpuRenderMs / frames;
-
-        for (int i = 0; i < (int) FrameStatType::Count; ++i)
-        {
-          snapshot.counters[i] = acc.counters[i] / frames;
-        }
-      }
-
-      if (acc.profilerFrames > 0)
-      {
-        const float frames       = (float) acc.profilerFrames;
-        snapshot.profilerFrameMs = acc.profilerFrameMs / frames;
-
-        for (const auto& entry : acc.scopes)
-        {
-          ScopeValue value;
-          value.inclusiveMs              = entry.second.inclusiveMs / frames;
-          value.exclusiveMs              = entry.second.exclusiveMs / frames;
-          value.calls                    = entry.second.calls / frames;
-          snapshot.scopes[entry.first]   = value;
-        }
-      }
-
-      m_snapshot    = std::move(snapshot);
-      m_accumulator = Accumulator();
-
-      BuildPassRows();
-    }
-
-    void StatsWindow::BuildPassRows()
-    {
-      std::unordered_map<String, PassRow> rows;
-
-      // Cpu: the outermost pass scopes, summed by name. A sub pass is part of its parent's time.
-      std::unordered_map<String, float> cpu;
-      if (TKProfiler* profiler = Profiler::GetProfiler())
-      {
-        for (const ProfilerNode* root : profiler->GetRootNodes())
-        {
-          CollectPassScopes(root, false, cpu);
-        }
-      }
-
-      for (const auto& entry : cpu)
-      {
-        PassRow& row                  = rows[entry.first];
-        row.name                      = entry.first;
-        row.cpuMs                     = entry.second;
-        m_snapshot.cpuPassTotalMs    += entry.second;
-      }
-
-      // Gpu: the debug groups that are not nested in another one, already summed by name per frame.
-      if (m_gpuPassTimingActive)
-      {
-        for (const auto& entry : Stats::GetPassGpuTimes())
-        {
-          if (entry.second.nested)
-          {
-            continue;
-          }
-
-          PassRow& row                = rows[entry.first];
-          row.name                    = entry.first;
-          row.gpuMs                   = entry.second.ms;
-          m_snapshot.gpuPassTotalMs  += entry.second.ms;
-        }
-      }
-
-      m_snapshot.passes.clear();
-      m_snapshot.passes.reserve(rows.size());
-      for (auto& entry : rows)
-      {
-        m_snapshot.passes.push_back(std::move(entry.second));
-      }
-
-      // Most expensive first: by gpu when it is measured, by cpu otherwise.
-      std::sort(m_snapshot.passes.begin(),
-                m_snapshot.passes.end(),
-                [](const PassRow& a, const PassRow& b)
-                {
-                  if (a.gpuMs != b.gpuMs)
-                  {
-                    return a.gpuMs > b.gpuMs;
-                  }
-
-                  return a.cpuMs > b.cpuMs;
-                });
-    }
-
-    void StatsWindow::CollectPassScopes(const ProfilerNode* node,
-                                        bool insidePass,
-                                        std::unordered_map<String, float>& cpu)
-    {
-      const bool isPass = node->kind == ProfileScopeKind::Pass;
-      if (isPass && !insidePass)
-      {
-        auto it = m_snapshot.scopes.find(node);
-        if (it != m_snapshot.scopes.end())
-        {
-          cpu[node->name] += it->second.inclusiveMs;
-        }
-      }
-
-      for (const ProfilerNode* child : node->children)
-      {
-        CollectPassScopes(child, insidePass || isPass, cpu);
-      }
-    }
-
-    void StatsWindow::ClearSamples()
-    {
-      m_accumulator       = Accumulator();
-      m_lastProfilerFrame = 0;
-      m_snapshot.scopes.clear();
-      m_snapshot.passes.clear();
     }
 
   } // namespace Editor

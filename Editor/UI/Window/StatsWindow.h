@@ -13,10 +13,7 @@
 
 #include "Window.h"
 
-#include <Stats.h>
-
-#include <unordered_map>
-#include <vector>
+#include <StatsSampler.h>
 
 namespace ToolKit
 {
@@ -27,8 +24,8 @@ namespace ToolKit
 
     /**
      * Shows what a frame costs: a summary row, the stat counters, a per pass cpu / gpu table and the
-     * cpu scope tree. Every number is averaged over a short window (StatsWindow.cpp, RefreshIntervalMs)
-     * so it can be read, and Pause freezes it.
+     * cpu scope tree. Every number is averaged over a short window so it can be read, and Pause freezes it.
+     * The numbers come from StatsSampler, which a game panel reads too.
      *
      * The window owns the per pass gpu timing switch. Timestamps run only while the window is drawn and
      * the switch is on, so a closed or hidden window costs nothing.
@@ -43,51 +40,6 @@ namespace ToolKit
       void Show() override;
 
      private:
-      /** Cpu time of one scope over the refresh window, per frame. */
-      struct ScopeValue
-      {
-        float inclusiveMs = 0.0f;
-        float exclusiveMs = 0.0f;
-        float calls       = 0.0f;
-      };
-
-      /** One row of the pass table. A negative time means that side has no measurement. */
-      struct PassRow
-      {
-        String name;
-        float cpuMs = -1.0f;
-        float gpuMs = -1.0f;
-      };
-
-      /** What the window shows, rebuilt once per refresh window. */
-      struct Snapshot
-      {
-        float frameMs                                 = 0.0f;
-        int fps                                       = 0;
-        float cpuRenderMs                             = 0.0f;
-        float gpuRenderMs                             = 0.0f;
-        float counters[(int) FrameStatType::Count]   = {};
-        uint64 vramMB                                 = 0;
-        float profilerFrameMs                         = 0.0f;
-        float gpuPassTotalMs                          = 0.0f;
-        float cpuPassTotalMs                          = 0.0f;
-        std::unordered_map<const ProfilerNode*, ScopeValue> scopes;
-        std::vector<PassRow> passes;
-      };
-
-      /** Sums of the frames since the last refresh. */
-      struct Accumulator
-      {
-        uint frames                                   = 0;
-        float frameMs                                 = 0.0f;
-        float cpuRenderMs                             = 0.0f;
-        float gpuRenderMs                             = 0.0f;
-        float counters[(int) FrameStatType::Count]   = {};
-        uint profilerFrames                           = 0;
-        float profilerFrameMs                         = 0.0f;
-        std::unordered_map<const ProfilerNode*, ScopeValue> scopes;
-      };
-
       void ShowToolbar();
       void ShowSummary();
       void ShowOverviewTab();
@@ -95,22 +47,8 @@ namespace ToolKit
       void ShowScopesTab();
       void ShowScopeNode(const ProfilerNode* node);
 
-      /** Adds this frame's values to the accumulator and publishes a snapshot when the window is due. */
-      void Sample();
-      void SampleScopes(const ProfilerNode* node);
-      void Publish();
-      void BuildPassRows();
-      void CollectPassScopes(const ProfilerNode* node, bool insidePass, std::unordered_map<String, float>& cpu);
-
-      /** Forgets every sample, used after a profiler reset: the node pointers are gone. */
-      void ClearSamples();
-
      private:
-      Snapshot m_snapshot;
-      Accumulator m_accumulator;
-      double m_lastPublishMs     = 0.0;
-      uint m_lastProfilerFrame   = 0;
-      bool m_paused              = false;
+      StatsSampler m_sampler;
       bool m_gpuPassTiming       = false;
       bool m_gpuPassTimingActive = false;
     };

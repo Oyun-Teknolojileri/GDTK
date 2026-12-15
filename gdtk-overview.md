@@ -181,8 +181,11 @@ out of the cpu tree.
 
 The editor's Statistics window (`Editor/UI/Window/StatsWindow.cpp`) presents all of it: switches for stats,
 the cpu profiler and pass gpu timing (owned by the window, on only while it is drawn), a summary row, the
-counters, a per pass table with cpu and gpu side by side, and the cpu scope tree. Values are averaged over
-250 ms windows and can be paused.
+counters, a per pass table with cpu and gpu side by side, and the cpu scope tree. The numbers come from
+`StatsSampler` (`ToolKit/Source/StatsSampler.h`): sampled every frame, averaged over 250 ms windows and
+published as a `StatsSnapshot` (summary, counters, scope times, pass rows with cpu / gpu ms and totals). A
+game panel reads the same sampler, so it shows what the editor shows; the sampler measures nothing itself,
+its owner switches the profiler, stats and pass gpu timing.
 
 Free accessors in `ToolKit.h`: `GetLogger()`, `GetRenderSystem()`, `GetMaterialManager()`, etc.
 
@@ -3209,6 +3212,7 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Engine settings | `ToolKit/Source/EngineSettings.h` |
 | Cpu profiler, `TK_PROFILE_*` | `ToolKit/Source/Profiler.h` |
 | Stats, gpu debug groups, pass gpu timing | `ToolKit/Source/Stats.h` |
+| Averaged stats / pass rows for a stats panel | `ToolKit/Source/StatsSampler.h` |
 | Render system | `ToolKit/Render/RenderSystem.h` |
 | Renderer | `ToolKit/Render/Renderer.h` |
 | Pass base | `ToolKit/Render/Pass.h` |
