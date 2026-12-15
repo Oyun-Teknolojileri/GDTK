@@ -114,16 +114,27 @@ namespace ToolKit
      */
     std::vector<uint8> surface;
 
+    /**
+     * Four words per probe: for each of its 26 lattice neighbours, how far along the step to it the
+     * first surface stands, as a 4 bit code (EncodeProbeVisibility in ProbeBrickPool.h). Cast from
+     * the position the probe was traced at, along the lattice steps. The brick pool carries it to the
+     * shader, which weighs each tap by whether its probe sees the pixel.
+     *
+     * Empty when the bake did not record it; the pool then writes every direction open.
+     */
+    std::vector<uint> visibility;
+
     uint CoefficientCount() const { return (uint) quality; }
 
     size_t ProbeCount() const { return (size_t) resolution.x * resolution.y * resolution.z; }
 
     /**
-     * Bytes the coefficients and the two masks occupy, dense grid included.
+     * Bytes the coefficients, the masks and the visibility occupy, dense grid included.
      */
     size_t AllocatedBytes() const
     {
-      return coefficients.size() * sizeof(float) + valid.size() + blocked.size() + surface.size();
+      return coefficients.size() * sizeof(float) + valid.size() + blocked.size() + surface.size() +
+             visibility.size() * sizeof(uint);
     }
 
     /**

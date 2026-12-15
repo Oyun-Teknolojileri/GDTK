@@ -5,6 +5,7 @@
 	<texture slot = "6" name = "s_probePool" viewType = "3d" />
 	<texture slot = "16" name = "s_probeL1" viewType = "3d" />
 	<texture slot = "15" name = "s_probeIndirection" viewType = "3d" />
+	<texture slot = "18" name = "s_probeVisibility" viewType = "3duint" />
 	<define name = "ProbeGIDensity" val="0,1" />
 	<source>
 	<!--
@@ -42,12 +43,20 @@
 // The samplers are NEAREST and the eight taps are weighted by hand, because an uncovered tap has to
 // be dropped and the rest renormalised, which a hardware filter could not do.
 //
-// The probe volume gives the coarse diffuse light. A wall thinner than the lattice, a contact or an
-// inner corner is detail a lightmap carries; the lookup does not try to resolve it.
+// A fourth texture (slot 18, RGBA32UI, laid out like the pool) holds each probe's neighbour
+// visibility: for every step to one of its 26 lattice neighbours, how far along it the first surface
+// stands, 4 bits each. A tap is weighted by whether the pixel lies in front of what its probe sees
+// (ProbeVisibility below), so a wall thinner than a cell stops the light without the lattice being
+// refined down to it. A hidden tap keeps a tiny weight, never zero: a cell whose every probe is
+// hidden reads plain trilinear again instead of the sky. It is an unsigned integer texture because
+// the bits must come back exact; GL ES 3.0 / WebGL 2 read it through a usampler3D with texelFetch,
+// and an unbound slot gets an unsigned dummy (Renderer::GetDefaultTexture), since WebGL refuses a
+// float texture behind a usampler.
 
 TK_SAMPLER_BINDING(6) uniform sampler3D s_probePool;
 TK_SAMPLER_BINDING(16) uniform sampler3D s_probeL1;
 TK_SAMPLER_BINDING(15) uniform sampler3D s_probeIndirection;
+TK_SAMPLER_BINDING(18) uniform highp usampler3D s_probeVisibility;
 
 const int PROBE_BRICK_PROBES = 8;
 const int PROBE_BRICK_SLAB   = 10;
@@ -63,6 +72,13 @@ const float PROBE_NORMAL_OFFSET = 0.0;
 // pass on unity-horror-mantion (Radeon 660M) for an identical image. Set it to 1 together with a
 // non zero PROBE_NORMAL_OFFSET.
 #define PROBE_NORMAL_SHIFT 0
+
+// Neighbour visibility, ProbeVisibility* in ProbeBrickPool.h: the normal shift of the test point and
+// the ramp width, in cells of the level, the weight a hidden tap keeps, and the hit distance steps.
+const float PROBE_VISIBILITY_NORMAL_BIAS = 0.2;
+const float PROBE_VISIBILITY_BAND        = 0.1;
+const float PROBE_VISIBILITY_MIN_WEIGHT  = 1.0e-4;
+const float PROBE_VISIBILITY_STEPS       = 15.0;
 
 // The level a pixel read, for the ProbeGIDensity view: -1 when it read nothing. Only that variant
 // writes it, so every other build carries no trace of the view.
@@ -169,6 +185,58 @@ vec3 ProbeL1Factor(ivec3 l1R, ivec3 l1G, ivec3 l1B, ivec3 slabTexel, vec3 n, flo
 	return vec3(1.0) + (2.0 * strength) * vec3(dot(r, n), dot(g, n), dot(b, n));
 }
 
+// Inverse hit distance, in steps, of the direction toward `step` (each component -1, 0 or 1): a hit
+// is read at the middle of its 1/15 bin, an open direction (code 15) as zero.
+float ProbeVisibilityInverse(uvec4 words, ivec3 step)
+{
+	int index = (step.x + 1) + 3 * (step.y + 1) + 9 * (step.z + 1);
+	index -= index > 13 ? 1 : 0;
+	uint code = (words[index >> 3] >> uint((index & 7) * 4)) & 15u;
+	return code >= 15u ? 0.0 : PROBE_VISIBILITY_STEPS / (float(code) + 0.5);
+}
+
+// How much a probe sees of a point `offset` cells away, 0..1 (ProbeVisibilityWeight in
+// ProbeBrickPool.cpp). The offset is projected onto the cube of the probe's neighbours; the four
+// steps around that point on its face are blended as inverse distances, which is exact for a plane,
+// and the point is hidden when it lies past that distance.
+float ProbeVisibility(uvec4 words, vec3 offset)
+{
+	vec3 a = abs(offset);
+	float extent = max(a.x, max(a.y, a.z));
+	if (extent <= 1.0e-5)
+	{
+		return 1.0;
+	}
+
+	int major = (a.x >= a.y && a.x >= a.z) ? 0 : (a.y >= a.z ? 1 : 2);
+	ivec3 s = ivec3(offset.x < 0.0 ? -1 : 1, offset.y < 0.0 ? -1 : 1, offset.z < 0.0 ? -1 : 1);
+	ivec3 axis = ivec3(0);
+	ivec3 stepI = ivec3(0);
+	ivec3 stepJ = ivec3(0);
+	float u;
+	float v;
+	if (major == 0)
+	{
+		axis.x = s.x; stepI.y = s.y; stepJ.z = s.z; u = a.y; v = a.z;
+	}
+	else if (major == 1)
+	{
+		axis.y = s.y; stepI.z = s.z; stepJ.x = s.x; u = a.z; v = a.x;
+	}
+	else
+	{
+		axis.z = s.z; stepI.x = s.x; stepJ.y = s.y; u = a.x; v = a.y;
+	}
+	u /= extent;
+	v /= extent;
+
+	float inv = mix(mix(ProbeVisibilityInverse(words, axis), ProbeVisibilityInverse(words, axis + stepI), u),
+	                mix(ProbeVisibilityInverse(words, axis + stepJ), ProbeVisibilityInverse(words, axis + stepI + stepJ), u),
+	                v);
+	float hit = inv > 1.0e-6 ? 1.0 / inv : 1.0e6;
+	return clamp((hit - extent) / PROBE_VISIBILITY_BAND + 0.5, 0.0, 1.0);
+}
+
 ivec3 ProbeL1SlabOrigin(int slab)
 {
 	ivec3 l1Bricks = textureSize(s_probeL1, 0) / PROBE_BRICK_SLAB;
@@ -254,6 +322,14 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	                     slotIndex / (poolBricks.x * poolBricks.y)) *
 	               PROBE_BRICK_SLAB;
 
+	// The point the visibility test measures from: the surface point in lattice cells of the level,
+	// moved PROBE_VISIBILITY_NORMAL_BIAS cells along the geometric normal. Unclamped, so a pixel past
+	// the last probe layer keeps its true offset from the edge probe the taps clamp to.
+	vec3 nCell = (invTransform * vec4(geoNormal, 0.0)).xyz * res / size;
+	float nCellLength = length(nCell);
+	nCell = nCellLength > 1.0e-6 ? nCell / nCellLength : vec3(0.0);
+	vec3 qVisibility = uvw * res - 0.5 + nCell * PROBE_VISIBILITY_NORMAL_BIAS;
+
 	// The directional term uses the shading normal: the coefficients were traced in world space.
 	float l1Strength = perDraw._drawCommand.probeParams.w;
 	ivec3 l1R = ProbeL1SlabOrigin(slotIndex * 3);
@@ -261,7 +337,8 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	ivec3 l1B = ProbeL1SlabOrigin(slotIndex * 3 + 2);
 
 	// Trilinear over the eight corners, dropping the probes that carry no value and renormalising
-	// what is left, so an empty probe acts as an absent one rather than as a black one.
+	// what is left, so an empty probe acts as an absent one rather than as a black one. Each tap is
+	// also weighted by how much its probe sees of the surface.
 	vec3 sum = vec3(0.0);
 	float weightSum = 0.0;
 	for (int i = 0; i < 8; ++i)
@@ -278,13 +355,16 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 			continue;
 		}
 
+		uvec4 visibility = texelFetch(s_probeVisibility, origin + slabTexel, 0);
+		float tapWeight = trilinear * max(ProbeVisibility(visibility, qVisibility - vec3(probe)), PROBE_VISIBILITY_MIN_WEIGHT);
+
 		if (l1Strength > 0.0)
 		{
 			tap.rgb *= ProbeL1Factor(l1R, l1G, l1B, slabTexel, n, l1Strength);
 		}
 
-		sum += tap.rgb * trilinear;
-		weightSum += trilinear;
+		sum += tap.rgb * tapWeight;
+		weightSum += tapWeight;
 	}
 
 	if (weightSum <= 0.0)

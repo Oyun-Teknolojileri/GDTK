@@ -348,9 +348,10 @@ namespace ToolKit
         const UVec3 again = ProbeLatticeFor(Vec3(grown) * 0.5f, 0.5f);
         const UVec3 fine  = ProbeLatticeFor(Vec3(24.0f, 8.0f, 8.0f) * 0.1f, 0.1f);
         if (grown != UVec3(24, 8, 8) || again != grown || fine != UVec3(24, 8, 8) ||
-            ProbeBrickPoolBytes(1) != (size_t) 10 * 10 * 10 * 4 * sizeof(uint16) +
-                                          (size_t) PackProbeBrickPoolGrid(3).x * PackProbeBrickPoolGrid(3).y *
-                                              PackProbeBrickPoolGrid(3).z * 10 * 10 * 10 * 4 ||
+            ProbeBrickPoolBytes(1) !=
+                (size_t) 10 * 10 * 10 * (4 * sizeof(uint16) + ProbeBrickPool::VisibilityWords * sizeof(uint)) +
+                    (size_t) PackProbeBrickPoolGrid(3).x * PackProbeBrickPoolGrid(3).y * PackProbeBrickPoolGrid(3).z *
+                        10 * 10 * 10 * 4 ||
             ProbeBrickPoolBytes(0) != 0)
         {
           printf("[selftest] FAIL: lattice %ux%ux%u, again %ux%ux%u, fine %ux%ux%u.\n",
@@ -677,7 +678,8 @@ namespace ToolKit
         const bool same = loaded && reloaded.probeGrid == sparsePool.probeGrid &&
                           reloaded.brickGrid == sparsePool.brickGrid && reloaded.poolGrid == sparsePool.poolGrid &&
                           reloaded.indirection == sparsePool.indirection && reloaded.pool == sparsePool.pool &&
-                          reloaded.l1Grid == sparsePool.l1Grid && reloaded.l1 == sparsePool.l1;
+                          reloaded.l1Grid == sparsePool.l1Grid && reloaded.l1 == sparsePool.l1 &&
+                          !reloaded.visibility.empty() && reloaded.visibility == sparsePool.visibility;
 
         printf("[selftest] .pbs round trip: %s\n", same ? "passed" : "FAILED");
         if (!same)
@@ -757,7 +759,8 @@ namespace ToolKit
           const bool roundTrip =
               SaveProbeBrickPool(path.string(), levelPool) && LoadProbeBrickPool(path.string(), reloaded) &&
               reloaded.refinedOf == levelPool.refinedOf && reloaded.refinedTable == levelPool.refinedTable &&
-              reloaded.pool == levelPool.pool && reloaded.l1 == levelPool.l1 && reloaded.levelCount == 1;
+              reloaded.pool == levelPool.pool && reloaded.l1 == levelPool.l1 && reloaded.levelCount == 1 &&
+              reloaded.visibility == levelPool.visibility;
           std::error_code removeError;
           std::filesystem::remove(path, removeError);
 
@@ -779,6 +782,168 @@ namespace ToolKit
                    packed ? 1 : 0);
             failures++;
           }
+        }
+      }
+
+      // 14. Neighbour visibility, the encoding and the weight. Every step has its own index and
+      // comes back from it, a code survives its 4 bits, and a floor half a cell below a probe hides
+      // what is under it and nothing above it - read through the bilinear blend of the four steps
+      // around the point, which has to be exact for a plane.
+      {
+        bool indicesOk = true;
+        std::vector<int> seen(ProbeVisibilityDirections, 0);
+        for (int z = -1; z <= 1; ++z)
+        {
+          for (int y = -1; y <= 1; ++y)
+          {
+            for (int x = -1; x <= 1; ++x)
+            {
+              if (x == 0 && y == 0 && z == 0)
+              {
+                continue;
+              }
+
+              const glm::ivec3 step(x, y, z);
+              const uint direction = ProbeVisibilityDirection(step);
+              if (direction >= ProbeVisibilityDirections || ProbeVisibilityStep(direction) != step)
+              {
+                indicesOk = false;
+                continue;
+              }
+              seen[direction]++;
+            }
+          }
+        }
+
+        for (int count : seen)
+        {
+          indicesOk = indicesOk && count == 1;
+        }
+
+        uint words[ProbeBrickPool::VisibilityWords] = {ProbeVisibilityOpenWord,
+                                                       ProbeVisibilityOpenWord,
+                                                       ProbeVisibilityOpenWord,
+                                                       ProbeVisibilityOpenWord};
+        for (uint direction = 0; direction < ProbeVisibilityDirections; ++direction)
+        {
+          SetProbeVisibilityCode(words, direction, direction % 16u);
+        }
+        for (uint direction = 0; direction < ProbeVisibilityDirections; ++direction)
+        {
+          indicesOk = indicesOk && ProbeVisibilityCode(words, direction) == direction % 16u;
+        }
+
+        indicesOk = indicesOk && EncodeProbeVisibility(1.0f) == ProbeVisibilityOpen &&
+                    EncodeProbeVisibility(0.5f) == 7u && EncodeProbeVisibility(0.0f) == 0u &&
+                    EncodeProbeVisibility(0.999f) == ProbeVisibilitySteps - 1u;
+
+        printf("[selftest] visibility encoding: %s\n", indicesOk ? "passed" : "FAILED");
+        if (!indicesOk)
+        {
+          printf("[selftest] FAIL: the visibility directions or codes do not round trip.\n");
+          failures++;
+        }
+
+        // A floor half a cell below the probe: every downward step hits it at half its length.
+        uint floorWords[ProbeBrickPool::VisibilityWords] = {ProbeVisibilityOpenWord,
+                                                            ProbeVisibilityOpenWord,
+                                                            ProbeVisibilityOpenWord,
+                                                            ProbeVisibilityOpenWord};
+        for (uint direction = 0; direction < ProbeVisibilityDirections; ++direction)
+        {
+          if (ProbeVisibilityStep(direction).y < 0)
+          {
+            SetProbeVisibilityCode(floorWords, direction, EncodeProbeVisibility(0.5f));
+          }
+        }
+
+        expectClose("visibility: floor surface below and to the side",
+                    ProbeVisibilityWeight(floorWords, Vec3(0.5f, -0.3f, 0.0f)),
+                    1.0f,
+                    1.0e-4f);
+        expectClose("visibility: floor surface straight below",
+                    ProbeVisibilityWeight(floorWords, Vec3(0.1f, -0.3f, 0.2f)),
+                    1.0f,
+                    1.0e-4f);
+        expectClose("visibility: under the floor",
+                    ProbeVisibilityWeight(floorWords, Vec3(0.5f, -0.7f, 0.0f)),
+                    0.0f,
+                    1.0e-4f);
+        expectClose("visibility: under the floor, diagonal",
+                    ProbeVisibilityWeight(floorWords, Vec3(-0.9f, -0.8f, 0.6f)),
+                    0.0f,
+                    1.0e-4f);
+        // On the far face of the octant the plane is hit exactly at the step's end: t = 1 along
+        // (1, -0.5, 0.67), a point at 0.9 of it is in front.
+        expectClose("visibility: grazing the floor, in front",
+                    ProbeVisibilityWeight(floorWords, Vec3(0.9f, -0.45f, 0.6f)),
+                    1.0f,
+                    1.0e-4f);
+        expectClose("visibility: above the probe",
+                    ProbeVisibilityWeight(floorWords, Vec3(0.7f, 0.9f, -0.4f)),
+                    1.0f,
+                    1.0e-4f);
+      }
+
+      // 15. A wall thinner than a cell, through the pool. Probes left of x = 4 carry 1, those right
+      // of it 0, and the wall stands between the probe columns at 3.5 and 4.5. A face a twentieth of
+      // a cell from the wall reads the probe across it at 0.45 with plain trilinear; with the
+      // visibility it reads its own side.
+      {
+        ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
+        grid.visibility.assign(grid.ProbeCount() * ProbeBrickPool::VisibilityWords, ProbeVisibilityOpenWord);
+        const float wall = 4.0f;
+        for (uint z = 0; z < 8; ++z)
+        {
+          for (uint y = 0; y < 8; ++y)
+          {
+            for (uint x = 0; x < 8; ++x)
+            {
+              const size_t probe = probeIndex(grid.resolution, x, y, z);
+              const float px     = (float) x + 0.5f;
+              float* row         = &grid.coefficients[probe * 12];
+              const float value  = px < wall ? 1.0f : 0.0f;
+              row[0] = row[1] = row[2] = value;
+
+              uint* words              = &grid.visibility[probe * ProbeBrickPool::VisibilityWords];
+              for (uint direction = 0; direction < ProbeVisibilityDirections; ++direction)
+              {
+                const glm::ivec3 step = ProbeVisibilityStep(direction);
+                if (step.x != 0 && (wall - px) * (float) step.x > 0.0f && std::abs(wall - px) < 1.0f)
+                {
+                  SetProbeVisibilityCode(words, direction, EncodeProbeVisibility(std::abs(wall - px)));
+                }
+              }
+            }
+          }
+        }
+
+        ProbeBrickPool pool;
+        String error;
+        if (!BuildProbeBrickPool(grid, pool, error))
+        {
+          printf("[selftest] FAIL: the wall grid did not pack: %s\n", error.c_str());
+          failures++;
+        }
+        else
+        {
+          const float y00     = 0.282095f;
+          const Vec3 litFace  = Vec3(3.95f, 3.5f, 3.5f);
+          const Vec3 darkFace = Vec3(4.05f, 3.5f, 3.5f);
+          const Vec3 lit      = SampleProbeBrickPoolCPU(pool, litFace, Vec3(-1, 0, 0), nullptr, 0.0f);
+          const Vec3 dark     = SampleProbeBrickPoolCPU(pool, darkFace, Vec3(1, 0, 0), nullptr, 0.0f);
+          const Vec3 litPlain = SampleProbeBrickPoolCPU(pool, litFace, Vec3(-1, 0, 0), nullptr, 0.0f, nullptr, false);
+          printf("[selftest] thin wall: lit face %.4f (plain trilinear %.4f), dark face %.4f\n",
+                 lit.x / y00,
+                 litPlain.x / y00,
+                 dark.x / y00);
+          expectClose("thin wall: lit face reads its own side", lit.x / y00, 1.0f, 0.01f);
+          expectClose("thin wall: dark face reads its own side", dark.x / y00, 0.0f, 0.01f);
+          expectClose("thin wall: plain trilinear still leaks (control)", litPlain.x / y00, 0.55f, 0.01f);
+
+          // A face in open space, a cell from the wall, is untouched: every tap sees it.
+          const Vec3 open = SampleProbeBrickPoolCPU(pool, Vec3(2.2f, 3.5f, 3.5f), Vec3(0, 1, 0), nullptr, 0.0f);
+          expectClose("thin wall: open space unchanged", open.x / y00, 1.0f, 1.0e-4f);
         }
       }
 
@@ -812,6 +977,10 @@ namespace ToolKit
       printf("  --bounces <n>      Surface bounces per path. Default 4.\n");
       printf("  --box <minx,miny,minz,maxx,maxy,maxz>\n");
       printf("                     World space volume box. Default: the scene bounds, padded.\n");
+      printf("  --visibility <0|1> Whether the bake casts the probes' 26 direction neighbour visibility and\n");
+      printf("                     --inspect / --pick weigh taps by it, as the runtime does (1, default).\n");
+      printf("                     0 bakes and reads plain trilinear, to measure what it buys; a\n");
+      printf("                     --refine-reference keeps its own.\n");
       printf("  --directional <s>  L1 strength --inspect and --pick sample with, 0 to 1. 0 reads the DC term\n");
       printf("                     alone, for comparison; the runtime always applies it in full. Default 1.\n");
       printf("  --hide <name>      Leave the entity with this name out of the bake, e.g. a marker cube.\n");
@@ -886,6 +1055,12 @@ namespace ToolKit
      */
     /** --directional: the L1 strength --inspect and --pick sample with; the runtime uses 1. */
     float g_inspectDirectional = 1.0f;
+
+    /**
+     * --visibility: whether a bake casts the neighbour visibility, and whether --inspect and --pick
+     * weigh the taps by it, as the runtime does.
+     */
+    bool g_inspectVisibility   = true;
 
     /**
      * --level-seams: reads the pool on both sides of every face of every level brick, a hair apart,
@@ -981,7 +1156,8 @@ namespace ToolKit
     {
       float weight = 0.0f;
       ProbeSampleTaps taps;
-      const Vec3 lit = SampleProbeBrickPoolCPU(pool, position, normal, &weight, g_inspectDirectional, &taps);
+      const Vec3 lit =
+          SampleProbeBrickPoolCPU(pool, position, normal, &weight, g_inspectDirectional, &taps, g_inspectVisibility);
       printf("Sample (%.3f %.3f %.3f) n (%.2f %.2f %.2f): %.4f %.4f %.4f (weight %.3f).\n",
              position.x,
              position.y,
@@ -1004,11 +1180,12 @@ namespace ToolKit
 
       for (int i = 0; i < taps.count; ++i)
       {
-        printf("  read (%7.3f %7.3f %7.3f) weight %.3f\n",
+        printf("  read (%7.3f %7.3f %7.3f) weight %.4f, visibility %.3f\n",
                taps.positions[i].x,
                taps.positions[i].y,
                taps.positions[i].z,
-               taps.weights[i]);
+               taps.weights[i],
+               taps.visibility[i]);
       }
 
       printf("  base cell %d %d %d, frac %.3f %.3f %.3f.\n", cell.x, cell.y, cell.z, frac.x, frac.y, frac.z);
@@ -1601,6 +1778,16 @@ namespace ToolKit
           return 1;
         }
         g_inspectDirectional = glm::clamp((float) std::atof(value), 0.0f, 1.0f);
+      }
+      else if (flag == "--visibility")
+      {
+        const char* value = next("--visibility");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        g_inspectVisibility         = std::atoi(value) != 0;
+        request.neighbourVisibility = g_inspectVisibility;
       }
       else if (flag == "--hide")
       {

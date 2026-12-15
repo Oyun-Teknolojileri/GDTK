@@ -720,6 +720,8 @@ namespace ToolKit
     TexturePtr m_defaultTex2D     = nullptr;
     TexturePtr m_defaultTexArray  = nullptr;
     TexturePtr m_defaultTex3D     = nullptr;
+    /** Stand-in for an unbound usampler3D slot: one RGBA32UI texel of zeros. */
+    TexturePtr m_defaultTex3DUint = nullptr;
 
     /** Extra textures bound by Render(job) *after* BindPipeline so they survive the Vulkan
      * descriptor wipe in VulkanBackend::BindPipeline. Key is the shader-side sampler name

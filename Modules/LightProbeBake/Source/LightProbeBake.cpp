@@ -281,6 +281,93 @@ namespace ToolKit
         return visible;
       }
 
+      /**
+       * The 26 direction distances of every probe (ProbeVolumeData::visibility): how far along the
+       * lattice step to each neighbour the first surface stands, as a fraction of that step.
+       *
+       * Cast from the position the probe was traced at, as the six bit record is: a relocated probe
+       * sees from where it measured light, and its buried lattice position would see nothing but the
+       * solid. The direction is still the lattice step, because the shader measures the pixel's offset
+       * from the lattice probe along the same steps.
+       *
+       * A hit closer than `contactDistance` is the face the probe was placed on (surface contact) and
+       * is walked past, or a probe resting on a floor would hide everything level with it. A material
+       * that passes light does not stop the ray either, as it does not stop the path tracer. A probe
+       * farther than the trace distance from every surface (no `surface` mark) can not reach geometry
+       * within a cell diagonal and keeps every direction open without a ray.
+       */
+      std::vector<uint> BuildProbeVisibility(const BakeScene& scene,
+                                             const std::vector<Vec3>& tracePositions,
+                                             const std::vector<uint8>& surface,
+                                             const std::vector<uint8>& skip,
+                                             const Vec3 worldSteps[3],
+                                             float contactDistance,
+                                             std::atomic<bool>* cancel)
+      {
+        constexpr uint Words       = ProbeBrickPool::VisibilityWords;
+        constexpr int MaxWalkSteps = 16;
+        const size_t probeCount    = tracePositions.size();
+        std::vector<uint> visibility(probeCount * Words, ProbeVisibilityOpenWord);
+
+        Vec3 steps[ProbeVisibilityDirections];
+        for (uint direction = 0; direction < ProbeVisibilityDirections; ++direction)
+        {
+          const glm::ivec3 step = ProbeVisibilityStep(direction);
+          steps[direction] =
+              worldSteps[0] * (float) step.x + worldSteps[1] * (float) step.y + worldSteps[2] * (float) step.z;
+        }
+
+        using poolstl::iota_iter;
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<size_t>(0),
+                      iota_iter<size_t>(probeCount),
+                      [&](size_t index)
+                      {
+                        if ((cancel != nullptr && cancel->load()) || surface.size() != probeCount ||
+                            surface[index] == 0 || (skip.size() == probeCount && skip[index] != 0))
+                        {
+                          return;
+                        }
+
+                        uint* words     = &visibility[index * Words];
+                        const Vec3 from = tracePositions[index];
+                        for (uint direction = 0; direction < ProbeVisibilityDirections; ++direction)
+                        {
+                          const float length = glm::length(steps[direction]);
+                          if (length <= 0.0f)
+                          {
+                            continue;
+                          }
+
+                          const Vec3 dir = steps[direction] / length;
+                          float start    = 0.0f;
+                          for (int walk = 0; walk < MaxWalkSteps && start < length; ++walk)
+                          {
+                            RayHit hit;
+                            if (!scene.bvh.Intersect(from + dir * start, dir, length - start, hit))
+                            {
+                              break;
+                            }
+
+                            const float distance = start + hit.t;
+                            const uint group     = scene.bvh.Triangles()[hit.triangle].group;
+                            const bool passes =
+                                group < scene.materialsPassingLight.size() && scene.materialsPassingLight[group] != 0;
+                            if (distance < contactDistance || passes)
+                            {
+                              start = distance + 1.0e-4f * length;
+                              continue;
+                            }
+
+                            SetProbeVisibilityCode(words, direction, EncodeProbeVisibility(distance / length));
+                            break;
+                          }
+                        }
+                      });
+
+        return visibility;
+      }
+
       /** Deterministic per probe stream, independent of how the pool split the work. */
       Pcg32 ProbeRng(size_t probeIndex, uint seed)
       {
@@ -1017,6 +1104,20 @@ namespace ToolKit
       // across geometry. Cast it from the positions the probes were traced at (not the lattice),
       // before the fill touches the coefficients.
       std::vector<uint8> neighbourVisible = BuildNeighbourVisibility(scene, tracePositions, resolution);
+
+      // The 26 direction distances the shader weighs its taps with. A probe the bake drops carries no
+      // value, so its directions are never read and it costs no rays.
+      if (request.neighbourVisibility)
+      {
+        const Vec3 worldSteps[3] = {Vec3(request.volumeTransform * Vec4(cellSize.x, 0.0f, 0.0f, 0.0f)),
+                                    Vec3(request.volumeTransform * Vec4(0.0f, cellSize.y, 0.0f, 0.0f)),
+                                    Vec3(request.volumeTransform * Vec4(0.0f, 0.0f, cellSize.z, 0.0f))};
+        const float contact =
+            request.leak.surfaceContact *
+            glm::min(glm::length(worldSteps[0]), glm::min(glm::length(worldSteps[1]), glm::length(worldSteps[2])));
+        data.visibility =
+            BuildProbeVisibility(scene, tracePositions, data.surface, leftInvalid, worldSteps, contact, request.cancel);
+      }
 
       DenoiseProbes(data, request.denoiseIterations, neighbourVisible);
       if (request.denoiseIterations > 0)

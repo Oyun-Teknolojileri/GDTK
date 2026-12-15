@@ -119,6 +119,9 @@ namespace ToolKit
     /** The RGBA8 L1 texture, three slabs per slotted brick, or null before EnsureShaderTextures. */
     DataTexturePtr GetL1Texture() const { return m_l1Texture; }
 
+    /** The RGBA32UI neighbour visibility texture, laid out like the pool, or null before EnsureShaderTextures. */
+    DataTexturePtr GetVisibilityTexture() const { return m_visibilityTexture; }
+
     /**
      * Probe grid a bake would produce: the box covered at exactly ProbeSpacing, rounded up to whole
      * 8 probe bricks per axis (ProbeLatticeFor). ComputeBakeSize is the box that grid spans, grown
@@ -284,6 +287,7 @@ namespace ToolKit
     DataTexturePtr m_poolTexture;
     DataTexturePtr m_indirectionTexture;
     DataTexturePtr m_l1Texture;
+    DataTexturePtr m_visibilityTexture;
     bool m_texturesValid = false;
     bool m_baked         = false;
     bool m_initialized   = false;

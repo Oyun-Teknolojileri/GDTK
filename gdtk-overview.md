@@ -1143,8 +1143,9 @@ with nothing said.
 - `GetMaxFragmentSamplers()` is how many samplers one fragment shader may declare:
   `GL_MAX_TEXTURE_IMAGE_UNITS`, 16 on many GL ES and WebGL devices. A program over it fails to link.
 
-The forward shader numbers its samplers up to 17 (the probe L1 pool at 16, the lightmap at 17) and
-declares 15 of them, so it fits a 16 sampler device. The bind check used to compare unit numbers
+The forward shader numbers its samplers up to 18 (the probe L1 pool at 16, the lightmap at 17, the
+probe visibility at 18) and declares 16 of them, exactly what a 16 sampler device allows: the next
+sampler the forward pass needs has to replace one, not add one. The bind check used to compare unit numbers
 against the sampler count and dropped units 16 and 17 on such a device: lightmaps and the probe L1
 term vanished on the web with "Shader sampler slot 16 exceeds the 16 units". Vulkan numbers its
 bindings freely and answers both with the smaller of the per-stage and per-set sampler limits; the
@@ -1253,7 +1254,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   Version is the wrong discriminator here: a `m_version == TKV049` check sent every v0.5.0 file into the
   flat reader, which met the `<Object>` element, warned `Unknown material param: Object` and dropped the
   whole param block -- a freshly imported material loaded with nothing but its id and name.
-- **Shader** (Shader.h): supports `VertexShader`, `FragmentShader`, `IncludeShader`. Has `ShaderDefine` + `ShaderDefineArray` for variants. Master vs include shader concept: master defines the entry + variant defines; include has no entry. Each shader has `ShaderResourceArray m_resources` declaring texture/UBO bindings with `ViewType` (`Tex2D`, `Tex2DArray`, `TexCube`, `Tex3D`) - used by Vulkan to pick the right dummy texture for unbound slots.
+- **Shader** (Shader.h): supports `VertexShader`, `FragmentShader`, `IncludeShader`. Has `ShaderDefine` + `ShaderDefineArray` for variants. Master vs include shader concept: master defines the entry + variant defines; include has no entry. Each shader has `ShaderResourceArray m_resources` declaring texture/UBO bindings with `ViewType` (`Tex2D`, `Tex2DArray`, `TexCube`, `Tex3D`, `Tex3DUint`) - used by Vulkan to pick the right dummy texture for unbound slots, and by `Renderer::GetDefaultTexture` on GL. `Tex3DUint` (`viewType = "3duint"`, a `usampler3D`) gets a one texel `RGBA32UI` stand-in: WebGL 2 refuses a draw whose unsigned sampler unit holds a float or normalized texture.
 - **Texture** (Texture.h), **CubeMap** (Texture.h subclass), **RenderTarget** (offscreen target), **Audio**, **Animation** (`Animation.h` + `AnimationControllerComponent`), **Skeleton** (`Skeleton.h` + `SkeletonComponent`), **SpriteSheet**, **Prefab**, **Plugin**.
 - **ProbeVolume** (`ProbeVolume.h`): not an `Object`, a plain struct that is the bake's dense working set,
   because the bake lives in `Modules/LightProbeBake` and needs a regular grid to fill, denoise and
@@ -1301,6 +1302,27 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   (`PackProbeAlpha`; older bakes wrote other positive numbers, which still read as covered). The indirection is a separate R32F 3D texture, one texel per brick
   cell, slot zero meaning "no brick". The bake packs a `ProbeBrickPool` from its dense grid and the
   runtime never builds the dense grid again; the `.pgi` reader and writer are retired.
+
+  **Neighbour visibility (`.pbs` version 5).** A third 3D texture, `RGBA32UI`, laid out exactly like
+  the pool (same grid, same slab texel): for each of a probe's 26 lattice neighbours, how far along the
+  step to it the first surface stands, 4 bits each (`ProbeBrickPool::visibility`,
+  `EncodeProbeVisibility`; 15 is open, 0..14 a hit at that fifteenth of the step). The bake casts the
+  26 rays per surface probe from the position it was traced at, along the lattice steps
+  (`BuildProbeVisibility` in `LightProbeBake.cpp`), walks past the face a contact probe rests on
+  (`ProbeLeakParams::surfaceContact`) and past materials that pass light. The lookup moves the pixel
+  `ProbeVisibilityNormalBias` (0.2) cells along the geometric normal for this test alone, projects its
+  offset from each tap onto the cube of that probe's neighbours, blends the four steps around it as
+  inverse distances - exact for a plane, which is why the set is 26 and not the 8 octant diagonals -
+  and weighs the tap by whether the pixel lies in front of that distance (`ProbeVisibilityWeight`,
+  0.1 cell ramp). A hidden tap keeps `ProbeVisibilityMinWeight` (1e-4), never zero, so a cell whose
+  every probe is hidden reads plain trilinear again instead of the sky: there is no snap and no
+  fallback, the two things that sank the wall snap this replaces. Graded against a 0.45 m bake of
+  `bat-min` (2.7 m base, feature placement), the faces read wrong went from 19.6 to 11.0 percent at the
+  base and from 4.28 to 2.21 percent with two levels, at the same 25.7 MB; one level with visibility
+  (4.4 MB, 4.66 percent) reads about as well as two without. A level brick copies the words of the
+  trace that verified it (`ReadProbeVolumeVisibility`). Version 3 and 4 files load with every
+  direction open, the old lookup. `BakeRequest::neighbourVisibility` / `ProbeBake --visibility 0`
+  bakes and reads without it, to compare.
 
   **The directional term (L1).** The pool carries band one as well (`.pbs` version 3), in a second 3D
   texture: RGBA8, three slabs per slotted brick, one per colour channel, packed in their own cube
@@ -1438,7 +1460,8 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   half a cell of the level that covers the surface along the geometric normal, so the trilinear
   footprint sat on the surface's side, but a face looking at a thin wall from closer than a cell then
   read only the probes behind that wall and showed one flat, bright patch. Unshifted, such a face
-  blends both sides into a gradient. It is a constant rather than a parameter because the refinement samples the
+  blends both sides into a gradient; the neighbour visibility above is what now keeps the probes
+  behind the wall out of it. It is a constant rather than a parameter because the refinement samples the
   pool through the same lookup (`SampleProbeBrickPoolCPU`) to decide where the lattice has to be
   finer, and the two must agree. The old `NormalOffset` parameter is not read; an old scene keeps it
   as custom data.
@@ -1470,8 +1493,9 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   The sparsity is in the file and in the VRAM. The bake packs its dense grid into `ProbeBrickPool`
   and a brick with no traced probe (and none dropped against geometry) gets no slot: its indirection
   entry stays zero. A cell that straddles its face into a slotted brick reads that slab through its
-  border; only a pixel with no slotted brick at any corner of its cell falls back to the sky. The bricks that do get a slot pay 20 bytes per texel for a bordered
-  10x10x10 slab (8 for the DC pool, 12 for the L1 texture), i.e. about 39 bytes per probe, and an
+  border; only a pixel with no slotted brick at any corner of its cell falls back to the sky. The bricks that do get a slot pay 36 bytes per texel for a bordered
+  10x10x10 slab (8 for the DC pool, 12 for the L1 texture, 16 for the visibility), i.e. about 70 bytes
+  per probe, and an
   empty brick is free, which is what keeps a volume affordable: most of a box is air. The
   border still carries the untraced neighbour's filled value, so dropping an air brick opens no seam;
   it only stops paying for light nothing samples. The running time cost is comparable: eight
@@ -1629,9 +1653,12 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   `Texture::GetGpuDataSize` and the VRAM accounting multiply by it, GL creates a `GL_TEXTURE_3D` and
   uploads the volume in one `glTexSubImage3D`, Vulkan allocates a `VK_IMAGE_TYPE_3D` image with a 3D
   view and copies the volume in one region, and a shader declares the sampler as
-  `viewType = "3d"` so an unbound slot falls back to the 3D dummy. The probe pool and its indirection
-  are the two users, and the sampler is nearest there because both hold packed indices, not filtered
-  colour.
+  `viewType = "3d"` so an unbound slot falls back to the 3D dummy. The probe pool, its L1 texture,
+  its indirection and its visibility texture are the users, and the sampler is nearest there because
+  they hold packed indices and bits, not filtered colour. The visibility texture is the one integer
+  format in the engine: `GraphicTypes::FormatRGBA32UI` with `FormatRGBAInteger` / `TypeUnsignedInt`
+  for the upload (appended at the end of the enum, since the GL backend maps it through a table
+  indexed by value), read through a `usampler3D` with `texelFetch`, which GL ES 3.0 and WebGL 2 have.
 
   The other direction, writing a container, is `TextureCompression.h`: Import and the pack step encode
   through it. It compiles on desktop only - Web and Android link `TextureCompressionStub.cpp` instead,

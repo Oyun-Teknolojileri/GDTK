@@ -114,6 +114,13 @@ namespace ToolKit
       ProbeLeakParams leak;
 
       /**
+       * Whether the bake casts the 26 direction neighbour visibility the shader weighs its taps with
+       * (ProbeVolumeData::visibility). Off writes every direction open, the plain trilinear lookup:
+       * there to measure what the visibility buys (ProbeBake --visibility 0).
+       */
+      bool neighbourVisibility              = true;
+
+      /**
        * Whether the trace reports its progress and counts in the log. The refinement traces a small
        * grid per region it considers, hundreds of them, and turns it off for those.
        */

@@ -117,6 +117,12 @@ namespace ToolKit
       m_l1Texture = nullptr;
     }
 
+    if (m_visibilityTexture != nullptr)
+    {
+      m_visibilityTexture->UnInit();
+      m_visibilityTexture = nullptr;
+    }
+
     m_texturesValid = false;
   }
 
@@ -457,7 +463,8 @@ namespace ToolKit
 
   bool LightProbeVolumeComponent::EnsureShaderTextures()
   {
-    if (m_texturesValid && m_poolTexture != nullptr && m_indirectionTexture != nullptr && m_l1Texture != nullptr)
+    if (m_texturesValid && m_poolTexture != nullptr && m_indirectionTexture != nullptr && m_l1Texture != nullptr &&
+        m_visibilityTexture != nullptr)
     {
       return true;
     }
@@ -588,17 +595,47 @@ namespace ToolKit
 
     l1Texture->Init((void*) bricks.l1.data());
 
+    // The neighbour visibility: RGBA32UI laid out like the pool, read with texelFetch through a
+    // usampler3D. A pool that carries none (built in memory without it) uploads every direction open,
+    // which reads as the plain trilinear lookup.
+    TextureSettings visibilitySettings = poolSettings;
+    visibilitySettings.InternalFormat  = GraphicTypes::FormatRGBA32UI;
+    visibilitySettings.Format          = GraphicTypes::FormatRGBAInteger;
+    visibilitySettings.Type            = GraphicTypes::TypeUnsignedInt;
+
+    std::vector<uint> openVisibility;
+    const uint* visibilityData = bricks.visibility.data();
+    if (bricks.visibility.size() != bricks.PoolTexels() * ProbeBrickPool::VisibilityWords)
+    {
+      openVisibility.assign(bricks.PoolTexels() * ProbeBrickPool::VisibilityWords, ProbeVisibilityOpenWord);
+      visibilityData = openVisibility.data();
+    }
+
+    DataTexturePtr visibilityTexture =
+        MakeNewPtr<DataTexture>((int) poolSize.x, (int) poolSize.y, visibilitySettings, "ProbeVisibility");
+    if (visibilityTexture == nullptr)
+    {
+      poolTexture->UnInit();
+      slotTexture->UnInit();
+      l1Texture->UnInit();
+      return false;
+    }
+
+    visibilityTexture->Init((void*) visibilityData);
+
     m_poolTexture        = poolTexture;
     m_indirectionTexture = slotTexture;
     m_l1Texture          = l1Texture;
+    m_visibilityTexture  = visibilityTexture;
     m_texturesValid      = true;
 
     // Log() rather than TK_LOG: this line is how a device build proves the 3D upload happened, so
     // it has to reach Log.txt and not only the editor console.
     GetLogger()->Log(
         LogType::Memo,
-        "Light probe volume: uploaded %zu of %zu bricks and %zu level bricks as a %ux%ux%u RGBA16F pool, a "
-        "%ux%ux%u RGBA8 L1 texture and a %ux%ux%u R32F indirection (%.1f MB).",
+        "Light probe volume: uploaded %zu of %zu bricks and %zu level bricks as a %ux%ux%u RGBA16F pool with an "
+        "RGBA32UI visibility texture of the same size, a %ux%ux%u RGBA8 L1 texture and a %ux%ux%u R32F "
+        "indirection (%.1f MB).",
         bricks.SlottedBrickCount(),
         bricks.BrickCount(),
         bricks.UsedSlotCount() - bricks.SlottedBrickCount(),

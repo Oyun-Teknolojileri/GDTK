@@ -85,7 +85,10 @@ namespace ToolKit
       GL_TEXTURE_2D,              // Target2D
       GL_TEXTURE_CUBE_MAP,        // TargetCubeMap
       GL_TEXTURE_2D_ARRAY,        // Target2DArray
-      GL_TEXTURE_3D               // Target3D
+      GL_TEXTURE_3D,              // Target3D
+      GL_RGBA32UI,                // FormatRGBA32UI
+      GL_RGBA_INTEGER,            // FormatRGBAInteger
+      GL_UNSIGNED_INT             // TypeUnsignedInt
     };
     // clang-format on
     return table[(int) t];

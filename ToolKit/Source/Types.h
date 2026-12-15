@@ -388,7 +388,12 @@ namespace ToolKit
     Target2D,
     TargetCubeMap,
     Target2DArray,
-    Target3D
+    Target3D,
+    // Integer textures, read with texelFetch through a usampler and never filtered. Appended at the
+    // end because the GL backend maps this enum through a table indexed by its value.
+    FormatRGBA32UI,    //!< Internal format: four 32 bit unsigned integers.
+    FormatRGBAInteger, //!< Pixel format of an integer upload (GL_RGBA_INTEGER).
+    TypeUnsignedInt    //!< Channel type of an integer upload.
   };
 
   /** MSAA sample count. Values represent actual sample counts used by the GPU. */
@@ -429,6 +434,7 @@ namespace ToolKit
       case GraphicTypes::FormatRGB32F:
         return 12;
       case GraphicTypes::FormatRGBA32F:
+      case GraphicTypes::FormatRGBA32UI:
         return 16;
       default:
         assert(false && "Unsupported pixel format");

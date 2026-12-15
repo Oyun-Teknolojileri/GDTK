@@ -1432,17 +1432,20 @@ namespace ToolKit
       const int poolSlot            = m_currentProgram->GetTextureSlot("s_probePool");
       const int indirectionSlot     = m_currentProgram->GetTextureSlot("s_probeIndirection");
       const int l1Slot              = m_currentProgram->GetTextureSlot("s_probeL1");
+      const int visibilitySlot      = m_currentProgram->GetTextureSlot("s_probeVisibility");
       DataTexturePtr poolTexture    = probeComp->GetPoolTexture();
       DataTexturePtr indirectionTex = probeComp->GetIndirectionTexture();
       DataTexturePtr l1Texture      = probeComp->GetL1Texture();
+      DataTexturePtr visibilityTex  = probeComp->GetVisibilityTexture();
 
-      if (poolSlot != -1 && indirectionSlot != -1 && l1Slot != -1 && poolTexture != nullptr &&
-          indirectionTex != nullptr && l1Texture != nullptr)
+      if (poolSlot != -1 && indirectionSlot != -1 && l1Slot != -1 && visibilitySlot != -1 && poolTexture != nullptr &&
+          indirectionTex != nullptr && l1Texture != nullptr && visibilityTex != nullptr)
       {
         // Pool first, then the table that addresses it: a frame that reads the indirection with a
         // new slot list must already have the bricks those slots name.
         SetTexture((ubyte) poolSlot, poolTexture);
         SetTexture((ubyte) l1Slot, l1Texture);
+        SetTexture((ubyte) visibilitySlot, visibilityTex);
         SetTexture((ubyte) indirectionSlot, indirectionTex);
 
         const ProbeBrickPool& bricks = probeComp->GetBrickPool();
@@ -1642,6 +1645,35 @@ namespace ToolKit
     if (viewType == ShaderResource::ViewType::TexCube)
     {
       return nullptr;
+    }
+
+    // An unsigned integer sampler needs an unsigned integer texture behind it: WebGL 2 refuses a
+    // draw whose usampler3D unit holds a float or normalized texture, even one it never reads.
+    if (viewType == ShaderResource::ViewType::Tex3DUint)
+    {
+      if (m_defaultTex3DUint == nullptr)
+      {
+        uint pixel[4] = {0, 0, 0, 0};
+
+        TextureSettings settings;
+        settings.Target         = GraphicTypes::Target3D;
+        settings.WarpS          = GraphicTypes::UVClampToEdge;
+        settings.WarpT          = GraphicTypes::UVClampToEdge;
+        settings.WarpR          = GraphicTypes::UVClampToEdge;
+        settings.MinFilter      = GraphicTypes::SampleNearest;
+        settings.MagFilter      = GraphicTypes::SampleNearest;
+        settings.InternalFormat = GraphicTypes::FormatRGBA32UI;
+        settings.Format         = GraphicTypes::FormatRGBAInteger;
+        settings.Type           = GraphicTypes::TypeUnsignedInt;
+        settings.Depth          = 1;
+
+        DataTexturePtr tex      = MakeNewPtr<DataTexture>();
+        tex->NativeConstruct(1, 1, settings, "DefaultZero3DUint");
+        tex->Init(pixel);
+        m_defaultTex3DUint = tex;
+      }
+
+      return m_defaultTex3DUint;
     }
 
     const bool is3D    = viewType == ShaderResource::ViewType::Tex3D;

@@ -40,6 +40,7 @@ namespace ToolKit
       Tex2DArray, //!< sampler2DArray
       TexCube,    //!< samplerCube
       Tex3D,      //!< sampler3D
+      Tex3DUint,  //!< usampler3D: an unbound slot needs an unsigned integer stand-in, WebGL refuses a float one.
     };
 
     Type type         = Type::Texture;

@@ -32,8 +32,13 @@
  * EncodeProbeL1). The shader evaluates E / pi = DC * (1 + 2 * dot(s, n)) per channel. Without it
  * a probe touching a surface reads the surface itself in half its sphere and comes out darker
  * than the room; with it the surface's normal weights the side the light comes from. It is a
- * single sampler because the default fragment shader has only two free sampler slots on a 16 unit
- * device.
+ * single sampler because a 16 sampler device leaves the default fragment shader no room for three.
+ *
+ * Visibility travels in a third texture, RGBA32UI, laid out exactly like the pool (same slab, same texel):
+ * for each of a probe's 26 lattice neighbours, how far along the step to it the first surface is, in
+ * 4 bits (see ProbeVisibilityWeight). The lookup weighs each tap by whether the pixel is in front of
+ * the geometry its probe sees in that direction, so a wall thinner than a cell stops the light
+ * without the lattice having to be refined down to it.
  *
  * The indirection table is one R32F texel per brick cell, slot zero meaning "no brick". It is a
  * separate texture rather than another pool layer: a half float cannot hold a slot number above
@@ -74,9 +79,10 @@ namespace ToolKit
   {
     /**
      * Bump when the binary layout of `SaveProbeBrickPool` changes. 3 added the L1 texture, 4 the
-     * refinement levels. Version 3 files still load, as pools without levels.
+     * refinement levels, 5 the visibility texture. Version 3 files still load, as pools without
+     * levels; version 3 and 4 files load with every direction open (ProbeVisibilityOpenWord).
      */
-    static constexpr uint CurrentVersion = 4;
+    static constexpr uint CurrentVersion  = 5;
 
     /** Children per axis a brick splits into at each level. The shader has the same constant. */
     static constexpr uint LevelSplit     = 3;
@@ -97,6 +103,9 @@ namespace ToolKit
     static constexpr uint SlotNone       = 0;
     /** L1 slabs per slotted brick: one per colour channel, red first. */
     static constexpr uint L1Channels     = 3;
+
+    /** 32 bit words of visibility per probe: 26 directions of 4 bits, the last 24 bits unused. */
+    static constexpr uint VisibilityWords = 4;
 
     uint version                         = CurrentVersion;
 
@@ -139,6 +148,13 @@ namespace ToolKit
     std::vector<ubyte> l1;
 
     /**
+     * RGBA32UI texels of the visibility texture, laid out like `pool` (same grid, same slab
+     * origins): VisibilityWords per texel, the 26 neighbour distances of the probe as 4 bit codes
+     * (see EncodeProbeVisibility). Size is `PoolTexels() * VisibilityWords`.
+     */
+    std::vector<uint> visibility;
+
+    /**
      * Per base brick, in the order of `indirection`: 0 when the brick is not refined, otherwise
      * `offset * 4 + depth`, with `offset` the brick's sub table in `refinedTable` and `depth` the
      * deepest level in it (1..MaxLevels). Empty when the pool has no levels.
@@ -165,8 +181,11 @@ namespace ToolKit
 
     size_t L1Texels() const { return (size_t) l1Grid.x * l1Grid.y * l1Grid.z * SlabSize * SlabSize * SlabSize; }
 
-    /** GPU bytes of the probe data: the RGBA16F pool and the RGBA8 L1 texture. */
-    size_t PoolBytes() const { return PoolTexels() * 4 * sizeof(uint16) + L1Texels() * 4; }
+    /** GPU bytes of the probe data: the RGBA16F pool, the RGBA8 L1 and the RGBA32UI visibility texture. */
+    size_t PoolBytes() const
+    {
+      return PoolTexels() * (4 * sizeof(uint16) + VisibilityWords * sizeof(uint)) + L1Texels() * 4;
+    }
 
     /** Texels along each axis of the L1 3D texture. */
     UVec3 L1TextureSize() const { return UVec3(l1Grid.x * SlabSize, l1Grid.y * SlabSize, l1Grid.z * SlabSize); }
@@ -177,7 +196,7 @@ namespace ToolKit
     size_t StoredBytes() const
     {
       return (indirection.size() + refinedOf.size() + refinedTable.size()) * sizeof(uint) +
-             pool.size() * sizeof(uint16) + l1.size();
+             pool.size() * sizeof(uint16) + l1.size() + visibility.size() * sizeof(uint);
     }
 
     /** Slots the pool uses, base and levels: the highest slot any table names. */
@@ -239,6 +258,80 @@ namespace ToolKit
   /** Whether a pool alpha value belongs to a probe that carries a value. */
   TK_API bool ProbeAlphaCovered(uint16 alpha);
 
+  // Neighbour visibility
+  //////////////////////////////////////////
+
+  /**
+   * Directions a probe records the distance to geometry in: the step to each of its 26 lattice
+   * neighbours (6 faces, 12 edges, 8 corners).
+   *
+   * Why these 26 and not 8. A pixel in a cell lies in one octant of each corner probe. Projected
+   * onto the unit cube around the probe (lattice units, Chebyshev norm), it falls on one face of
+   * that octant, and the face is spanned by four of the steps: the axis, two face diagonals and the
+   * body diagonal. For a plane in front of the probe, the inverse hit distance along a cube point d
+   * is n.d / h, linear in d, so a bilinear blend of the four inverse distances is exact for any
+   * wall or floor; one value per octant could only kill a probe beside a floor or miss a wall.
+   */
+  constexpr uint ProbeVisibilityDirections  = 26;
+
+  /** Distance steps of a direction: codes 0..14 are a hit, ProbeVisibilityOpen is no hit within the step. */
+  constexpr uint ProbeVisibilitySteps       = 15;
+
+  /** The code of a direction in which nothing stands before the neighbour. */
+  constexpr uint ProbeVisibilityOpen        = 15;
+
+  /** A word with every direction open: what an older pool without visibility reads as. */
+  constexpr uint ProbeVisibilityOpenWord    = 0xffffffffu;
+
+  /**
+   * How far the visibility test moves the pixel along its geometric normal, in cells of the level
+   * that covers it. A surface lies exactly where its own probes' rays stop, so without it the
+   * pixel sits on the boundary; the shift puts the face a probe sees in front of the probe, and the
+   * back of a thin wall behind it. Only the test moves: the trilinear lookup still reads the probes
+   * around the surface point itself (see ProbeNormalOffset for what moving the lookup did).
+   */
+  constexpr float ProbeVisibilityNormalBias = 0.2f;
+
+  /** Width, in cells, of the ramp from a visible to a hidden tap around the hit distance. */
+  constexpr float ProbeVisibilityBand       = 0.1f;
+
+  /**
+   * Weight a hidden tap keeps. Never zero, so a cell whose every probe is hidden reads plain
+   * trilinear again - what the lookup did before visibility - instead of handing the pixel to the
+   * sky, which is what the old wall snap's empty sums did.
+   */
+  constexpr float ProbeVisibilityMinWeight  = 1.0e-4f;
+
+  /** The direction index, 0..25, of a step to a neighbour; each component -1, 0 or 1, not all zero. */
+  TK_API uint ProbeVisibilityDirection(const glm::ivec3& step);
+
+  /** The step a direction index stands for. */
+  TK_API glm::ivec3 ProbeVisibilityStep(uint direction);
+
+  /**
+   * The 4 bit code of a hit at `fraction` of the step to the neighbour: floor(fraction * 15),
+   * ProbeVisibilityOpen at 1 or beyond (nothing before the neighbour).
+   */
+  TK_API uint EncodeProbeVisibility(float fraction);
+
+  /** One direction's code out of a probe's words. */
+  TK_API uint ProbeVisibilityCode(const uint words[ProbeBrickPool::VisibilityWords], uint direction);
+
+  /** Writes one direction's code into a probe's words. */
+  TK_API void SetProbeVisibilityCode(uint words[ProbeBrickPool::VisibilityWords], uint direction, uint code);
+
+  /**
+   * How much a probe sees of a point, 0..1, from the probe's visibility words.
+   *
+   * @param offset The point minus the probe, in lattice cells of the probe's level. The caller
+   *               already moved the point ProbeVisibilityNormalBias cells along its normal.
+   * The offset is projected onto the cube of the probe's neighbours, the four steps around that
+   * point are blended bilinearly as inverse distances (exact for a plane), and the point is hidden
+   * when it is farther than that distance, with a ProbeVisibilityBand ramp. probeGI.shader does the
+   * same arithmetic.
+   */
+  TK_API float ProbeVisibilityWeight(const uint words[ProbeBrickPool::VisibilityWords], const Vec3& offset);
+
   /**
    * Reads one probe's value out of the pool, following the indirection and the slab border.
    * @return Whether the probe's brick holds a slot. `coverage` says whether the probe carries a
@@ -280,6 +373,14 @@ namespace ToolKit
                                     uint16 texel[4],
                                     ubyte l1[ProbeBrickPool::L1Channels][4]);
 
+  /**
+   * One probe's visibility words straight from a dense bake grid, clamped to it like
+   * ReadProbeVolumeTexels; every direction open when the grid carries no visibility.
+   */
+  TK_API void ReadProbeVolumeVisibility(const ProbeVolumeData& data,
+                                        const glm::ivec3& probe,
+                                        uint words[ProbeBrickPool::VisibilityWords]);
+
   /** A level brick the pool holds: its table value (slot + 1), level and place on that level's lattice. */
   struct ProbeLevelBrickRef
   {
@@ -310,6 +411,8 @@ namespace ToolKit
     std::vector<uint16> texels;
     /** L1Channels slabs of SlabSize^3 RGBA8 texels, red first. */
     std::vector<ubyte> l1;
+    /** SlabSize^3 texels of VisibilityWords each, z, y, x order. Empty reads as every direction open. */
+    std::vector<uint> visibility;
   };
 
   /**
@@ -342,7 +445,7 @@ namespace ToolKit
    */
   constexpr size_t MaxBakeProbes = (size_t) 1 << 24;
 
-  /** Bytes the pool and L1 textures take for this many slotted bricks, packing included. */
+  /** Bytes the pool, L1 and visibility textures take for this many slotted bricks, packing included. */
   TK_API size_t ProbeBrickPoolBytes(size_t slottedBricks);
 
   /**
@@ -405,6 +508,8 @@ namespace ToolKit
     /** World positions of the lattice probes, not of the positions a relocated probe was traced at. */
     Vec3 positions[MaxTaps];
     float weights[MaxTaps];
+    /** What the neighbour visibility made of each tap, 0..1, already folded into `weights`. */
+    float visibility[MaxTaps];
   };
 
   /**
@@ -420,12 +525,15 @@ namespace ToolKit
    * @param directional How much of the L1 term applies, the shader's probeParams.w: 0 is the DC
    *                    term alone. geoNormal stands in for the shading normal, there is no normal map.
    * @param tapsOut When not null, the probes the lookup read and their weights.
+   * @param visibility Whether the taps are weighted by the neighbour visibility, as the shader
+   *                   does; false reads plain trilinear, there to compare.
    */
   TK_API Vec3 SampleProbeBrickPoolCPU(const ProbeBrickPool& pool,
                                       const Vec3& worldPos,
                                       const Vec3& geoNormal,
                                       float* weightOut         = nullptr,
                                       float directional        = 1.0f,
-                                      ProbeSampleTaps* tapsOut = nullptr);
+                                      ProbeSampleTaps* tapsOut = nullptr,
+                                      bool visibility          = true);
 
 } // namespace ToolKit

@@ -293,7 +293,7 @@ namespace ToolKit
     const size_t slabTexels = (size_t) ProbeBrickPool::SlabSize * ProbeBrickPool::SlabSize * ProbeBrickPool::SlabSize;
     const size_t texels     = (size_t) grid.x * grid.y * grid.z * slabTexels;
     const size_t l1Texels   = (size_t) l1Grid.x * l1Grid.y * l1Grid.z * slabTexels;
-    return texels * 4 * sizeof(uint16) + l1Texels * 4;
+    return texels * (4 * sizeof(uint16) + ProbeBrickPool::VisibilityWords * sizeof(uint)) + l1Texels * 4;
   }
 
   size_t ProbeBrickPoolBricksWithin(size_t budgetBytes)
@@ -430,6 +430,91 @@ namespace ToolKit
   float DecodeProbeL1(ubyte value) { return ((float) value - 128.0f) / 127.0f; }
 
   bool ProbeAlphaCovered(uint16 alpha) { return (alpha & 0x8000u) == 0 && (alpha & 0x7fffu) != 0; }
+
+  uint ProbeVisibilityDirection(const glm::ivec3& step)
+  {
+    // The 27 steps of a 3x3x3 block in x, y, z order, the centre (13) left out.
+    const uint index = (uint) ((step.x + 1) + 3 * (step.y + 1) + 9 * (step.z + 1));
+    return index > 13u ? index - 1u : index;
+  }
+
+  glm::ivec3 ProbeVisibilityStep(uint direction)
+  {
+    const int index = (int) (direction >= 13u ? direction + 1u : direction);
+    return glm::ivec3(index % 3 - 1, (index / 3) % 3 - 1, index / 9 - 1);
+  }
+
+  uint EncodeProbeVisibility(float fraction)
+  {
+    // NaN and anything at or past the neighbour read as open.
+    if (!(fraction < 1.0f))
+    {
+      return ProbeVisibilityOpen;
+    }
+
+    const int code = (int) std::floor(glm::max(fraction, 0.0f) * (float) ProbeVisibilitySteps);
+    return (uint) glm::clamp(code, 0, (int) ProbeVisibilitySteps - 1);
+  }
+
+  uint ProbeVisibilityCode(const uint words[ProbeBrickPool::VisibilityWords], uint direction)
+  {
+    return (words[direction >> 3u] >> ((direction & 7u) * 4u)) & 15u;
+  }
+
+  void SetProbeVisibilityCode(uint words[ProbeBrickPool::VisibilityWords], uint direction, uint code)
+  {
+    const uint shift       = (direction & 7u) * 4u;
+    words[direction >> 3u] = (words[direction >> 3u] & ~(15u << shift)) | ((code & 15u) << shift);
+  }
+
+  namespace
+  {
+    /**
+     * Inverse hit distance of a code, in steps: a hit is read at the middle of its 1/15 bin, and an
+     * open direction is zero (a hit infinitely far away), which is what blends right with a plane
+     * that only some of the four steps reach.
+     */
+    float ProbeVisibilityInverse(uint code)
+    {
+      return code >= ProbeVisibilityOpen ? 0.0f : (float) ProbeVisibilitySteps / ((float) code + 0.5f);
+    }
+  } // namespace
+
+  float ProbeVisibilityWeight(const uint words[ProbeBrickPool::VisibilityWords], const Vec3& offset)
+  {
+    const Vec3 a       = glm::abs(offset);
+    const float extent = glm::max(a.x, glm::max(a.y, a.z));
+    if (extent <= 1.0e-5f)
+    {
+      return 1.0f;
+    }
+
+    // The cube face the point projects onto, and its place on that face in the octant: u and v run
+    // 0..1 from the axis step to the diagonal ones.
+    const int major = (a.x >= a.y && a.x >= a.z) ? 0 : (a.y >= a.z ? 1 : 2);
+    const int i     = (major + 1) % 3;
+    const int j     = (major + 2) % 3;
+    const glm::ivec3 sign(offset.x < 0.0f ? -1 : 1, offset.y < 0.0f ? -1 : 1, offset.z < 0.0f ? -1 : 1);
+
+    glm::ivec3 axis(0), stepI(0), stepJ(0);
+    axis[major]      = sign[major];
+    stepI[i]         = sign[i];
+    stepJ[j]         = sign[j];
+
+    const float u    = a[i] / extent;
+    const float v    = a[j] / extent;
+
+    const auto invOf = [&](const glm::ivec3& step)
+    { return ProbeVisibilityInverse(ProbeVisibilityCode(words, ProbeVisibilityDirection(step))); };
+
+    const float inv = glm::mix(glm::mix(invOf(axis), invOf(axis + stepI), u),
+                               glm::mix(invOf(axis + stepJ), invOf(axis + stepI + stepJ), u),
+                               v);
+
+    // Both distances are in steps along the same cube point, so they compare directly.
+    const float hit = inv > 1.0e-6f ? 1.0f / inv : 1.0e6f;
+    return glm::clamp((hit - extent) / ProbeVisibilityBand + 0.5f, 0.0f, 1.0f);
+  }
 
   bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool, const UVec3& probe, Vec3& dc, bool& coverage)
   {
@@ -628,6 +713,30 @@ namespace ToolKit
       l1[channel][0]    = EncodeProbeL1(coefficients[3 * 3] * scale);
       l1[channel][1]    = EncodeProbeL1(coefficients[1 * 3] * scale);
       l1[channel][2]    = EncodeProbeL1(coefficients[2 * 3] * scale);
+    }
+  }
+
+  void ReadProbeVolumeVisibility(const ProbeVolumeData& data,
+                                 const glm::ivec3& probe,
+                                 uint words[ProbeBrickPool::VisibilityWords])
+  {
+    for (uint w = 0; w < ProbeBrickPool::VisibilityWords; ++w)
+    {
+      words[w] = ProbeVisibilityOpenWord;
+    }
+
+    const size_t probeCount = data.ProbeCount();
+    if (probeCount == 0 || data.visibility.size() != probeCount * ProbeBrickPool::VisibilityWords)
+    {
+      return;
+    }
+
+    const UVec3 resolution   = data.resolution;
+    const glm::ivec3 clamped = glm::clamp(probe, glm::ivec3(0), glm::ivec3(resolution) - 1);
+    const size_t index       = ((size_t) clamped.z * resolution.y + (uint) clamped.y) * resolution.x + (uint) clamped.x;
+    for (uint w = 0; w < ProbeBrickPool::VisibilityWords; ++w)
+    {
+      words[w] = data.visibility[index * ProbeBrickPool::VisibilityWords + w];
     }
   }
 
@@ -1115,7 +1224,8 @@ namespace ToolKit
         return false;
       }
 
-      if (brick.texels.size() != SlabTexels * 4 || brick.l1.size() != SlabTexels * 4 * ProbeBrickPool::L1Channels)
+      if (brick.texels.size() != SlabTexels * 4 || brick.l1.size() != SlabTexels * 4 * ProbeBrickPool::L1Channels ||
+          (!brick.visibility.empty() && brick.visibility.size() != SlabTexels * ProbeBrickPool::VisibilityWords))
       {
         error = "A brick's slab has the wrong size.";
         return false;
@@ -1157,6 +1267,9 @@ namespace ToolKit
 
     std::vector<uint16> newPool((size_t) poolSize.x * poolSize.y * poolSize.z * 4, 0);
     std::vector<ubyte> newL1((size_t) l1Size.x * l1Size.y * l1Size.z * 4, 128);
+    std::vector<uint> newVisibility((size_t) poolSize.x * poolSize.y * poolSize.z * ProbeBrickPool::VisibilityWords,
+                                    ProbeVisibilityOpenWord);
+    const bool oldVisibility = pool.visibility.size() == pool.PoolTexels() * ProbeBrickPool::VisibilityWords;
 
     const UVec3 oldPoolSize = pool.PoolTextureSize();
     const UVec3 oldL1Size   = pool.L1TextureSize();
@@ -1169,6 +1282,16 @@ namespace ToolKit
           newPool,
           poolSize,
           SlabOrigin(poolGrid, slot));
+
+      if (oldVisibility)
+      {
+        CopySlab(
+            pool.visibility,
+            [&](const glm::ivec3& t) { return TexelIndex(oldPoolSize, from + t); },
+            newVisibility,
+            poolSize,
+            SlabOrigin(poolGrid, slot));
+      }
 
       for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
       {
@@ -1192,6 +1315,10 @@ namespace ToolKit
     {
       const size_t slot = baseSlots + index;
       CopySlab(bricks[index].texels, slabIndex, newPool, poolSize, SlabOrigin(poolGrid, slot));
+      if (!bricks[index].visibility.empty())
+      {
+        CopySlab(bricks[index].visibility, slabIndex, newVisibility, poolSize, SlabOrigin(poolGrid, slot));
+      }
       for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
       {
         const size_t channelOffset = SlabTexels * channel;
@@ -1261,6 +1388,7 @@ namespace ToolKit
     pool.l1Grid     = l1Grid;
     pool.pool       = std::move(newPool);
     pool.l1         = std::move(newL1);
+    pool.visibility = std::move(newVisibility);
     pool.levelCount = levelCount;
 
     LevelStitcher(pool, bricks, baseSlots).Run();
@@ -1443,8 +1571,10 @@ namespace ToolKit
     out.pool.assign(out.PoolTexels() * 4, 0);
     out.l1Grid = PackProbeBrickPoolGrid(slotted * ProbeBrickPool::L1Channels);
     out.l1.assign(out.L1Texels() * 4, 128);
+    out.visibility.assign(out.PoolTexels() * ProbeBrickPool::VisibilityWords, ProbeVisibilityOpenWord);
     const UVec3 l1TextureSize   = out.L1TextureSize();
     const bool hasL1            = data.CoefficientCount() >= 4;
+    const bool hasVisibility    = data.visibility.size() == probeCount * ProbeBrickPool::VisibilityWords;
 
     const UVec3 poolTextureSize = out.PoolTextureSize();
     const glm::ivec3 probeGrid((int) resolution.x, (int) resolution.y, (int) resolution.z);
@@ -1494,6 +1624,18 @@ namespace ToolKit
                 const glm::ivec3 texel = origin + glm::ivec3((int) sx, (int) sy, (int) sz);
                 WritePoolTexel(out.pool, poolTextureSize, texel, dc, coverage);
 
+                // Visibility is the clamped probe's own: a border texel at the volume edge stands for
+                // the edge probe, and the lookup measures its offset from that probe too.
+                if (hasVisibility)
+                {
+                  const size_t to   = TexelIndex(poolTextureSize, texel) * ProbeBrickPool::VisibilityWords;
+                  const size_t from = probe * ProbeBrickPool::VisibilityWords;
+                  for (uint w = 0; w < ProbeBrickPool::VisibilityWords; ++w)
+                  {
+                    out.visibility[to + w] = data.visibility[from + w];
+                  }
+                }
+
                 // L1 over DC per channel, in the basis order y, z, x stored as x, y, z. A probe with
                 // no light keeps the neutral 128 the texture was cleared to.
                 for (uint channel = 0; channel < ProbeBrickPool::L1Channels && hasL1; ++channel)
@@ -1528,6 +1670,7 @@ namespace ToolKit
     if (pool.probeGrid.x == 0 || pool.brickGrid.x == 0 || pool.PoolTexels() == 0 ||
         pool.indirection.size() != pool.BrickCount() || pool.pool.size() != pool.PoolTexels() * 4 ||
         pool.l1.size() != pool.L1Texels() * 4 ||
+        (!pool.visibility.empty() && pool.visibility.size() != pool.PoolTexels() * ProbeBrickPool::VisibilityWords) ||
         (!pool.refinedOf.empty() && pool.refinedOf.size() != pool.BrickCount()))
     {
       PoolError("Probe brick pool: refusing to write '%s', the pool is inconsistent.", path.c_str());
@@ -1594,6 +1737,21 @@ namespace ToolKit
     WritePod(stream, tableCount);
     stream.write(reinterpret_cast<const char*>(pool.refinedTable.data()),
                  (std::streamsize) (pool.refinedTable.size() * sizeof(uint)));
+
+    // Version 5: the visibility words, laid out like the pool. A pool built without them writes
+    // every direction open, so the file always carries the texture the shader binds.
+    const uint64 visibilityCount = (uint64) pool.PoolTexels() * ProbeBrickPool::VisibilityWords;
+    WritePod(stream, visibilityCount);
+    if (pool.visibility.empty())
+    {
+      const std::vector<uint> open((size_t) visibilityCount, ProbeVisibilityOpenWord);
+      stream.write(reinterpret_cast<const char*>(open.data()), (std::streamsize) (open.size() * sizeof(uint)));
+    }
+    else
+    {
+      stream.write(reinterpret_cast<const char*>(pool.visibility.data()),
+                   (std::streamsize) (pool.visibility.size() * sizeof(uint)));
+    }
 
     if (!stream.good())
     {
@@ -1848,6 +2006,30 @@ namespace ToolKit
       return false;
     }
 
+    // Version 5 carries the visibility words; an older pool reads with every direction open, which
+    // is the plain trilinear lookup it was baked for.
+    if (version >= 5)
+    {
+      uint64 visibilityCount = 0;
+      if (!reader.Pod(visibilityCount) ||
+          visibilityCount != (uint64) pool.PoolTexels() * ProbeBrickPool::VisibilityWords)
+      {
+        PoolError("Probe brick pool '%s' has a visibility block of the wrong size.", path.c_str());
+        return false;
+      }
+
+      pool.visibility.resize((size_t) visibilityCount);
+      if (!reader.Read(pool.visibility.data(), pool.visibility.size() * sizeof(uint)))
+      {
+        PoolError("Probe brick pool '%s' ended in its visibility block.", path.c_str());
+        return false;
+      }
+    }
+    else
+    {
+      pool.visibility.assign(pool.PoolTexels() * ProbeBrickPool::VisibilityWords, ProbeVisibilityOpenWord);
+    }
+
     pool.version = ProbeBrickPool::CurrentVersion;
     return true;
   }
@@ -1920,7 +2102,8 @@ namespace ToolKit
                                const Vec3& geoNormal,
                                float* weightOut,
                                float directional,
-                               ProbeSampleTaps* tapsOut)
+                               ProbeSampleTaps* tapsOut,
+                               bool visibility)
   {
     if (weightOut != nullptr)
     {
@@ -1996,8 +2179,20 @@ namespace ToolKit
     const glm::ivec3 origin     = poolBrick * (int) ProbeBrickPool::SlabSize;
     const UVec3 poolTextureSize = pool.PoolTextureSize();
 
+    // The point the visibility test measures from: the surface point, in lattice cells of the level,
+    // moved ProbeVisibilityNormalBias cells along the normal. Not clamped, so a pixel past the last
+    // probe layer keeps its true offset from the edge probe the taps clamp to.
+    const bool useVisibility =
+        visibility && pool.visibility.size() == pool.PoolTexels() * ProbeBrickPool::VisibilityWords;
+    Vec3 nCell              = nLocal * grid / size;
+    const float nCellLength = glm::length(nCell);
+    nCell                   = nCellLength > 1.0e-6f ? nCell / nCellLength : Vec3(0.0f);
+    const Vec3 qVisibility  = (local - pool.boxMin) / size * grid - Vec3(0.5f) + nCell * ProbeVisibilityNormalBias;
+
     // Trilinear over the eight corners, dropping the probes that carry no value and renormalising
-    // what is left, so an empty probe acts as an absent one rather than as a black one.
+    // what is left, so an empty probe acts as an absent one rather than as a black one. Each tap is
+    // weighted by how much its probe sees of the surface, never below ProbeVisibilityMinWeight, so
+    // a cell whose every probe is hidden still reads plain trilinear rather than the sky.
     Vec3 sum(0.0f);
     float weightSum = 0.0f;
     for (int i = 0; i < 8; ++i)
@@ -2021,14 +2216,23 @@ namespace ToolKit
         continue;
       }
 
-      sum       += tap * ProbeL1Factor(pool, slotIndex, rel, geoNormal, directional) * trilinear;
-      weightSum += trilinear;
+      float seen = 1.0f;
+      if (useVisibility)
+      {
+        const size_t index = TexelIndex(poolTextureSize, origin + rel) * ProbeBrickPool::VisibilityWords;
+        seen               = ProbeVisibilityWeight(&pool.visibility[index], qVisibility - Vec3(probe));
+      }
+
+      const float tapWeight  = trilinear * glm::max(seen, ProbeVisibilityMinWeight);
+      sum                   += tap * ProbeL1Factor(pool, slotIndex, rel, geoNormal, directional) * tapWeight;
+      weightSum             += tapWeight;
 
       if (tapsOut != nullptr && tapsOut->count < ProbeSampleTaps::MaxTaps)
       {
-        const Vec3 probeLocal              = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
-        tapsOut->positions[tapsOut->count] = Vec3(pool.transform * Vec4(probeLocal, 1.0f));
-        tapsOut->weights[tapsOut->count]   = trilinear;
+        const Vec3 probeLocal               = pool.boxMin + (Vec3(probe) + Vec3(0.5f)) / grid * size;
+        tapsOut->positions[tapsOut->count]  = Vec3(pool.transform * Vec4(probeLocal, 1.0f));
+        tapsOut->weights[tapsOut->count]    = tapWeight;
+        tapsOut->visibility[tapsOut->count] = seen;
         ++tapsOut->count;
       }
     }

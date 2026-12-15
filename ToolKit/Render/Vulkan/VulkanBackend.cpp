@@ -3079,11 +3079,16 @@ namespace ToolKit
         else
         {
           // Declared-but-unbound slot — dummy fallback matching shader's declared ViewType.
-          const VulkanTexture* dummy = (res.viewType == ShaderResource::ViewType::TexCube) ? m_dummyCubeTexture.get()
-                                       : (res.viewType == ShaderResource::ViewType::Tex2DArray)
-                                           ? m_dummy2DArrayTexture.get()
-                                       : (res.viewType == ShaderResource::ViewType::Tex3D) ? m_dummy3DTexture.get()
-                                                                                           : m_dummyTexture.get();
+          const VulkanTexture* dummy =
+              (res.viewType == ShaderResource::ViewType::TexCube)      ? m_dummyCubeTexture.get()
+              : (res.viewType == ShaderResource::ViewType::Tex2DArray) ? m_dummy2DArrayTexture.get()
+              : (res.viewType == ShaderResource::ViewType::Tex3D || res.viewType == ShaderResource::ViewType::Tex3DUint)
+                  // An unsigned 3D slot gets the float 3D dummy: the view type
+                  // matches, the sampled type does not. The shader only reads
+                  // it while a probe volume, and with it the real texture, is
+                  // bound. Not exercised: this tree builds with TK_VULKAN=OFF.
+                  ? m_dummy3DTexture.get()
+                  : m_dummyTexture.get();
           r.view                     = dummy->view;
           r.sampler                  = dummy->sampler;
         }

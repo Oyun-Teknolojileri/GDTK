@@ -45,6 +45,8 @@ namespace ToolKit
         return VK_FORMAT_R32G32B32_SFLOAT;
       case GraphicTypes::FormatRGBA32F:
         return VK_FORMAT_R32G32B32A32_SFLOAT;
+      case GraphicTypes::FormatRGBA32UI:
+        return VK_FORMAT_R32G32B32A32_UINT;
       case GraphicTypes::FormatR16SNorm:
         return VK_FORMAT_R16_SNORM;
       // D32_SFLOAT — wider support + better precision than X8_D24_UNORM_PACK32.

@@ -143,6 +143,7 @@ namespace ToolKit
         const size_t texels = (size_t) slab * slab * slab;
         out->texels.assign(texels * 4, 0);
         out->l1.assign(texels * 4 * ProbeBrickPool::L1Channels, 128);
+        out->visibility.assign(texels * ProbeBrickPool::VisibilityWords, ProbeVisibilityOpenWord);
         for (int z = 0; z < slab; ++z)
         {
           for (int y = 0; y < slab; ++y)
@@ -151,9 +152,11 @@ namespace ToolKit
             {
               uint16 texel[4];
               ubyte l1[ProbeBrickPool::L1Channels][4];
-              ReadProbeVolumeTexels(dense, first + glm::ivec3(x, y, z) - (int) ProbeBrickPool::BrickBorder, texel, l1);
+              const glm::ivec3 probe = first + glm::ivec3(x, y, z) - (int) ProbeBrickPool::BrickBorder;
+              ReadProbeVolumeTexels(dense, probe, texel, l1);
 
               const size_t at = ((size_t) z * slab + y) * slab + x;
+              ReadProbeVolumeVisibility(dense, probe, &out->visibility[at * ProbeBrickPool::VisibilityWords]);
               for (int c = 0; c < 4; ++c)
               {
                 out->texels[at * 4 + c] = texel[c];

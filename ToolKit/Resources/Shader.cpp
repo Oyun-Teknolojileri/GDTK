@@ -521,6 +521,8 @@ namespace ToolKit
             res.viewType = ShaderResource::ViewType::TexCube;
           else if (vt == "3d")
             res.viewType = ShaderResource::ViewType::Tex3D;
+          else if (vt == "3duint")
+            res.viewType = ShaderResource::ViewType::Tex3DUint;
         }
 
         m_resources.push_back(res);
@@ -583,7 +585,7 @@ namespace ToolKit
 #else
       m_source.insert(0,
                       "#version 300 es\nprecision highp sampler2D;\nprecision highp sampler2DArray;\n"
-                      "precision highp samplerCube;\nprecision highp sampler3D;\n");
+                      "precision highp samplerCube;\nprecision highp sampler3D;\nprecision highp usampler3D;\n");
 #endif
     }
 
