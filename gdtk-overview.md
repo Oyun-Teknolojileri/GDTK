@@ -1270,13 +1270,21 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   a patch on a wall is found without knowing its coordinates; `--refine <levels>` runs the varying
   density refinement (`ProbeRefine.h`; finer bricks at a third of the spacing per level, stored in
   the pool behind a two level indirection, `.pbs` version 4) after a bake, the component's
-  `RefineLevels` does the same in the editor. Placement follows Unity's APV by default
-  (`RefinePlacement::Geometry`, an exact triangle / box test keeps every child brick geometry reaches
-  into, and the kept children are traced to fill them); `--refine-placement error` keeps only the
-  children the level above reads wrong against a finer trace (tuned by `--refine-area`,
-  `--refine-share`, `--refine-weight`). Geometry placement costs surface area over the
-  finest spacing squared: the diorama at 1.2 m with two levels added 10656 bricks (210 MB) where the
-  error placement added 1166 (25 MB), so `MemoryBudget` or fewer levels bound it. The lookup reads
+  `RefineLevels` does the same in the editor. Placement is by feature size by default
+  (`RefinePlacement::Feature`): before anything is traced the whole octree is built from the geometry,
+  a child kept where its visible faces stand next to something thinner than the parent spacing - a
+  solid (ray behind the face), a sheet (nothing or a front face behind a non ground face, a sheet laid
+  on another surface within a child cell excepted), or a gap (ray in front) - over `minFeatureCells`
+  child cells (`--refine-feature`, default 1, the quality knob). A budget is spent over the whole tree
+  at once by the feature area a brick buys along a path down, not coarse level first. Open ground and
+  big solid faces stay coarse. On Lucy's Battle map (9 m base, three levels to 0.33 m, graded at
+  character height against a 0.5 m bake of the middle 300 x 300 m) it read 0.64 percent of the air
+  wrong at 60 MB where `RefinePlacement::Geometry` read 1.38, and unbounded it matched Geometry's
+  quality at 288 MB against 1430. `--refine-placement geometry` keeps every child brick geometry
+  reaches into (Unity's APV), `error` only the children the level above reads wrong against a finer
+  trace (tuned by `--refine-area`, `--refine-share`, `--refine-weight`). With a `--refine-reference`
+  the grading also reads the air above upward faces (0.5 / 1.2 / 1.8, six axes) and reports the wrong
+  share and mean |ln| error there, the measure that matters where the surfaces are lightmapped. The lookup reads
   one level per pixel with no blend between levels; `AddProbeBrickLevels` stitches them instead: where
   a finer brick meets a region a coarser level answers, its outer probe layer and border are rewritten
   with the coarser level's trilinear reading (L1 carried as DC times ratio), and a border with a brick
@@ -1344,7 +1352,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   levels get what the base left (`ProbeBrickPoolBricksWithin` turns the rest into a brick count for
   `ProbeRefineParams::maxAddedBricks`), keep the octants that read the most surface wrong (error
   placement) or hold the most surface (geometry placement) first, and
-  stop at the level that fills it; a base that fills the budget alone bakes with no level. The editor's point view reads the same pool back, so
+  stop at the level that fills it (feature placement instead picks over all levels at once, see above); a base that fills the budget alone bakes with no level. The editor's point view reads the same pool back, so
   the points that appear are the ones a slotted brick actually holds. `VisualiseProbeStatus` colours
   them by coverage instead: green for a probe that carries a value (traced or filled, the pool does
   not keep the difference) and red for one the shader drops. That is how a bake's holes read off

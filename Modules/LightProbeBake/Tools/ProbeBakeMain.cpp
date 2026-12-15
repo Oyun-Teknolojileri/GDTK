@@ -286,7 +286,7 @@ namespace ToolKit
       // The samples sit ProbeNormalOffset under the y = 3 probe plane with the normal up, so the
       // normal offset lands them on that plane and the checks see x and z addressing only.
       {
-        float weight      = 0.0f;
+        float weight        = 0.0f;
         const float onPlane = 3.5f - ProbeNormalOffset;
         const Vec3 center   = SampleProbeBrickPoolCPU(sparsePool, Vec3(4.5f, onPlane, 3.5f), Vec3(0, 1, 0), &weight);
         expectClose("probe centre tap", center.x, 4.5f * 0.282095f, 1.0e-4f);
@@ -308,7 +308,7 @@ namespace ToolKit
       // 8, whose brick has no slot, and the sample used to go to the sky with weight zero. Probe 7's
       // brick holds both taps, probe 8 through its border.
       {
-        float weight       = 0.0f;
+        float weight = 0.0f;
         const Vec3 crossed =
             SampleProbeBrickPoolCPU(sparsePool, Vec3(8.2f, 3.5f - ProbeNormalOffset, 3.5f), Vec3(0, 1, 0), &weight);
         expectClose("empty nearest brick", crossed.x, (0.3f * 7.5f + 0.7f * 8.5f) * 0.282095f, 1.0e-4f);
@@ -694,7 +694,7 @@ namespace ToolKit
       {
         ProbeBrickPool levelPool;
         String levelError;
-        bool ok = BuildProbeBrickPool(makeGrid(UVec3(8, 8, 8)), levelPool, levelError);
+        bool ok               = BuildProbeBrickPool(makeGrid(UVec3(8, 8, 8)), levelPool, levelError);
 
         const float fineScale = 100.0f;
         const float fineCell  = 1.0f / (float) ProbeBrickPool::LevelSplit;
@@ -848,10 +848,16 @@ namespace ToolKit
       printf(
           "                     Paths per probe the --refine verification traces. Default 128, 0 is as --samples.\n");
       printf("  --refine-split <n> Children per axis a brick splits into, 2 or 3. Default 3.\n");
-      printf("  --refine-placement geometry|error\n");
-      printf("                     geometry (default): keep every child a triangle reaches into, as Unity's\n");
-      printf("                     APV places bricks. error: keep the children the level above reads wrong\n");
+      printf("  --refine-placement feature|geometry|error\n");
+      printf("                     feature (default): keep the children next to a solid, sheet or gap\n");
+      printf("                     thinner than the parent spacing, decided over the whole tree before\n");
+      printf("                     anything is traced; a budget goes to the thinnest features first.\n");
+      printf("                     geometry: keep every child a triangle reaches into, as Unity's APV\n");
+      printf("                     places bricks. error: keep the children the level above reads wrong\n");
       printf("                     against a finer trace; the area / share / weight flags tune it.\n");
+      printf("  --refine-feature <cells>\n");
+      printf("                     feature placement: face area, in child cells, next to such a feature\n");
+      printf("                     that keeps a child. Default 1.\n");
       printf("  --refine-area <m2> Wrong face area that keeps a finer octant. Default 0.25.\n");
       printf("  --refine-share <s> Share of an octant's faces read wrong that keeps it too. Default 0.2.\n");
       printf("  --refine-occluded  Verify only the octants whose lookup reads a probe it can not see.\n");
@@ -888,11 +894,11 @@ namespace ToolKit
      */
     int MeasureLevelSeams(const ProbeBrickPool& pool)
     {
-      constexpr int FacePoints        = 6;
-      constexpr float GapCells        = 0.02f;
-      constexpr float MinMean         = 0.02f;
-      constexpr float VisibleStep     = 0.1f;
-      constexpr float MinVolumeWeight = 0.5f;
+      constexpr int FacePoints                     = 6;
+      constexpr float GapCells                     = 0.02f;
+      constexpr float MinMean                      = 0.02f;
+      constexpr float VisibleStep                  = 0.1f;
+      constexpr float MinVolumeWeight              = 0.5f;
 
       const std::vector<ProbeLevelBrickRef> bricks = ListProbeLevelBricks(pool);
       const Vec3 size                              = pool.boxMax - pool.boxMin;
@@ -917,15 +923,15 @@ namespace ToolKit
             {
               for (int b = 0; b < FacePoints; ++b)
               {
-                Vec3 point    = boxMin;
-                point[axis]  += side * brickSize[axis];
-                point[u]     += (a + 0.5f) / FacePoints * brickSize[u];
-                point[v]     += (b + 0.5f) / FacePoints * brickSize[v];
+                Vec3 point   = boxMin;
+                point[axis] += side * brickSize[axis];
+                point[u]    += (a + 0.5f) / FacePoints * brickSize[u];
+                point[v]    += (b + 0.5f) / FacePoints * brickSize[v];
 
                 Vec3 gap(0.0f);
                 gap[axis] = GapCells * cell[axis];
                 Vec3 normal(0.0f);
-                normal[u] = 1.0f;
+                normal[u]           = 1.0f;
 
                 const Vec3 inside   = Vec3(pool.transform * Vec4(point - gap * (side ? 1.0f : -1.0f), 1.0f));
                 const Vec3 outside  = Vec3(pool.transform * Vec4(point + gap * (side ? 1.0f : -1.0f), 1.0f));
@@ -973,7 +979,7 @@ namespace ToolKit
 
     void InspectProbeBrickPool(const ProbeBrickPool& pool, const Vec3& position, const Vec3& normal)
     {
-      float weight   = 0.0f;
+      float weight = 0.0f;
       ProbeSampleTaps taps;
       const Vec3 lit = SampleProbeBrickPoolCPU(pool, position, normal, &weight, g_inspectDirectional, &taps);
       printf("Sample (%.3f %.3f %.3f) n (%.2f %.2f %.2f): %.4f %.4f %.4f (weight %.3f).\n",
@@ -1005,13 +1011,7 @@ namespace ToolKit
                taps.weights[i]);
       }
 
-      printf("  base cell %d %d %d, frac %.3f %.3f %.3f.\n",
-             cell.x,
-             cell.y,
-             cell.z,
-             frac.x,
-             frac.y,
-             frac.z);
+      printf("  base cell %d %d %d, frac %.3f %.3f %.3f.\n", cell.x, cell.y, cell.z, frac.x, frac.y, frac.z);
 
       for (int i = 0; i < 64; ++i)
       {
@@ -1248,8 +1248,9 @@ namespace ToolKit
     String refineWrongFile;
     String listLevelsFile;
     bool refineOnlyOccluded                         = false;
-    LightProbeBake::RefinePlacement refinePlacement = LightProbeBake::RefinePlacement::Geometry;
+    LightProbeBake::RefinePlacement refinePlacement = LightProbeBake::RefinePlacement::Feature;
     float refineArea                                = -1.0f;
+    float refineFeatureCells                        = -1.0f;
     float refineShare                               = -1.0f;
     String refineReportFile;
     String refineVerifiedFile;
@@ -1397,11 +1398,24 @@ namespace ToolKit
         {
           refinePlacement = LightProbeBake::RefinePlacement::Error;
         }
+        else if (placement == "feature")
+        {
+          refinePlacement = LightProbeBake::RefinePlacement::Feature;
+        }
         else
         {
-          printf("--refine-placement takes geometry or error.\n");
+          printf("--refine-placement takes geometry, error or feature.\n");
           return 1;
         }
+      }
+      else if (flag == "--refine-feature")
+      {
+        const char* value = next("--refine-feature");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        refineFeatureCells = std::max(0.0f, (float) std::atof(value));
       }
       else if (flag == "--refine-occluded")
       {
@@ -2174,6 +2188,10 @@ namespace ToolKit
       refineParams.split         = refineSplit;
       refineParams.onlyOccluded  = refineOnlyOccluded;
       refineParams.placement     = refinePlacement;
+      if (refineFeatureCells >= 0.0f)
+      {
+        refineParams.minFeatureCells = refineFeatureCells;
+      }
       if (refineArea >= 0.0f)
       {
         refineParams.minWrongArea = refineArea;
@@ -2252,7 +2270,7 @@ namespace ToolKit
         const LightProbeBake::ProbeRefineLevel& stats = report.levels[level];
         printf("  level %zu at %.3f: %u bricks split into %u octants, %zu surface points (%zu read a probe "
                "they can not see), %u candidates, %u read enough wrong, %u kept (%.1f m2 wrong, %.1f m2 surface), "
-               "%zu probes traced, "
+               "%.1f m2 by a thin feature, %zu probes traced, "
                "scan %.1f s, verify %.1f s.\n",
                level + 1,
                stats.spacing,
@@ -2265,6 +2283,7 @@ namespace ToolKit
                stats.kept,
                stats.wrongArea,
                stats.surfaceArea,
+               stats.featureArea,
                stats.tracedProbes,
                stats.scanSeconds,
                stats.verifySeconds);
@@ -2283,6 +2302,16 @@ namespace ToolKit
           printf("    the written pool reads %.1f m2 wrong (%.2f%%).\n",
                  report.outputWrongArea,
                  100.0 * report.outputWrongArea / std::max(report.gradedArea, 1.0e-6f));
+        }
+        if (report.volumeSamples > 0)
+        {
+          printf("  graded %zu air samples (0.5 / 1.2 / 1.8 above upward faces, six axes): base %.2f%% wrong, "
+                 "mean |ln| %.3f; with the levels %.2f%% wrong, mean |ln| %.3f.\n",
+                 report.volumeSamples,
+                 100.0 * (double) report.volumeBaseWrong / (double) report.volumeSamples,
+                 report.volumeBaseLogError,
+                 100.0 * (double) report.volumeLevelsWrong / (double) report.volumeSamples,
+                 report.volumeLevelsLogError);
         }
         for (size_t level = 0; level < report.gradedAreaByLevel.size(); ++level)
         {
@@ -2365,7 +2394,7 @@ namespace ToolKit
         for (const LightProbeBake::ProbeRefinedRegion& region : report.regions)
         {
           std::fprintf(file,
-                       "%d %.4f %.4f %.4f %.4f %.4f %.4f %u %u %.3f\n",
+                       "%d %.4f %.4f %.4f %.4f %.4f %.4f %u %u %.3f %.3f %.3f\n",
                        region.level,
                        region.boxMin.x,
                        region.boxMin.y,
@@ -2375,7 +2404,9 @@ namespace ToolKit
                        region.boxMax.z,
                        region.points,
                        region.wrongPoints,
-                       region.wrongArea);
+                       region.wrongArea,
+                       region.surfaceArea,
+                       region.featureArea);
         }
         std::fclose(file);
       }

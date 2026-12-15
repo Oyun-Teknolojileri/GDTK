@@ -8,7 +8,6 @@
 #include "ProbeRefine.h"
 
 #include "GpuPathTracer.h"
-
 #include "Logger.h"
 #include "Threads.h"
 
@@ -19,7 +18,9 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <queue>
 #include <thread>
+#include <unordered_map>
 
 namespace ToolKit
 {
@@ -82,11 +83,17 @@ namespace ToolKit
         Vec3 boxMax = Vec3(0.0f);
         std::vector<SurfacePoint> points;
         /** Face area each point stands for. */
-        float areaPerPoint = 0.0f;
-        uint flagged       = 0;
+        float areaPerPoint    = 0.0f;
+        uint flagged          = 0;
         /** RefinePlacement::Geometry: a triangle reaches into the box, and about how much of it. */
-        bool geometry      = false;
-        float surfaceArea  = 0.0f;
+        bool geometry         = false;
+        float surfaceArea     = 0.0f;
+        /** RefinePlacement::Feature: visible face area next to a feature smaller than the parent spacing. */
+        float featureArea     = 0.0f;
+        /** The child's cell area, the unit of ProbeRefineParams::minFeatureCells. */
+        float featureCellArea = 0.0f;
+        /** RefinePlacement::Feature with a plan: 1 when the plan keeps the octant, 0 when not, -1 no plan. */
+        int planned           = -1;
       };
 
       /** A brick of the level being split, and the pool that holds that level's probes around it. */
@@ -430,6 +437,136 @@ namespace ToolKit
         }
       }
 
+      /** A face turned at least this far up is ground: with nothing under it, it is not a sheet. */
+      constexpr float GroundNormalY     = 0.7f;
+
+      /** Offset of the feature rays off the face, in world units. */
+      constexpr float FeatureRayOffset  = 1.0e-3f;
+
+      /**
+       * Feature points are sampled at this many cells of the child's spacing per point side: a
+       * quarter of the verification density, which is plenty to measure an area of a cell or more.
+       */
+      constexpr float FeaturePointCells = 2.0f;
+
+      /**
+       * RefinePlacement::Feature's measure: the visible face area in the octant that stands next to
+       * a feature smaller than `coarseCell`, the spacing of the level being split. Two rays a point:
+       *
+       * - behind the face (-n), the solid's thickness: a back face hit is the far side of a solid;
+       *   a front face hit, or nothing for a face that is not ground, is a sheet with no inside -
+       *   a plane wall, a fence, a roof, a bridge deck - and counts as thickness zero. A lattice of
+       *   coarseCell puts probes on both sides of anything thinner and interpolates through it.
+       * - in front of it (+n), the gap: the free space before the next surface, a ceiling over a
+       *   floor, the underside of a container over the ground. A gap narrower than a cell has no
+       *   probe of its own.
+       *
+       * Open ground and the face of a large solid have neither, so they stay at the coarser level.
+       */
+      void MeasureFeatures(const BakeScene& scene,
+                           const Mat4& transform,
+                           const Mat4& inverse,
+                           float coarseCell,
+                           float fineCell,
+                           OctantScan& octant)
+      {
+        Vec3 worldMin(FLT_MAX);
+        Vec3 worldMax(-FLT_MAX);
+        for (int corner = 0; corner < BoxCorners; ++corner)
+        {
+          const Vec3 local(corner & 1 ? octant.boxMax.x : octant.boxMin.x,
+                           corner & 2 ? octant.boxMax.y : octant.boxMin.y,
+                           corner & 4 ? octant.boxMax.z : octant.boxMin.z);
+          const Vec3 world = Vec3(transform * Vec4(local, 1.0f));
+          worldMin         = glm::min(worldMin, world);
+          worldMax         = glm::max(worldMax, world);
+        }
+
+        std::vector<uint> triangleIndices;
+        scene.bvh.TrianglesInBox(worldMin, worldMax, triangleIndices);
+
+        // Each point stands for its own triangle's share: a small triangle takes one point for its
+        // own small area, not the area a point stands for on a large one.
+        const float pointCell                  = fineCell * FeaturePointCells;
+        const float density                    = 1.0f / (pointCell * pointCell);
+        const std::vector<Triangle>& triangles = scene.triangles;
+        float featureArea                      = 0.0f;
+        for (const uint index : triangleIndices)
+        {
+          const Triangle& triangle = triangles[index];
+          const Vec3 cross         = glm::cross(triangle.p1 - triangle.p0, triangle.p2 - triangle.p0);
+          const float doubleArea   = glm::length(cross);
+          if (doubleArea <= 1.0e-10f)
+          {
+            continue;
+          }
+
+          const Vec3 geometric = cross / doubleArea;
+          const float area     = 0.5f * doubleArea;
+          const uint count     = (uint) glm::clamp(std::ceil(area * density), 1.0f, (float) MaxTriangleSamples);
+          const float share    = area / (float) count;
+          Pcg32 rng((uint64) index * 0x9e3779b97f4a7c15ULL);
+
+          for (uint sample = 0; sample < count; ++sample)
+          {
+            const float root = std::sqrt(rng.NextFloat());
+            const float r2   = rng.NextFloat();
+            RayHit at;
+            at.u                  = root * (1.0f - r2);
+            at.v                  = root * r2;
+            const Vec3 position   = triangle.p0 * (1.0f - at.u - at.v) + triangle.p1 * at.u + triangle.p2 * at.v;
+            const Vec3 pointLocal = Vec3(inverse * Vec4(position, 1.0f));
+            if (glm::any(glm::lessThan(pointLocal, octant.boxMin)) ||
+                glm::any(glm::greaterThan(pointLocal, octant.boxMax)))
+            {
+              continue;
+            }
+
+            const Vec3 n = glm::dot(geometric, ShadingNormal(triangle, at)) < 0.0f ? -geometric : geometric;
+            if (!IsExposed(scene, position + n * (SurfaceOffsetCells * fineCell), n))
+            {
+              continue;
+            }
+
+            float gap = FLT_MAX;
+            RayHit front;
+            if (scene.bvh.Intersect(position + n * FeatureRayOffset, n, coarseCell, front))
+            {
+              gap = front.t;
+            }
+
+            float thickness = FLT_MAX;
+            RayHit back;
+            if (scene.bvh.Intersect(position - n * FeatureRayOffset, -n, coarseCell, back))
+            {
+              const bool farSide = glm::dot(ShadingNormal(triangles[back.triangle], back), -n) > 0.0f;
+              if (farSide)
+              {
+                thickness = back.t;
+              }
+              else if (back.t > fineCell)
+              {
+                // A sheet with open space behind it, wider than a child cell: a roof, a deck, a plane wall.
+                thickness = 0.0f;
+              }
+              // Otherwise a sheet laid on another surface - a road, a slab, a decal on the ground - with
+              // no room for a probe between the two: no feature of its own.
+            }
+            else if (n.y < GroundNormalY)
+            {
+              thickness = 0.0f;
+            }
+
+            if (glm::min(gap, thickness) < coarseCell)
+            {
+              featureArea += share;
+            }
+          }
+        }
+
+        octant.featureArea = featureArea;
+      }
+
       /**
        * Looks the octant's points up in the level being split and counts those whose lookup leans on
        * probes they can not see, or that the level hands to the sky.
@@ -499,6 +636,15 @@ namespace ToolKit
         if (params.placement == RefinePlacement::Geometry)
         {
           return scan.geometry;
+        }
+
+        if (params.placement == RefinePlacement::Feature)
+        {
+          if (scan.planned >= 0)
+          {
+            return scan.planned == 1;
+          }
+          return scan.featureArea > 0.0f && scan.featureArea >= params.minFeatureCells * scan.featureCellArea;
         }
 
         return params.onlyOccluded ? scan.flagged > 0 : !scan.points.empty();
@@ -588,6 +734,31 @@ namespace ToolKit
         std::vector<float> wrongByLevel(boxCount * levels, 0.0f);
         std::vector<std::vector<ProbeGradedPoint>> wrongPoints(boxCount);
 
+        // The volume grading's per box sums: samples, base wrong, levels wrong, the two log errors.
+        struct VolumeSums
+        {
+          size_t samples     = 0;
+          size_t baseWrong   = 0;
+          size_t levelsWrong = 0;
+          double baseLog     = 0.0;
+          double levelsLog   = 0.0;
+        };
+
+        std::vector<VolumeSums> volumeSums(boxCount);
+
+        // Only the boxes the reference covers can be graded; the rest would sample faces for nothing.
+        Vec3 referenceMin(FLT_MAX);
+        Vec3 referenceMax(-FLT_MAX);
+        for (int corner = 0; corner < BoxCorners; ++corner)
+        {
+          const Vec3 local(corner & 1 ? reference.boxMax.x : reference.boxMin.x,
+                           corner & 2 ? reference.boxMax.y : reference.boxMin.y,
+                           corner & 4 ? reference.boxMax.z : reference.boxMin.z);
+          const Vec3 world = Vec3(reference.transform * Vec4(local, 1.0f));
+          referenceMin     = glm::min(referenceMin, world);
+          referenceMax     = glm::max(referenceMax, world);
+        }
+
         using poolstl::iota_iter;
         std::for_each(
             TKExecByConditional(true, WorkerManager::BulkPool),
@@ -601,6 +772,17 @@ namespace ToolKit
               OctantScan box;
               box.boxMin = basePool.boxMin + Vec3(b) * GradeBoxSize;
               box.boxMax = glm::min(box.boxMin + Vec3(GradeBoxSize), basePool.boxMax);
+
+              {
+                const Vec3 worldA = Vec3(transform * Vec4(box.boxMin, 1.0f));
+                const Vec3 worldB = Vec3(transform * Vec4(box.boxMax, 1.0f));
+                const Vec3 lo     = glm::min(worldA, worldB);
+                const Vec3 hi     = glm::max(worldA, worldB);
+                if (glm::any(glm::greaterThan(lo, referenceMax)) || glm::any(glm::lessThan(hi, referenceMin)))
+                {
+                  return;
+                }
+              }
 
               std::vector<SurfacePoint> points;
               const float area = FindSurfacePoints(scene, transform, inverse, box, GradePointCell, points);
@@ -633,6 +815,61 @@ namespace ToolKit
                   if (outputWeight < MinLookupWeight || Wrong(read, truth, params))
                   {
                     outputWrong[index] += area;
+                  }
+                }
+
+                // The air above an upward face, where a character stands and reads the volume.
+                if (point.normal.y >= GroundNormalY)
+                {
+                  const float heights[] = {0.5f, 1.2f, 1.8f};
+                  const Vec3 axes[]     = {Vec3(1.0f, 0.0f, 0.0f),
+                                           Vec3(-1.0f, 0.0f, 0.0f),
+                                           Vec3(0.0f, 1.0f, 0.0f),
+                                           Vec3(0.0f, -1.0f, 0.0f),
+                                           Vec3(0.0f, 0.0f, 1.0f),
+                                           Vec3(0.0f, 0.0f, -1.0f)};
+                  const Vec3 up(0.0f, 1.0f, 0.0f);
+                  for (const float height : heights)
+                  {
+                    if (scene.bvh.Occluded(point.position + up * FeatureRayOffset, up, height))
+                    {
+                      break;
+                    }
+
+                    const Vec3 air = point.position + up * height;
+                    for (const Vec3& axis : axes)
+                    {
+                      float tw             = 0.0f;
+                      const float truthAir = MeanIrradiance(SampleProbeBrickPoolCPU(reference, air, axis, &tw));
+                      if (tw < MinLookupWeight)
+                      {
+                        continue;
+                      }
+
+                      float bw              = 0.0f;
+                      const float baseAir   = MeanIrradiance(SampleProbeBrickPoolCPU(basePool, air, axis, &bw));
+                      float lw              = 0.0f;
+                      size_t airLevel       = 0;
+                      const float levelsAir = output != nullptr
+                                                  ? MeanIrradiance(SampleProbeBrickPoolCPU(*output, air, axis, &lw))
+                                                  : MeanIrradiance(SampleComposite(levelUnits,
+                                                                                   basePool,
+                                                                                   Vec3(inverse * Vec4(air, 1.0f)),
+                                                                                   air,
+                                                                                   axis,
+                                                                                   &lw,
+                                                                                   airLevel));
+                      VolumeSums& sums      = volumeSums[index];
+                      ++sums.samples;
+                      const float floorValue = 1.0e-3f;
+                      const double truthLog  = std::log(glm::max(truthAir, floorValue));
+                      sums.baseLog +=
+                          std::fabs(std::log(glm::max(bw < MinLookupWeight ? 0.0f : baseAir, floorValue)) - truthLog);
+                      sums.levelsLog +=
+                          std::fabs(std::log(glm::max(lw < MinLookupWeight ? 0.0f : levelsAir, floorValue)) - truthLog);
+                      sums.baseWrong   += (bw < MinLookupWeight || Wrong(baseAir, truthAir, params)) ? 1 : 0;
+                      sums.levelsWrong += (lw < MinLookupWeight || Wrong(levelsAir, truthAir, params)) ? 1 : 0;
+                    }
                   }
                 }
 
@@ -671,12 +908,180 @@ namespace ToolKit
           }
 
           report.wrongPoints.insert(report.wrongPoints.end(), wrongPoints[index].begin(), wrongPoints[index].end());
-          report.gradedArea         += graded[index];
-          report.baseWrongArea      += baseWrong[index];
-          report.compositeWrongArea += compositeWrong[index];
-          report.outputWrongArea     = (output != nullptr ? glm::max(report.outputWrongArea, 0.0f) : -1.0f) +
-                                       (output != nullptr ? outputWrong[index] : 0.0f);
+          report.gradedArea           += graded[index];
+          report.volumeSamples        += volumeSums[index].samples;
+          report.volumeBaseWrong      += volumeSums[index].baseWrong;
+          report.volumeLevelsWrong    += volumeSums[index].levelsWrong;
+          report.volumeBaseLogError   += volumeSums[index].baseLog;
+          report.volumeLevelsLogError += volumeSums[index].levelsLog;
+          report.baseWrongArea        += baseWrong[index];
+          report.compositeWrongArea   += compositeWrong[index];
+          report.outputWrongArea       = (output != nullptr ? glm::max(report.outputWrongArea, 0.0f) : -1.0f) +
+                                         (output != nullptr ? outputWrong[index] : 0.0f);
         }
+      }
+    } // namespace
+
+    namespace
+    {
+      /** An octant's lattice position at its level, packed: 21 bits an axis. */
+      uint64 OctantKey(const Vec3& boxMin, const Vec3& poolMin, float size)
+      {
+        const glm::ivec3 k(glm::round((boxMin - poolMin) / size));
+        return ((uint64) (uint) k.x & 0x1fffffULL) | (((uint64) (uint) k.y & 0x1fffffULL) << 21) |
+               (((uint64) (uint) k.z & 0x1fffffULL) << 42);
+      }
+
+      /** The octants RefinePlacement::Feature keeps, per level (index 0 is level 1), with their feature area. */
+      using FeaturePlan = std::vector<std::unordered_map<uint64, float>>;
+
+      /**
+       * RefinePlacement::Feature's first pass: the whole octree is built from the geometry alone,
+       * nothing traced. Every level splits the octants the level above passed (a feature thinner
+       * than the parent spacing over minFeatureCells), down to params.levels.
+       *
+       * Then the bricks are handed out over the whole tree at once, not a level at a time: a budget
+       * spent coarse first filled the middle level everywhere and never reached the finest level at a
+       * thin wall. An octant can only be kept after its parent, so the greedy pick ranks each octant
+       * by the best mean feature area a brick along a path down from it buys - a parent with little
+       * of its own still goes early when it opens the way to a child holding a fence.
+       */
+      FeaturePlan BuildFeaturePlan(const BakeScene& scene,
+                                   const Mat4& transform,
+                                   const Mat4& inverse,
+                                   const std::vector<Vec3>& baseMins,
+                                   const Vec3& poolMin,
+                                   float baseCell,
+                                   const ProbeRefineParams& params)
+      {
+        struct Node
+        {
+          Vec3 boxMin       = Vec3(0.0f);
+          int level         = 0;
+          int parent        = -1;
+          float featureArea = 0.0f;
+          std::vector<int> children;
+          /** Best path down from the node: feature area summed and bricks on it. */
+          float bestSum  = 0.0f;
+          int bestLength = 1;
+        };
+
+        const int split      = (int) ProbeBrickPool::LevelSplit;
+        const int childCount = split * split * split;
+        std::vector<Node> nodes;
+        std::vector<int> frontier;
+        std::vector<Vec3> frontierMins = baseMins;
+        std::vector<int> frontierIds(baseMins.size(), -1);
+
+        float cell = baseCell;
+        for (int level = 1; level <= params.levels && !frontierMins.empty(); ++level)
+        {
+          const float fineCell  = cell / (float) split;
+          const float childSize = fineCell * ProbeBrickPool::BrickProbes;
+          std::vector<OctantScan> scans(frontierMins.size() * childCount);
+
+          using poolstl::iota_iter;
+          std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                        iota_iter<size_t>(0),
+                        iota_iter<size_t>(scans.size()),
+                        [&](size_t index)
+                        {
+                          const int child  = (int) (index % childCount);
+                          OctantScan& scan = scans[index];
+                          const Vec3 corner((float) (child % split),
+                                            (float) ((child / split) % split),
+                                            (float) (child / (split * split)));
+                          scan.boxMin          = frontierMins[index / childCount] + corner * childSize;
+                          scan.boxMax          = scan.boxMin + Vec3(childSize);
+                          scan.featureCellArea = fineCell * fineCell;
+                          FindOctantGeometry(scene, transform, inverse, scan);
+                          if (scan.geometry)
+                          {
+                            MeasureFeatures(scene, transform, inverse, cell, fineCell, scan);
+                          }
+                        });
+
+          std::vector<Vec3> nextMins;
+          std::vector<int> nextIds;
+          for (size_t index = 0; index < scans.size(); ++index)
+          {
+            const OctantScan& scan = scans[index];
+            if (!IsCandidate(scan, params))
+            {
+              continue;
+            }
+
+            Node node;
+            node.boxMin      = scan.boxMin;
+            node.level       = level;
+            node.parent      = frontierIds[index / childCount];
+            node.featureArea = scan.featureArea;
+            const int id     = (int) nodes.size();
+            if (node.parent >= 0)
+            {
+              nodes[node.parent].children.push_back(id);
+            }
+            nodes.push_back(node);
+            nextMins.push_back(scan.boxMin);
+            nextIds.push_back(id);
+          }
+
+          frontierMins = std::move(nextMins);
+          frontierIds  = std::move(nextIds);
+          cell         = fineCell;
+        }
+
+        // Best mean along a path down, children before parents (they were appended after them).
+        for (size_t i = nodes.size(); i-- > 0;)
+        {
+          Node& node      = nodes[i];
+          node.bestSum    = node.featureArea;
+          node.bestLength = 1;
+          for (const int child : node.children)
+          {
+            const float sum  = node.featureArea + nodes[child].bestSum;
+            const int length = 1 + nodes[child].bestLength;
+            if (sum / (float) length > node.bestSum / (float) node.bestLength)
+            {
+              node.bestSum    = sum;
+              node.bestLength = length;
+            }
+          }
+        }
+
+        FeaturePlan plan(params.levels);
+        const size_t budget = params.maxAddedBricks > 0 ? params.maxAddedBricks : nodes.size();
+
+        using Entry         = std::pair<float, int>;
+        std::priority_queue<Entry> open;
+        for (size_t i = 0; i < nodes.size(); ++i)
+        {
+          if (nodes[i].parent < 0)
+          {
+            open.push({nodes[i].bestSum / (float) nodes[i].bestLength, (int) i});
+          }
+        }
+
+        size_t taken = 0;
+        while (!open.empty() && taken < budget)
+        {
+          const int id = open.top().second;
+          open.pop();
+          const Node& node = nodes[id];
+          const float size = baseCell * ProbeBrickPool::BrickProbes / std::pow((float) split, (float) node.level);
+          plan[node.level - 1][OctantKey(node.boxMin, poolMin, size)] = node.featureArea;
+          ++taken;
+          for (const int child : node.children)
+          {
+            open.push({nodes[child].bestSum / (float) nodes[child].bestLength, child});
+          }
+        }
+
+        TK_LOG("Probe refine: feature plan holds %zu octants over %d levels, %zu taken.",
+               nodes.size(),
+               params.levels,
+               taken);
+        return plan;
       }
     } // namespace
 
@@ -782,6 +1187,17 @@ namespace ToolKit
         }
       }
 
+      FeaturePlan featurePlan;
+      if (params.placement == RefinePlacement::Feature)
+      {
+        std::vector<Vec3> baseMins;
+        for (const Unit& unit : units)
+        {
+          baseMins.push_back(unit.boxMin);
+        }
+        featurePlan = BuildFeaturePlan(scene, transform, inverse, baseMins, basePool.boxMin, baseCell, params);
+      }
+
       float cell = baseCell;
       for (int level = 1; level <= params.levels && !units.empty() && !report.budgetReached; ++level)
       {
@@ -839,6 +1255,18 @@ namespace ToolKit
                             if (params.placement == RefinePlacement::Geometry)
                             {
                               FindOctantGeometry(scene, transform, inverse, scan);
+                              continue;
+                            }
+
+                            if (params.placement == RefinePlacement::Feature)
+                            {
+                              // The plan measured every octant already and decided over the whole tree.
+                              scan.featureCellArea = fineCell * fineCell;
+                              const auto& planned  = featurePlan[level - 1];
+                              const auto found     = planned.find(OctantKey(scan.boxMin, basePool.boxMin, childSize));
+                              scan.planned         = found != planned.end() ? 1 : 0;
+                              scan.geometry        = scan.planned == 1;
+                              scan.featureArea     = scan.planned == 1 ? found->second : 0.0f;
                               continue;
                             }
 
@@ -941,7 +1369,7 @@ namespace ToolKit
               continue;
             }
 
-            if (params.placement == RefinePlacement::Geometry)
+            if (params.placement == RefinePlacement::Geometry || params.placement == RefinePlacement::Feature)
             {
               // Geometry decides alone; the trace above only fills the brick.
               Passed entry;
@@ -949,6 +1377,7 @@ namespace ToolKit
               entry.region.boxMax      = scan.boxMax;
               entry.region.level       = level;
               entry.region.surfaceArea = scan.surfaceArea;
+              entry.region.featureArea = scan.featureArea;
               if (params.keepVerified)
               {
                 verdict.verified.push_back(entry.region);
@@ -1119,9 +1548,15 @@ namespace ToolKit
                          passed.end(),
                          [](const Passed& a, const Passed& b)
                          {
-                           return a.region.wrongArea != b.region.wrongArea
-                                      ? a.region.wrongArea > b.region.wrongArea
-                                      : a.region.surfaceArea > b.region.surfaceArea;
+                           if (a.region.wrongArea != b.region.wrongArea)
+                           {
+                             return a.region.wrongArea > b.region.wrongArea;
+                           }
+                           if (a.region.featureArea != b.region.featureArea)
+                           {
+                             return a.region.featureArea > b.region.featureArea;
+                           }
+                           return a.region.surfaceArea > b.region.surfaceArea;
                          });
 
         std::vector<Unit> nextUnits;
@@ -1139,6 +1574,7 @@ namespace ToolKit
           ++report.addedBricks;
           stats.wrongArea   += entry.region.wrongArea;
           stats.surfaceArea += entry.region.surfaceArea;
+          stats.featureArea += entry.region.featureArea;
           report.regions.push_back(entry.region);
           nextUnits.push_back(entry.next);
           if (params.output != nullptr)
@@ -1191,6 +1627,11 @@ namespace ToolKit
       if (params.reference != nullptr)
       {
         GradeComposite(scene, basePool, levelUnits, *params.reference, params, params.output, report);
+        if (report.volumeSamples > 0)
+        {
+          report.volumeBaseLogError   /= (double) report.volumeSamples;
+          report.volumeLevelsLogError /= (double) report.volumeSamples;
+        }
       }
 
       report.addedBytes = ProbeBrickPoolBytes(report.addedBricks);

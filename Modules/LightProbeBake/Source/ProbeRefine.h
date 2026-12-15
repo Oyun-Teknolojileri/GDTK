@@ -22,7 +22,18 @@
  * into split^3 children, each still 8 probes a side; the code calls a child an octant whatever the
  * split. Which children are kept depends on ProbeRefineParams::placement.
  *
- * RefinePlacement::Geometry, the default, places the way Unity's APV does: a child is kept when a
+ * RefinePlacement::Feature, the default, places by the size of what is in the octant. The whole
+ * octree is first built from the geometry alone: a child is a candidate when its visible faces stand
+ * next to something smaller than the parent's spacing - a solid thinner than it, a sheet (a face with
+ * nothing behind it that is not ground), or a gap narrower than it in front of the face - over at
+ * least minFeatureCells of the child's cells. Open ground and the faces of large solids are not, so
+ * they keep the coarser level. A budget is then spent over the whole tree at once, by the feature
+ * area a brick buys along a path down, instead of filling the coarse levels first. On the Lucy battle
+ * map, graded against a 0.5 m bake of its middle 300 x 300 m at character height, a 9 m base with
+ * three levels read 0.64 percent of the air wrong at 60 MB where Geometry read 1.38, and 0.33
+ * against 1.01 at 150 MB; unbounded, it matched Geometry's quality at a fifth of the memory.
+ *
+ * RefinePlacement::Geometry places the way Unity's APV does: a child is kept when a
  * triangle of the scene reaches into its box, and nothing is measured. APV voxelizes the renderers
  * conservatively at the finest brick size and generates a brick of a level wherever that voxel is
  * occupied; a brick tree that keeps every child geometry touches reaches the same finest bricks.
@@ -64,7 +75,14 @@ namespace ToolKit
       /** Every child a triangle reaches into, as Unity's APV places its bricks. */
       Geometry,
       /** Only the children the level above reads measurably wrong, against a trace at the finer spacing. */
-      Error
+      Error,
+      /**
+       * The children that hold a feature the level above can not resolve: a solid thinner than its
+       * spacing, a sheet, or a gap narrower than it (the space under a container, a room, a ledge).
+       * Open ground and the face of a large solid stay at the coarser level. Nothing is traced to
+       * decide; see ProbeRefineParams::minFeatureCells.
+       */
+      Feature
     };
 
     /** The step of a refinement a progress report is about. */
@@ -95,8 +113,15 @@ namespace ToolKit
 
     struct ProbeRefineParams
     {
-      /** Which children are kept; the thresholds below apply to RefinePlacement::Error only. */
-      RefinePlacement placement                                  = RefinePlacement::Geometry;
+      /** Which children are kept; minWrongArea and the other error thresholds apply to RefinePlacement::Error only. */
+      RefinePlacement placement                                  = RefinePlacement::Feature;
+
+      /**
+       * RefinePlacement::Feature: face area, in cells of the child's spacing, that has to stand next
+       * to a feature smaller than the parent's spacing for the child to be kept. One cell keeps a
+       * pole or a short wall; more ignores small props. This is the quality knob of the placement.
+       */
+      float minFeatureCells                                      = 1.0f;
 
       /**
        * Levels below the base lattice, each at 1 / split the spacing of the one above. The default
@@ -233,6 +258,9 @@ namespace ToolKit
       float wrongArea      = 0.0f;
       /** RefinePlacement::Geometry: surface the kept octants hold, square world units. */
       float surfaceArea    = 0.0f;
+      /** RefinePlacement::Feature: face area the kept octants hold next to a feature thinner than the parent spacing.
+       */
+      float featureArea    = 0.0f;
       /** Probes the verification traced. */
       size_t tracedProbes  = 0;
       double scanSeconds   = 0.0;
@@ -255,6 +283,9 @@ namespace ToolKit
       uint occludedWrongPoints = 0;
       /** RefinePlacement::Geometry: square world units of triangles in the octant, about. */
       float surfaceArea        = 0.0f;
+      /** RefinePlacement::Feature: square world units of visible faces next to a feature smaller than the parent
+       * spacing. */
+      float featureArea        = 0.0f;
       /** Whether the octant passed the keep rule. */
       bool kept                = true;
     };
@@ -278,22 +309,34 @@ namespace ToolKit
       std::vector<ProbeRefinedRegion> verified;
 
       /** Bricks every level adds together, and the pool bytes they would take on their own. */
-      size_t addedBricks       = 0;
-      size_t addedBytes        = 0;
+      size_t addedBricks          = 0;
+      size_t addedBytes           = 0;
 
       /** True when maxAddedBricks stopped the levels: octants that passed were left out. */
-      bool budgetReached       = false;
+      bool budgetReached          = false;
 
       /** With a reference: the face area graded, and how much of it the base and the levels read wrong. */
-      float gradedArea         = 0.0f;
-      float baseWrongArea      = 0.0f;
-      float compositeWrongArea = 0.0f;
+      float gradedArea            = 0.0f;
+      float baseWrongArea         = 0.0f;
+      float compositeWrongArea    = 0.0f;
       /**
        * With ProbeRefineParams::output: what the written pool reads wrong through the runtime's
        * lookup, the two level table included. It should match compositeWrongArea; a gap is a
        * difference between the analysis and the pool, the border probes of a brick first.
        */
-      float outputWrongArea    = -1.0f;
+      float outputWrongArea       = -1.0f;
+
+      /**
+       * With a reference: the volume a character stands in, read at points 0.5, 1.2 and 1.8 above
+       * every visible upward face, along the six axes. Samples graded, and how many the base and
+       * the written pool (the levels' composite without output) read wrong, plus the mean of
+       * |ln(read / truth)| over the samples, which also sees errors below the wrong threshold.
+       */
+      size_t volumeSamples        = 0;
+      size_t volumeBaseWrong      = 0;
+      size_t volumeLevelsWrong    = 0;
+      double volumeBaseLogError   = 0.0;
+      double volumeLevelsLogError = 0.0;
 
       /** The graded area and the wrong area by the level that answered, the base first. */
       std::vector<float> gradedAreaByLevel;
