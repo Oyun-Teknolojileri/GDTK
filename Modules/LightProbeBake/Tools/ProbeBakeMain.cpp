@@ -2099,6 +2099,10 @@ namespace ToolKit
     SDL_Init(SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER);
     g_proxy->m_renderSys->SetPresentCallback([]() { /* headless, nothing to present */ });
     g_proxy->Init();
+
+    // The files on disk, as the editor reads them, not the project's resource pak: the pak is a
+    // publish snapshot and may be days old, which baked a stale scene and read a stale pool.
+    GetFileManager()->m_ignorePakFile = true;
     printf("[ProbeBake] engine initialized, loading scene '%s'\n", sceneFile.c_str());
 
     ScenePtr scene = MakeNewPtr<Scene>();

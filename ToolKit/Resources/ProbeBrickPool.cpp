@@ -418,7 +418,6 @@ namespace ToolKit
     return result;
   }
 
-
   uint16 PackProbeAlpha(bool coverage) { return coverage ? ProbeAlphaCoveredBits : (uint16) 0; }
 
   ubyte EncodeProbeL1(float ratio)
@@ -684,14 +683,14 @@ namespace ToolKit
     }
 
     const glm::ivec3 clamped = glm::clamp(probe, glm::ivec3(0), glm::ivec3(resolution) - 1);
-    const size_t index = ((size_t) clamped.z * resolution.y + (uint) clamped.y) * resolution.x + (uint) clamped.x;
+    const size_t index       = ((size_t) clamped.z * resolution.y + (uint) clamped.y) * resolution.x + (uint) clamped.x;
 
-    const float* row   = &data.coefficients[index * stride];
-    const bool covered = data.blocked.size() != probeCount || data.blocked[index] == 0;
-    texel[0]           = ProbeHalfFromFloat(row[0]);
-    texel[1]           = ProbeHalfFromFloat(row[1]);
-    texel[2]           = ProbeHalfFromFloat(row[2]);
-    texel[3]           = PackProbeAlpha(covered);
+    const float* row         = &data.coefficients[index * stride];
+    const bool covered       = data.blocked.size() != probeCount || data.blocked[index] == 0;
+    texel[0]                 = ProbeHalfFromFloat(row[0]);
+    texel[1]                 = ProbeHalfFromFloat(row[1]);
+    texel[2]                 = ProbeHalfFromFloat(row[2]);
+    texel[3]                 = PackProbeAlpha(covered);
 
     // L1 over DC per channel, in the basis order y, z, x stored as x, y, z, as BuildProbeBrickPool
     // writes it.
@@ -801,11 +800,7 @@ namespace ToolKit
     return bricks;
   }
 
-  bool ReadProbeBrickPoolSlab(const ProbeBrickPool& pool,
-                              uint slot,
-                              const UVec3& local,
-                              Vec3& dc,
-                              bool& coverage)
+  bool ReadProbeBrickPoolSlab(const ProbeBrickPool& pool, uint slot, const UVec3& local, Vec3& dc, bool& coverage)
   {
     dc                      = Vec3(0.0f);
     coverage                = false;
@@ -969,9 +964,13 @@ namespace ToolKit
 
       /**
        * What the lookup reads at a point of `level`'s lattice from the brick `brick` of that level:
-       * the same eight taps, dropped and renormalised the same way, folded into one probe. The L1
-       * term is carried as DC times ratio, which is what the taps sum, so the probe evaluates to the
-       * same light for every normal.
+       * the same eight taps, dropped and renormalised the same way and weighed by how much each
+       * probe sees of the point, folded into one probe. The L1 term is carried as DC times ratio,
+       * which is what the taps sum, so the probe evaluates to the same light for every normal.
+       *
+       * Without the visibility a coarse cell spanning a wall handed the lit side's light to a fine
+       * probe on the dark side, which the bake had measured dark. A point no tap sees comes back
+       * uncovered, and the caller then keeps the probe's own measurement.
        * @param q The point in probe units of the level, 0 at the centre of its first probe.
        */
       StitchProbe Field(uint level, const glm::ivec3& brick, const Vec3& q) const
@@ -1004,21 +1003,28 @@ namespace ToolKit
             continue;
           }
 
-          const StitchProbe tap = Read(slot, probe - origin + (int) ProbeBrickPool::BrickBorder);
+          const glm::ivec3 slabTexel = probe - origin + (int) ProbeBrickPool::BrickBorder;
+          const StitchProbe tap      = Read(slot, slabTexel);
           if (!tap.covered)
           {
             continue;
           }
 
-          sum       += tap.dc * trilinear;
-          weightSum += trilinear;
+          const float weight = trilinear * Seen(slot, slabTexel, q - Vec3(probe));
+          if (weight <= 0.0f)
+          {
+            continue;
+          }
+
+          sum       += tap.dc * weight;
+          weightSum += weight;
           for (uint channel = 0; channel < ProbeBrickPool::L1Channels; ++channel)
           {
-            sumL1[channel] += tap.ratio[channel] * (tap.dc[channel] * trilinear);
+            sumL1[channel] += tap.ratio[channel] * (tap.dc[channel] * weight);
           }
         }
 
-        if (weightSum <= 0.0f)
+        if (weightSum <= ProbeVisibilityMinWeight)
         {
           return out;
         }
@@ -1031,6 +1037,23 @@ namespace ToolKit
         }
 
         return out;
+      }
+
+      /**
+       * How much the probe at `slabTexel` of `slot` sees of a point `offset` lattice cells away, as
+       * ProbeVisibilityWeight answers it; 1 for a pool without visibility.
+       */
+      float Seen(uint slot, const glm::ivec3& slabTexel, const Vec3& offset) const
+      {
+        if (m_pool.visibility.size() != m_pool.PoolTexels() * ProbeBrickPool::VisibilityWords)
+        {
+          return 1.0f;
+        }
+
+        const size_t index =
+            TexelIndex(m_pool.PoolTextureSize(), SlabOrigin(m_pool.poolGrid, (size_t) slot - 1) + slabTexel) *
+            ProbeBrickPool::VisibilityWords;
+        return ProbeVisibilityWeight(&m_pool.visibility[index], offset);
       }
 
       /** A probe of level `fine` at `probe`, in probe units of the coarser `level`. */
@@ -1136,6 +1159,15 @@ namespace ToolKit
 
         for (const Pending& write : writes)
         {
+          // A probe the bake dropped - inside a wall, or too close to one - stays dropped: the seam
+          // takes only the light of probes that were measured. Writing the coarser field into it
+          // carried the lit side of a wall into the wall, and from there onto whatever stands at
+          // the dark side. And a measured probe no coarse probe sees keeps its measurement.
+          if (!write.probe.covered || !Read(write.slot, write.texel).covered)
+          {
+            continue;
+          }
+
           Write(write.slot, write.texel, write.probe);
         }
       }
@@ -1271,8 +1303,8 @@ namespace ToolKit
                                     ProbeVisibilityOpenWord);
     const bool oldVisibility = pool.visibility.size() == pool.PoolTexels() * ProbeBrickPool::VisibilityWords;
 
-    const UVec3 oldPoolSize = pool.PoolTextureSize();
-    const UVec3 oldL1Size   = pool.L1TextureSize();
+    const UVec3 oldPoolSize  = pool.PoolTextureSize();
+    const UVec3 oldL1Size    = pool.L1TextureSize();
     for (size_t slot = 0; slot < baseSlots; ++slot)
     {
       const glm::ivec3 from = SlabOrigin(pool.poolGrid, slot);
@@ -2088,11 +2120,8 @@ namespace ToolKit
         return false;
       }
 
-      out.level = ResolveProbeLevel(pool,
-                                    clamped * grid / (float) ProbeBrickPool::BrickProbes,
-                                    viaCorner,
-                                    out.slot,
-                                    out.brick);
+      out.level =
+          ResolveProbeLevel(pool, clamped * grid / (float) ProbeBrickPool::BrickProbes, viaCorner, out.slot, out.brick);
       return out.slot != ProbeBrickPool::SlotNone;
     }
   } // namespace

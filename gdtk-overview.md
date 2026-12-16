@@ -1289,7 +1289,11 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   one level per pixel with no blend between levels; `AddProbeBrickLevels` stitches them instead: where
   a finer brick meets a region a coarser level answers, its outer probe layer and border are rewritten
   with the coarser level's trilinear reading (L1 carried as DC times ratio), and a border with a brick
-  of its own level behind it copies that brick's probe. `--level-seams <pbs>` measures the step across
+  of its own level behind it copies that brick's probe. The coarser reading weighs its taps by their
+  26 direction visibility as the lookup does; a probe the bake dropped (inside or against geometry) is
+  never rewritten, and a measured probe no coarser tap sees keeps its value, so the seam does not
+  carry the lit side of a wall through it. ProbeBake reads the files on disk, not the project's
+  resource pak. `--level-seams <pbs>` measures the step across
   level brick faces, and `--place x,y,z,cell` prints the placement
   verdict for one lattice position; `--hide <name>` leaves an entity (a
   marker cube placed to point at the problem) out of the bake scene.
