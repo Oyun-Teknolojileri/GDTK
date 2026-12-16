@@ -982,8 +982,6 @@ namespace ToolKit
       printf("                     triangle touches or in empty space the sky does not reach; rays runs the\n");
       printf("                     validity rays with relocation.\n");
       printf("  --voxel-size <m>   Edge of a placement voxel. Default 0.1, grown on a box too large for it.\n");
-      printf("  --voxel-margin <c> A probe nearer than this to a triangle is dropped, in cells of its level.\n");
-      printf("                     Default 0.15.\n");
       printf("  --visibility <0|1> Whether the bake casts the probes' 26 direction neighbour visibility and\n");
       printf("                     --inspect / --pick weigh taps by it, as the runtime does (1, default).\n");
       printf("                     0 bakes and reads plain trilinear, to measure what it buys; a\n");
@@ -1455,6 +1453,11 @@ namespace ToolKit
     /** --hide: entities left out of the bake. --pick: rays cast into the scene instead of a bake. */
     StringArray hiddenEntities;
 
+    /** --voxel-probes: points and radii around which the pool's probes are listed with their voxel. */
+    std::vector<Vec4> voxelProbes;
+    Vec3 voxelBoxMin(0.0f);
+    Vec3 voxelBoxMax(0.0f);
+
     /** --where: names whose world bounds to print, every entity whose name contains it. */
     StringArray whereNames;
     std::vector<std::pair<Vec3, Vec3>> picks;
@@ -1825,14 +1828,58 @@ namespace ToolKit
         }
         request.leak.voxelSize = size;
       }
-      else if (flag == "--voxel-margin")
+      else if (flag == "--voxel-probes")
       {
-        const char* value = next("--voxel-margin");
+        const char* value = next("--voxel-probes");
         if (value == nullptr)
         {
           return 1;
         }
-        request.leak.voxelMargin = std::max(0.0f, (float) std::atof(value));
+
+        Vec4 probe;
+        if (std::sscanf(value, "%f,%f,%f,%f", &probe.x, &probe.y, &probe.z, &probe.w) != 4 || probe.w <= 0.0f)
+        {
+          printf("--voxel-probes takes x,y,z,radius.\n");
+          return 1;
+        }
+        voxelProbes.push_back(probe);
+      }
+      else if (flag == "--report-probes")
+      {
+        const char* value = next("--report-probes");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+
+        Vec4 point;
+        if (std::sscanf(value, "%f,%f,%f,%f", &point.x, &point.y, &point.z, &point.w) != 4 || point.w <= 0.0f)
+        {
+          printf("--report-probes takes x,y,z,radius.\n");
+          return 1;
+        }
+        request.reportPoints.push_back(point);
+      }
+      else if (flag == "--voxel-box")
+      {
+        const char* value = next("--voxel-box");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+
+        if (std::sscanf(value,
+                        "%f,%f,%f,%f,%f,%f",
+                        &voxelBoxMin.x,
+                        &voxelBoxMin.y,
+                        &voxelBoxMin.z,
+                        &voxelBoxMax.x,
+                        &voxelBoxMax.y,
+                        &voxelBoxMax.z) != 6)
+        {
+          printf("--voxel-box takes minx,miny,minz,maxx,maxy,maxz.\n");
+          return 1;
+        }
       }
       else if (flag == "--visibility")
       {
@@ -1990,7 +2037,7 @@ namespace ToolKit
       return MeasureLevelSeams(pool);
     }
 
-    if (!inspectFile.empty() && picks.empty() && placements.empty())
+    if (!inspectFile.empty() && picks.empty() && placements.empty() && voxelProbes.empty())
     {
       ProbeBrickPool pool;
       if (!LoadProbeBrickPool(inspectFile, pool))
@@ -2096,7 +2143,8 @@ namespace ToolKit
     }
 
     if (resourceRoot.empty() || sceneFile.empty() ||
-        (outFile.empty() && lightmapFile.empty() && picks.empty() && placements.empty() && whereNames.empty()))
+        (outFile.empty() && lightmapFile.empty() && picks.empty() && placements.empty() && whereNames.empty() &&
+         voxelProbes.empty()))
     {
       PrintUsage();
       return 1;
@@ -2270,6 +2318,110 @@ namespace ToolKit
                validity.nearestFrontDistance,
                validity.nearestBackfaceDistance,
                validity.openFraction);
+      }
+
+      return 0;
+    }
+
+    if (!voxelProbes.empty())
+    {
+      // Every probe of the --inspect pool near the points, base and levels, with the voxel it falls in
+      // on a grid built over --voxel-box exactly as the bake builds it.
+      LightProbeBake::BakeScene bakeScene;
+      String error;
+      if (!LightProbeBake::BuildBakeScene(scene.get(), bakeScene, error))
+      {
+        printf("The scene does not flatten: %s\n", error.c_str());
+        return 1;
+      }
+
+      ProbeBrickPool pool;
+      if (inspectFile.empty() || !LoadProbeBrickPool(inspectFile, pool))
+      {
+        printf("--voxel-probes needs an --inspect pool that loads.\n");
+        return 1;
+      }
+
+      LightProbeBake::ProbeVoxelGrid grid;
+      LightProbeBake::ProbeVoxelGrid::Params params;
+      params.boxMin    = voxelBoxMin;
+      params.boxMax    = voxelBoxMax;
+      params.voxelSize = request.leak.voxelSize;
+      if (!grid.Build(bakeScene, params, error))
+      {
+        printf("Voxel grid: %s\n", error.c_str());
+        return 1;
+      }
+
+      const char* stateNames[] = {"open", "surface", "interior"};
+      const Vec3 baseCell      = (pool.boxMax - pool.boxMin) / Vec3(pool.probeGrid);
+      printf("Pool box (%.3f %.3f %.3f), cell (%.4f %.4f %.4f), translation (%.3f %.3f %.3f).\n",
+             pool.boxMin.x,
+             pool.boxMin.y,
+             pool.boxMin.z,
+             baseCell.x,
+             baseCell.y,
+             baseCell.z,
+             pool.transform[3].x,
+             pool.transform[3].y,
+             pool.transform[3].z);
+
+      const auto report = [&](int level, const Vec3& local, bool covered, const Vec3& dc)
+      {
+        const Vec3 world = Vec3(pool.transform * Vec4(local, 1.0f));
+        for (const Vec4& point : voxelProbes)
+        {
+          if (glm::distance(world, Vec3(point)) <= point.w)
+          {
+            printf("  level %d probe (%.3f %.3f %.3f) %-9s voxel %-8s %.4f %.4f %.4f\n",
+                   level,
+                   world.x,
+                   world.y,
+                   world.z,
+                   covered ? "covered" : "uncovered",
+                   stateNames[(int) grid.Classify(world)],
+                   dc.x,
+                   dc.y,
+                   dc.z);
+            return;
+          }
+        }
+      };
+
+      for (uint z = 0; z < pool.probeGrid.z; ++z)
+      {
+        for (uint y = 0; y < pool.probeGrid.y; ++y)
+        {
+          for (uint x = 0; x < pool.probeGrid.x; ++x)
+          {
+            Vec3 dc(0.0f);
+            bool covered = false;
+            if (ReadProbeBrickPoolProbe(pool, UVec3(x, y, z), dc, covered))
+            {
+              report(0, pool.boxMin + (Vec3(x, y, z) + Vec3(0.5f)) * baseCell, covered, dc);
+            }
+          }
+        }
+      }
+
+      for (const ProbeLevelBrickRef& brick : ListProbeLevelBricks(pool))
+      {
+        const Vec3 cell = baseCell / std::pow((float) ProbeBrickPool::LevelSplit, (float) brick.level);
+        for (uint p = 0; p < ProbeBrickPool::BrickProbes * ProbeBrickPool::BrickProbes * ProbeBrickPool::BrickProbes;
+             ++p)
+        {
+          const UVec3 local(p % ProbeBrickPool::BrickProbes,
+                            (p / ProbeBrickPool::BrickProbes) % ProbeBrickPool::BrickProbes,
+                            p / (ProbeBrickPool::BrickProbes * ProbeBrickPool::BrickProbes));
+          Vec3 dc(0.0f);
+          bool covered = false;
+          if (ReadProbeBrickPoolSlab(pool, brick.slot, local, dc, covered))
+          {
+            const Vec3 position =
+                pool.boxMin + (Vec3(brick.brick * ProbeBrickPool::BrickProbes + local) + Vec3(0.5f)) * cell;
+            report((int) brick.level, position, covered, dc);
+          }
+        }
       }
 
       return 0;
@@ -2518,7 +2670,8 @@ namespace ToolKit
       {
         const LightProbeBake::ProbeRefineLevel& stats = report.levels[level];
         printf("  level %zu at %.3f: %u bricks split into %u octants, %zu surface points (%zu read a probe "
-               "they can not see), %u candidates, %u read enough wrong, %u kept (%.1f m2 wrong, %.1f m2 surface), "
+               "they can not see), %u candidates, %u read enough wrong, %u kept, %u left out empty (%.1f m2 wrong, "
+               "%.1f m2 surface), "
                "%.1f m2 by a thin feature, %zu probes traced, "
                "scan %.1f s, verify %.1f s.\n",
                level + 1,
@@ -2530,6 +2683,7 @@ namespace ToolKit
                stats.candidates,
                stats.passed,
                stats.kept,
+               stats.emptyDropped,
                stats.wrongArea,
                stats.surfaceArea,
                stats.featureArea,

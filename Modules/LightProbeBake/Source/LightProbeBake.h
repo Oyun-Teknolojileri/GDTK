@@ -119,13 +119,13 @@ namespace ToolKit
        * (ProbeVolumeData::visibility). Off writes every direction open, the plain trilinear lookup:
        * there to measure what the visibility buys (ProbeBake --visibility 0).
        */
-      bool neighbourVisibility              = true;
+      bool neighbourVisibility   = true;
 
       /**
        * Whether the trace reports its progress and counts in the log. The refinement traces a small
        * grid per region it considers, hundreds of them, and turns it off for those.
        */
-      bool verbose                          = true;
+      bool verbose               = true;
 
       /**
        * OpenGL 4.3 context to path trace on; null traces on the CPU. The probe placement stays on the
@@ -133,21 +133,28 @@ namespace ToolKit
        * context current around itself, so it must not be current on any thread while the bake runs.
        * A GPU that fails falls back to the CPU with a warning.
        */
-      GpuBakeContext* gpu                   = nullptr;
+      GpuBakeContext* gpu        = nullptr;
 
       /**
        * A tracer that already holds this snapshot, shared by many traces of it: the refinement
        * traces hundreds of regions of one scene and uploads it once. Set inside the module; a
        * caller leaves it null and sets `gpu`.
        */
-      SharedGpuTracer* gpuTracer            = nullptr;
+      SharedGpuTracer* gpuTracer = nullptr;
 
       /**
        * The placement voxel grid, shared by many traces of one snapshot: the refinement hands every
        * region the grid the base bake built. Null builds one over the box when leak.placement asks for
        * voxels.
        */
-      ProbeVoxelGridPtr voxels              = nullptr;
+      ProbeVoxelGridPtr voxels   = nullptr;
+
+      /**
+       * Diagnostics: world points and radii (x, y, z, radius). Every probe of this bake - the
+       * lattice and each refinement region - that lies within one is logged with how the bake
+       * decided it: traced, filled and from where, or dropped and why.
+       */
+      std::vector<Vec4> reportPoints;
 
       /** Polled once per probe. May be null. */
       std::atomic<bool>* cancel             = nullptr;

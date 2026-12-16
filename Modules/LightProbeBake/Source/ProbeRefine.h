@@ -251,6 +251,11 @@ namespace ToolKit
       uint candidates      = 0;
       uint passed          = 0;
       uint kept            = 0;
+      /**
+       * Octants that would have been kept but hold no probe with a value, border included - inside a
+       * solid or under the ground. Neither kept nor split again, and they cost nothing of the budget.
+       */
+      uint emptyDropped    = 0;
       size_t points        = 0;
       size_t flaggedPoints = 0;
       size_t wrongPoints   = 0;

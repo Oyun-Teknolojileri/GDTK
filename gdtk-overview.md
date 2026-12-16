@@ -1293,7 +1293,9 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   26 direction visibility as the lookup does; a probe the bake dropped (inside or against geometry) is
   never rewritten, and a measured probe no coarser tap sees keeps its value, so the seam does not
   carry the lit side of a wall through it. ProbeBake reads the files on disk, not the project's
-  resource pak. `--level-seams <pbs>` measures the step across
+  resource pak. `--report-probes x,y,z,r` logs how every bake (lattice and level regions) decided the
+  probes near a point: traced, filled and from where, or dropped; `--voxel-probes x,y,z,r --voxel-box
+  ...` lists a written pool's probes there with their voxel. `--level-seams <pbs>` measures the step across
   level brick faces, and `--place x,y,z,cell` prints the placement
   verdict for one lattice position; `--hide <name>` leaves an entity (a
   marker cube placed to point at the problem) out of the bake scene.
@@ -1459,19 +1461,24 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   space the fill does not reach is Interior - inside a closed mesh, a thick wall, the ground. Two
   bits a voxel; `voxelSize` 0.1 m, grown on a box that would need more than 2^29 voxels (0.55 m on
   the 432 m battle royale box). A fill that reaches under a tenth of the empty space is taken as a
-  closed sky and makes every empty voxel open. `ProbeVoxelGrid::Place` decides a probe at triangle
-  precision: an Interior voxel drops it, an Open one keeps it, and in a Surface voxel it is open when
-  a segment reaches an Open voxel within two rings. A probe within `voxelMargin` (0.15 cells) of a
-  triangle steps off along one of 26 directions, within the relocation clamp, to the first open
-  position it reaches without crossing a surface past `surfaceContact`; none is dropped. The base
+  closed sky and makes every empty voxel open. The voxel a probe's lattice position falls in decides
+  alone: a probe in a Surface or an Interior voxel is dropped and nothing is moved, so the voxel edge
+  is also the margin a probe keeps from a mesh. The base
   bake's grid is handed to every refinement region (`BakeRequest::voxels`, `BakeResult::voxels`).
-  `ProbeBake --placement rays|voxels --voxel-size --voxel-margin` switches and tunes it. Measured on
+  `ProbeBake --placement rays|voxels --voxel-size` switches and tunes it. Measured on
   the battle royale harness (9 m base, 3 levels, 60 MB, graded against `refwide`): rays 8.72% of the
   faces read wrong, voxels 12.67%, most of the gap at the 1 m and 0.33 m levels where the 0.55 m
   voxels seal passages narrower than about two voxels; on a cropped box at 0.11 m voxels the level 3
   gap is 10.5% against 12.8%. The editor volume has `VoxelPlacement`, `PlacementVoxelSize`, a
   Voxelize button and a voxel view (`VisualiseVoxels` grey surface skin, `VisualiseVoxelInterior`
   red interior skin; `EditorRenderer::GatherProbeVoxels`, `probeVoxelVisVert.shader`).
+
+  A brick earns a pool slot only when a probe the bake measured lies in its slab, its one probe
+  border included (`BrickNeedsSlot` in `ProbeBrickPool.cpp`): a brick whose probes are all in a
+  wall, a closed mesh or the ground weighs zero in the shader with a slot or without one, and the
+  border keeps the slot of a brick whose face reads the measured probes next to it. The refinement
+  leaves out a level octant whose slab holds no valued probe the same way
+  (`ProbeRefineLevel::emptyDropped`), before it counts against the budget.
 
   `EvaluateProbeValidity` also counts the rays that leave the probe's surroundings at all (no hit,
   or a hit past `visibilityDistance` cells) while it casts the validity rays, and a relocation keeps

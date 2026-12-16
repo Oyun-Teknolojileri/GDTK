@@ -23,8 +23,9 @@
  *  - Interior: an empty voxel the fill did not reach - inside a closed mesh, a thick wall, the
  *    ground. Watertightness is not needed: a hole wider than a voxel only lets the fill in.
  *
- * A probe in anything but an Open voxel is not a place light can be measured at. The grid lives only
- * while the bake runs (and in the editor's debug view); nothing of it is written to the pool.
+ * A probe in anything but an Open voxel is dropped: it stands in or right next to geometry, where the
+ * light it would measure leaks into the side of the surface that reads it. The grid lives only while
+ * the bake runs (and in the editor's debug view); nothing of it is written to the pool.
  */
 
 #include "BakeScene.h"
@@ -46,16 +47,6 @@ namespace ToolKit
       Surface,
       /** Empty, but closed off from the sky: inside geometry. */
       Interior
-    };
-
-    /** Where the voxel placement put one probe. */
-    struct VoxelPlacement
-    {
-      /** Open when the probe is traced, at `position`; anything else drops it. */
-      VoxelState state = VoxelState::Open;
-      Vec3 position    = Vec3(0.0f);
-      /** True when `position` is not the lattice position: the probe sat on a surface. */
-      bool moved       = false;
     };
 
     class ProbeVoxelGrid
@@ -91,40 +82,7 @@ namespace ToolKit
       /** State of the voxel holding a world position. Outside the grid is Open. */
       VoxelState Classify(const Vec3& world) const;
 
-      /**
-       * Decides one probe at the precision of the triangles rather than of the voxels.
-       *
-       * The voxel alone would drop every probe within up to a voxel diagonal of a surface, and on a
-       * large box the voxels grow past the finest probe spacing: 0.43 m voxels dropped nearly every
-       * probe of a 0.33 m level. So the grid only settles what it can settle exactly - an Open voxel
-       * holds no triangle, an Interior one is sealed off - and a probe in a Surface voxel is open when a
-       * straight segment reaches the centre of an Open voxel near it.
-       *
-       * @param margin A probe nearer than this to a triangle, in world units, is Surface wherever it is.
-       */
-      VoxelState ClassifyProbe(const BakeScene& scene, const Vec3& position, float margin) const;
 
-      /**
-       * Places one probe: ClassifyProbe at its lattice position, and for a probe within the margin of a
-       * surface a step off it - along the 26 directions, at the smallest distance that clears the margin
-       * and then at the largest the clamp allows - to the first position that is Open and that the move
-       * reaches without passing through a surface farther than `contact` from the lattice position.
-       *
-       * The step is what keeps a face the lattice lies on lit by a probe of its own: geometry laid out on
-       * the probe grid puts whole layers of lattice points on floors, and dropping them left the floor
-       * to the layer a cell above it. A lattice position inside a solid thicker than `contact` can not
-       * step out without crossing a face and is dropped, so a probe never measures the far side of a
-       * wall into the near side's cell.
-       *
-       * @param margin As for ClassifyProbe, in world units.
-       * @param contact How far from the lattice position a surface counts as the one it lies on.
-       * @param maxOffset Longest step, in world units.
-       */
-      VoxelPlacement Place(const BakeScene& scene,
-                           const Vec3& lattice,
-                           float margin,
-                           float contact,
-                           float maxOffset) const;
 
       /** State of a voxel by its coordinates, which must be inside Dims(). */
       VoxelState At(uint x, uint y, uint z) const;

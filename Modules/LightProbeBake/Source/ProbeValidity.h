@@ -57,21 +57,15 @@ namespace ToolKit
 
     struct ProbeLeakParams
     {
-      /** Which test places the probes. The fields after voxelMargin are read by the ray test alone. */
+      /** Which test places the probes. The fields after voxelSize are read by the ray test alone. */
       ProbePlacementMode placement = ProbePlacementMode::Voxels;
 
       /**
-       * Edge of a placement voxel, in world units. Grown on a box that would need too many of them;
-       * the probes near a surface are decided by the triangles, so that costs no precision.
+       * Edge of a placement voxel, in world units: a probe in a voxel a triangle touches is dropped,
+       * so it is also the margin a probe keeps from a surface, up to a voxel diagonal. Grown on a box
+       * that would need too many of them, which widens that margin.
        */
       float voxelSize              = 0.1f;
-
-      /**
-       * A probe nearer than this to a triangle is dropped by the voxel placement, in cells of the
-       * level being placed. The same fraction of a cell the ray test's minFrontDistance holds a probe
-       * to, so a fine level keeps the probes a coarse one would lose.
-       */
-      float voxelMargin            = 0.15f;
 
       /**
        * Rays cast per probe, spread evenly over the sphere by a fibonacci sequence.

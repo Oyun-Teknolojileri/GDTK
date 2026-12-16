@@ -172,6 +172,24 @@ namespace ToolKit
         return out;
       }
 
+      /**
+       * Whether a level slab holds a probe with a value, its border included. One that does not is
+       * nothing the shader can read: every tap it would answer with is dropped.
+       */
+      bool SlabHasValue(const ProbeLevelBrick& slab)
+      {
+        constexpr uint16 HalfSign = 0x8000u;
+        for (size_t texel = 3; texel < slab.texels.size(); texel += 4)
+        {
+          const uint16 alpha = slab.texels[texel];
+          if (alpha != 0 && (alpha & HalfSign) == 0)
+          {
+            return true;
+          }
+        }
+        return false;
+      }
+
       float MeanIrradiance(const Vec3& value) { return (value.x + value.y + value.z) / 3.0f; }
 
       /** The shading normal the path tracer and the validity test use, geometric when it cancels out. */
@@ -1600,6 +1618,14 @@ namespace ToolKit
             // just kept, and there is no room left to keep what it would find.
             report.budgetReached = true;
             break;
+          }
+
+          // An octant in a solid or under the ground: no probe of it holds a value, so a brick for it
+          // would only spend the budget, and its children would be as empty.
+          if (entry.slab != nullptr && !SlabHasValue(*entry.slab))
+          {
+            ++stats.emptyDropped;
+            continue;
           }
 
           ++stats.kept;

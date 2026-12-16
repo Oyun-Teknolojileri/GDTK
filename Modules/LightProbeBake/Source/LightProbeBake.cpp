@@ -690,13 +690,9 @@ namespace ToolKit
         }
         voxels = grid;
       }
-      result.voxels              = voxels;
+      result.voxels     = voxels;
 
-      // The longest step the voxel placement may take a probe off a surface: the relocation clamp.
-      const float voxelMaxOffset = glm::max(glm::max(request.leak.maxRelocation, 0.0f) * smallestCell,
-                                            glm::max(request.leak.maxRelocationWorld, 0.0f));
-
-      const int samples          = glm::max(1, request.samples);
+      const int samples = glm::max(1, request.samples);
       const TraceContext traceContext {&scene, glm::max(1, request.bounces)};
 
       // The GPU traces the paths when the caller gave it a context; the placement below stays on the
@@ -949,8 +945,8 @@ namespace ToolKit
                         }
 
                         // A probe farther than the trace distance from every surface (the pre-pass
-                        // above) can not be inside anything, so it gets neither the validity rays nor
-                        // the trace, and the fill gives it a neighbour's value.
+                        // above) gets neither the validity rays nor the trace, and the fill gives it a
+                        // neighbour's value - unless the voxel placement finds it sealed inside geometry.
                         const bool farFromGeometry = data.surface[index] == 0;
 
                         bool acceptable            = !farFromGeometry;
@@ -962,26 +958,24 @@ namespace ToolKit
                         // costs.
                         Vec3 tracePosition         = positions[index];
 
-                        if (!farFromGeometry && placeByVoxels)
+                        if (placeByVoxels)
                         {
                           // The voxel the lattice position falls in decides alone, and nothing is moved:
-                          // a probe on or in geometry holds no value and the runtime drops it, the side
-                          // a surface faces is measured by the probes standing in open air there.
-                          const VoxelPlacement placed = voxels->Place(scene,
-                                                                      positions[index],
-                                                                      request.leak.voxelMargin * smallestCell,
-                                                                      request.leak.surfaceContact * smallestCell,
-                                                                      voxelMaxOffset);
-                          if (placed.state != VoxelState::Open)
+                          // a probe in a voxel a triangle touches, or in space sealed off from the sky,
+                          // holds no value and the runtime drops it. A brick left with no measured probe
+                          // gets no pool slot (BrickNeedsSlot).
+                          //
+                          // A probe far from every surface is asked too. The middle of a thick wall or of
+                          // a sealed room is farther than the trace distance from any face, and the fill
+                          // used to copy a lit neighbour into it - a bright probe inside the wall that
+                          // lit a character standing beside it. Dropped, it is walled off and the fill
+                          // leaves it empty.
+                          const VoxelState state = voxels->Classify(positions[index]);
+                          if (state != VoxelState::Open)
                           {
                             acceptable         = false;
                             leftInvalid[index] = 1;
-                            (placed.state == VoxelState::Surface ? voxelSurfaceCount : voxelInteriorCount).fetch_add(1);
-                          }
-                          else if (placed.moved)
-                          {
-                            tracePosition = placed.position;
-                            relocatedCount.fetch_add(1);
+                            (state == VoxelState::Surface ? voxelSurfaceCount : voxelInteriorCount).fetch_add(1);
                           }
                         }
                         else if (!farFromGeometry)
@@ -1141,11 +1135,9 @@ namespace ToolKit
 
       if (request.verbose && placeByVoxels)
       {
-        TK_LOG("Probe bake: voxel placement at %.3f stepped %u probes (%.1f%% of the grid) off a surface, dropped "
-               "%u (%.1f%%) on a surface and %u (%.1f%%) inside geometry.",
+        TK_LOG("Probe bake: voxel placement at %.3f dropped %u probes (%.1f%% of the grid) near a surface and %u "
+               "(%.1f%%) inside geometry.",
                voxels->VoxelSize(),
-               result.relocatedProbes,
-               percent(result.relocatedProbes),
                result.voxelSurfaceProbes,
                percent(result.voxelSurfaceProbes),
                result.voxelInteriorProbes,
@@ -1232,9 +1224,52 @@ namespace ToolKit
 
       const ProbeVolumeFill fill = FillUntracedProbes(data, &nearest);
 
-      result.validProbes         = (uint) data.TracedCount();
-      result.filledProbes        = fill.filled;
-      result.invalidProbes       = fill.blocked + fill.unfillable;
+      if (!request.reportPoints.empty())
+      {
+        const size_t stride = (size_t) data.CoefficientCount() * 3;
+        for (size_t probe = 0; probe < probeCount; ++probe)
+        {
+          bool near = false;
+          for (const Vec4& point : request.reportPoints)
+          {
+            near = near || glm::distance(positions[probe], Vec3(point)) <= point.w;
+          }
+
+          if (!near)
+          {
+            continue;
+          }
+
+          const char* how = data.valid[probe] ? "traced" : (data.blocked[probe] ? "dropped" : "filled");
+          if (!data.valid[probe] && leftInvalid[probe])
+          {
+            how = "invalid";
+          }
+
+          const uint source  = nearest[probe];
+          const Vec3 from    = source != NoTracedProbe ? positions[source] : Vec3(0.0f);
+          const float* value = &data.coefficients[probe * stride];
+          TK_LOG("Probe report: cell %.3f at (%.3f %.3f %.3f) %-7s surface %u voxel %d, dc %.4f %.4f %.4f, "
+                 "nearest traced (%.3f %.3f %.3f)",
+                 glm::length(Vec3(request.volumeTransform * Vec4(cellSize, 0.0f))) / std::sqrt(3.0f),
+                 positions[probe].x,
+                 positions[probe].y,
+                 positions[probe].z,
+                 how,
+                 (uint) data.surface[probe],
+                 voxels != nullptr ? (int) voxels->Classify(positions[probe]) : -1,
+                 value[0],
+                 value[1],
+                 value[2],
+                 from.x,
+                 from.y,
+                 from.z);
+        }
+      }
+
+      result.validProbes   = (uint) data.TracedCount();
+      result.filledProbes  = fill.filled;
+      result.invalidProbes = fill.blocked + fill.unfillable;
 
       // Pack the dense grid into the sparse bordered pool the runtime uploads. A brick with no
       // traced probe is not written at all; that is where the pool's sparsity comes from.

@@ -1441,31 +1441,85 @@ namespace ToolKit
   namespace
   {
     /**
-     * Whether a probe earns its brick a pool slot.
+     * Whether a brick earns a pool slot.
      *
-     * When the bake recorded which probes stand near a surface, that is the rule: a surface in the
-     * brick samples it, whether the probe was then traced or dropped for being inside the geometry.
-     * Leaving such a brick out because none of its probes ended up traced - a building's corner whose
-     * probes are all in the wall or pushed out as buried - sent every pixel whose nearest probe is in
-     * it to the sky. The surface mask is known before anything is traced, which is what lets the bake
-     * hold its memory budget up front, and a probe walled off far out in open air does not add a
-     * brick of zeros.
+     * When the bake recorded which probes stand near a surface, a brick earns one when one of its own
+     * probes stands near a surface - a surface in the brick samples it - and a probe the bake measured
+     * lies in its slab, its own probes or the one probe border around them. A brick whose every probe
+     * is in a wall, inside a closed mesh or under the ground holds nothing a pixel can read: the shader
+     * drops every tap that carries no value, so a cell of such probes weighs zero with a slot or
+     * without one. The border is what keeps the slot where it does matter: a face lying just inside
+     * such a brick reads the cell that reaches across to the measured probes on its open side, and
+     * those arrive through the brick's border. Slotting by the surface mask alone used to spend a
+     * brick of zeros on every solid the lattice passes through.
      *
-     * Without that mask, a traced probe or one dropped against geometry (the blocked mask) decides.
+     * Without that mask, a traced probe or one dropped against geometry (the blocked mask) in the
+     * brick decides.
      */
-    bool ProbeNeedsSlot(const ProbeVolumeData& data, size_t probe)
+    bool BrickNeedsSlot(const ProbeVolumeData& data, uint bx, uint by, uint bz)
     {
-      if (data.valid[probe] != 0)
+      const UVec3 resolution = data.resolution;
+      const int brickProbes  = (int) ProbeBrickPool::BrickProbes;
+      const bool maskKnown   = data.surface.size() == data.valid.size();
+      const bool blockKnown  = data.blocked.size() == data.valid.size();
+      const glm::ivec3 own   = glm::ivec3((int) bx, (int) by, (int) bz) * brickProbes;
+
+      const auto probeIndex  = [&](int x, int y, int z) { return ((size_t) z * resolution.y + y) * resolution.x + x; };
+
+      if (!maskKnown)
       {
-        return true;
+        for (int z = own.z; z < own.z + brickProbes; ++z)
+        {
+          for (int y = own.y; y < own.y + brickProbes; ++y)
+          {
+            for (int x = own.x; x < own.x + brickProbes; ++x)
+            {
+              const size_t p = probeIndex(x, y, z);
+              if (data.valid[p] != 0 || (blockKnown && data.blocked[p] != 0))
+              {
+                return true;
+              }
+            }
+          }
+        }
+        return false;
       }
 
-      if (data.surface.size() == data.valid.size())
+      bool nearSurface = false;
+      for (int z = own.z; z < own.z + brickProbes && !nearSurface; ++z)
       {
-        return data.surface[probe] != 0;
+        for (int y = own.y; y < own.y + brickProbes && !nearSurface; ++y)
+        {
+          for (int x = own.x; x < own.x + brickProbes && !nearSurface; ++x)
+          {
+            nearSurface = data.surface[probeIndex(x, y, z)] != 0;
+          }
+        }
       }
 
-      return data.blocked.size() == data.valid.size() && data.blocked[probe] != 0;
+      if (!nearSurface)
+      {
+        return false;
+      }
+
+      const int border       = (int) ProbeBrickPool::BrickBorder;
+      const glm::ivec3 first = glm::max(own - border, glm::ivec3(0));
+      const glm::ivec3 last  = glm::min(own + brickProbes - 1 + border, glm::ivec3(resolution) - 1);
+      for (int z = first.z; z <= last.z; ++z)
+      {
+        for (int y = first.y; y <= last.y; ++y)
+        {
+          for (int x = first.x; x <= last.x; ++x)
+          {
+            if (data.valid[probeIndex(x, y, z)] != 0)
+            {
+              return true;
+            }
+          }
+        }
+      }
+
+      return false;
     }
   } // namespace
 
@@ -1490,23 +1544,7 @@ namespace ToolKit
       {
         for (uint bx = 0; bx < brickGrid.x; ++bx)
         {
-          bool traced = false;
-          for (uint pz = 0; pz < ProbeBrickPool::BrickProbes && !traced; ++pz)
-          {
-            for (uint py = 0; py < ProbeBrickPool::BrickProbes && !traced; ++py)
-            {
-              for (uint px = 0; px < ProbeBrickPool::BrickProbes && !traced; ++px)
-              {
-                const uint x   = bx * ProbeBrickPool::BrickProbes + px;
-                const uint y   = by * ProbeBrickPool::BrickProbes + py;
-                const uint z   = bz * ProbeBrickPool::BrickProbes + pz;
-                const size_t p = ((size_t) z * resolution.y + y) * resolution.x + x;
-                traced         = ProbeNeedsSlot(data, p);
-              }
-            }
-          }
-
-          empty += traced ? 0 : 1;
+          empty += BrickNeedsSlot(data, bx, by, bz) ? 0 : 1;
         }
       }
     }
@@ -1563,10 +1601,9 @@ namespace ToolKit
     const size_t brickCount = out.BrickCount();
     out.indirection.assign(brickCount, ProbeBrickPool::SlotNone);
 
-    // A slot is spent on a brick only when the bake measured a probe in it or dropped one against
-    // geometry (ProbeNeedsSlot). A brick whose probes were all filled from a neighbour across open
-    // air carries light that another brick already owns; its values still reach the neighbouring
-    // slabs through their borders, so no seam opens, but the brick itself costs no VRAM.
+    // A slot is spent on a brick only when the bake measured a probe in its slab (BrickNeedsSlot). A brick whose probes
+    // were all filled from a neighbour across open air carries light that another brick already owns; its values still
+    // reach the neighbouring slabs through their borders, so no seam opens, but the brick itself costs no VRAM.
     uint nextSlot = 1;
     for (uint bz = 0; bz < out.brickGrid.z; ++bz)
     {
@@ -1574,23 +1611,7 @@ namespace ToolKit
       {
         for (uint bx = 0; bx < out.brickGrid.x; ++bx)
         {
-          bool traced = false;
-          for (uint pz = 0; pz < brickProbes && !traced; ++pz)
-          {
-            for (uint py = 0; py < brickProbes && !traced; ++py)
-            {
-              for (uint px = 0; px < brickProbes && !traced; ++px)
-              {
-                const uint x   = bx * brickProbes + px;
-                const uint y   = by * brickProbes + py;
-                const uint z   = bz * brickProbes + pz;
-                const size_t p = ((size_t) z * resolution.y + y) * resolution.x + x;
-                traced         = ProbeNeedsSlot(data, p);
-              }
-            }
-          }
-
-          if (traced)
+          if (BrickNeedsSlot(data, bx, by, bz))
           {
             out.indirection[BrickIndex(out.brickGrid, bx, by, bz)] = nextSlot++;
           }
