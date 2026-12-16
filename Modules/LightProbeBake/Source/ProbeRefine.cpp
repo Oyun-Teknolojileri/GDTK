@@ -1373,6 +1373,8 @@ namespace ToolKit
           fineRequest.onProgress             = nullptr;
           fineRequest.cancel                 = params.cancel;
           fineRequest.gpuTracer              = gpuTracer;
+          // The base bake's placement grid spans the drawn box every region lies in.
+          fineRequest.voxels                 = request.voxels != nullptr ? request.voxels : base.voxels;
           fineRequest.gpu                    = nullptr;
           // The kept octants are already inside the focus; their margin is traced whole.
           fineRequest.focusMin               = Vec3(0.0f);

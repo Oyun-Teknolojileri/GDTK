@@ -19,6 +19,7 @@
 #include "ProbeBrickPool.h"
 #include "ProbeValidity.h"
 #include "ProbeVolume.h"
+#include "ProbeVoxels.h"
 
 #include <atomic>
 #include <functional>
@@ -141,6 +142,13 @@ namespace ToolKit
        */
       SharedGpuTracer* gpuTracer            = nullptr;
 
+      /**
+       * The placement voxel grid, shared by many traces of one snapshot: the refinement hands every
+       * region the grid the base bake built. Null builds one over the box when leak.placement asks for
+       * voxels.
+       */
+      ProbeVoxelGridPtr voxels              = nullptr;
+
       /** Polled once per probe. May be null. */
       std::atomic<bool>* cancel             = nullptr;
 
@@ -203,6 +211,14 @@ namespace ToolKit
        * fixable except that the fix would have measured the wrong side.
        */
       uint buriedLatticeProbes = 0;
+      /**
+       * Probes the voxel placement dropped: in a voxel a triangle touches, and in empty space the sky
+       * does not reach. Counted into stillInvalidProbes as well.
+       */
+      uint voxelSurfaceProbes  = 0;
+      uint voxelInteriorProbes = 0;
+      /** The placement grid the trace used, or null when it placed by rays. */
+      ProbeVoxelGridPtr voxels = nullptr;
       double seconds           = 0.0;
       /** What traced the paths: the GPU's GL_RENDERER string, or "CPU". */
       String device            = "CPU";

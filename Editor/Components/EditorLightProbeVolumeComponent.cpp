@@ -48,10 +48,15 @@ namespace ToolKit
     {
       // The bake thread holds a Scene pointer and writes the status the destructor is about to
       // free, so it has to be stopped and joined here rather than left to finish on its own.
-      m_cancel = true;
+      m_cancel      = true;
+      m_voxelCancel = true;
       if (m_bakeThread.joinable())
       {
         m_bakeThread.join();
+      }
+      if (m_voxelThread.joinable())
+      {
+        m_voxelThread.join();
       }
       m_gpuContext = nullptr;
     }
@@ -91,11 +96,146 @@ namespace ToolKit
       VisualiseProbeStatus_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
 
       VisualiseDensity_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
+
+      VoxelPlacement_Define(true, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
+
+      PlacementVoxelSize_Define(LightProbeBake::ProbeLeakParams().voxelSize,
+                                LightProbeVolumeCategory.Name,
+                                LightProbeVolumeCategory.Priority,
+                                false,
+                                true,
+                                {false, true, 0.02f, 2.0f, 0.01f});
+
+      VisualiseVoxels_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
+
+      VisualiseVoxelInterior_Define(false,
+                                    LightProbeVolumeCategory.Name,
+                                    LightProbeVolumeCategory.Priority,
+                                    false,
+                                    true);
+    }
+
+    LightProbeBake::ProbeLeakParams EditorLightProbeVolumeComponent::GetPlacementParams() const
+    {
+      LightProbeBake::ProbeLeakParams params;
+      params.placement = GetVoxelPlacementVal() ? LightProbeBake::ProbePlacementMode::Voxels
+                                                : LightProbeBake::ProbePlacementMode::Rays;
+      params.voxelSize = glm::max(GetPlacementVoxelSizeVal(), 0.001f);
+      return params;
+    }
+
+    LightProbeBake::ProbeVoxelGridPtr EditorLightProbeVolumeComponent::GetVoxels() const
+    {
+      std::lock_guard<std::mutex> lock(m_voxelMutex);
+      return m_voxels;
+    }
+
+    void EditorLightProbeVolumeComponent::SetVoxels(const LightProbeBake::ProbeVoxelGridPtr& voxels)
+    {
+      std::lock_guard<std::mutex> lock(m_voxelMutex);
+      m_voxels = voxels;
+    }
+
+    void EditorLightProbeVolumeComponent::GetVoxelBox(Vec3& boxMin, Vec3& boxMax)
+    {
+      // The bake builds its grid over the drawn box and a cell around it (TraceBakeScene); the view
+      // covers the same probes.
+      const BoundingBox box = GetBoundingBox();
+      const float margin    = glm::max(GetProbeSpacingVal(), 0.0f);
+      boxMin                = Vec3(box.min) - Vec3(margin);
+      boxMax                = Vec3(box.max) + Vec3(margin);
+    }
+
+    void EditorLightProbeVolumeComponent::RequestVoxelize()
+    {
+      if (m_baking.load() || m_voxelizing.load())
+      {
+        return;
+      }
+
+      // A finished voxelization is joined here as well as in Update, so a click right after one works.
+      if (m_voxelThread.joinable())
+      {
+        m_voxelThread.join();
+      }
+
+      EntityPtr owner = OwnerEntity();
+      if (owner == nullptr)
+      {
+        return;
+      }
+
+      ScenePtr scene = owner->m_scene.lock();
+      if (scene == nullptr)
+      {
+        return;
+      }
+
+      // The snapshot reads engine objects, so it is taken on the frame thread, as for the bake.
+      auto snapshot = std::make_shared<LightProbeBake::BakeScene>();
+      String snapshotError;
+      if (!LightProbeBake::BuildBakeScene(scene.get(), *snapshot, snapshotError))
+      {
+        m_voxelizeFailed = true;
+        std::lock_guard<std::mutex> lock(m_statusMutex);
+        m_status = "Voxelize failed: " + snapshotError;
+        return;
+      }
+
+      LightProbeBake::ProbeVoxelGrid::Params params;
+      GetVoxelBox(params.boxMin, params.boxMax);
+      params.voxelSize = GetPlacementParams().voxelSize;
+      params.cancel    = &m_voxelCancel;
+
+      {
+        std::lock_guard<std::mutex> lock(m_statusMutex);
+        m_status = Format("Voxelizing at %.2f...", params.voxelSize);
+      }
+
+      m_voxelizeFailed = false;
+      m_voxelCancel    = false;
+      m_voxelizing     = true;
+
+      // Joined by Update, by the next request, or by the destructor.
+      m_voxelThread    = std::thread(
+          [this, snapshot, params]() -> void
+          {
+            auto grid = std::make_shared<LightProbeBake::ProbeVoxelGrid>();
+            String error;
+            const bool built = grid->Build(*snapshot, params, error);
+
+            if (built)
+            {
+              SetVoxels(grid);
+            }
+
+            {
+              std::lock_guard<std::mutex> lock(m_statusMutex);
+              if (built)
+              {
+                m_status = Format("Voxelized %ux%ux%u at %.3f in %.2f s: %llu surface, %llu interior voxels.",
+                                  grid->Dims().x,
+                                  grid->Dims().y,
+                                  grid->Dims().z,
+                                  grid->VoxelSize(),
+                                  grid->m_seconds,
+                                  (unsigned long long) grid->m_surfaceCount,
+                                  (unsigned long long) grid->m_interiorCount);
+              }
+              else
+              {
+                m_status = "Voxelize failed: " + error;
+              }
+            }
+
+            m_voxelizeFailed = !built;
+            m_voxelizing     = false;
+          });
     }
 
     void EditorLightProbeVolumeComponent::RequestBake()
     {
-      if (m_baking.load())
+      if (m_baking.load() || m_voxelizing.load())
       {
         return;
       }
@@ -178,6 +318,7 @@ namespace ToolKit
       // L1: the runtime reads four coefficients, and a quadratic bake measured no visible
       // difference on top of them for a 2.25x larger file.
       request.quality           = ProbeVolumeQuality::L1;
+      request.leak              = GetPlacementParams();
       request.cancel            = &m_cancel;
       // The bar shows the step in flight and the status names it, so a bake with levels does not
       // sit at a full bar while the levels trace: step 1 is the lattice, each level is a scan and a
@@ -244,7 +385,13 @@ namespace ToolKit
           [this, snapshot, request, absoluteFile, resolution, refineLevels]() -> void
           {
             LightProbeBake::BakeResult result;
-            bool baked         = LightProbeBake::TraceBakeScene(*snapshot, request, result);
+            bool baked = LightProbeBake::TraceBakeScene(*snapshot, request, result);
+
+            // The grid the probes were placed by is the one the voxel view shows.
+            if (result.voxels != nullptr)
+            {
+              SetVoxels(result.voxels);
+            }
 
             // The levels: the regions the lattice reads wrong are traced again at a third of the
             // spacing, level by level, with the bake's own samples, and kept as finer bricks.
@@ -402,6 +549,17 @@ namespace ToolKit
         {
           probe->SyncFromComponent();
         }
+      }
+
+      if (!m_voxelizing.load() && m_voxelThread.joinable())
+      {
+        m_voxelThread.join();
+      }
+
+      // The voxel view voxelizes the drawn box the first time it is turned on.
+      if ((GetVisualiseVoxelsVal() || GetVisualiseVoxelInteriorVal()) && !m_voxelizeFailed && GetVoxels() == nullptr)
+      {
+        RequestVoxelize();
       }
 
       if (m_baking.load())

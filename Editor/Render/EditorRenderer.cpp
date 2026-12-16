@@ -30,8 +30,10 @@
 #include <MathUtil.h>
 #include <Prefab.h>
 #include <Primative.h>
+#include <ProbeVoxels.h>
 #include <ReflectionProbe.h>
 #include <Shader.h>
+#include <Threads.h>
 #include <UIManager.h>
 #include <Util.h>
 
@@ -54,6 +56,9 @@ namespace ToolKit
       m_gizmoPass       = nullptr;
       m_outlinePass     = nullptr;
       m_probeVisual     = nullptr;
+      m_voxelVisual     = nullptr;
+      m_voxelGrid       = nullptr;
+      m_voxelChunks.clear();
     }
 
     void EditorRenderer::PrepareOverlay(Renderer* renderer, Viewport* viewport)
@@ -233,6 +238,13 @@ namespace ToolKit
           m_probeVisual->m_params.Cam         = m_camera;
           m_probeVisual->m_params.FrameBuffer = mainBuffer;
           m_passArray.push_back(m_probeVisual);
+        }
+
+        if (!m_voxelVisual->m_params.Samples.empty())
+        {
+          m_voxelVisual->m_params.Cam         = m_camera;
+          m_voxelVisual->m_params.FrameBuffer = mainBuffer;
+          m_passArray.push_back(m_voxelVisual);
         }
 
         if (!m_renderData.jobs.empty())
@@ -586,6 +598,7 @@ namespace ToolKit
 
       // Light probe sample points of the selected volumes, drawn by their own instanced pass.
       GatherLightProbeSamples(scene);
+      GatherProbeVoxels(scene);
 
       // Editor pass.
       m_renderData.jobs.clear();
@@ -724,6 +737,209 @@ namespace ToolKit
       }
 
     } // namespace
+
+    namespace
+    {
+      /** Voxels per chunk edge in the voxel view: the unit it culls and sorts. */
+      constexpr uint VoxelChunkSize    = 16;
+
+      /** Most voxels the view draws in a frame, the nearest chunks in view first. */
+      constexpr size_t MaxVoxelMarkers = 300000;
+
+      /** Marker half edge over the voxel edge: a hair under a half, so the grid reads as voxels. */
+      constexpr float VoxelMarkerScale = 0.45f;
+
+      /** Camera movement, in voxels, and turn below which the voxel table is not rebuilt. */
+      constexpr float VoxelRefreshMove = 2.0f;
+      constexpr float VoxelRefreshTurn = 0.999f;
+
+      const Vec3 VoxelSurfaceColor     = Vec3(0.55f);
+      const Vec3 VoxelInteriorColor    = Vec3(0.9f, 0.12f, 0.08f);
+    } // namespace
+
+    void EditorRenderer::GatherProbeVoxels(const ScenePtr& scene)
+    {
+      using LightProbeBake::VoxelState;
+
+      std::vector<Vec4>& samples = m_voxelVisual->m_params.Samples;
+
+      // The first volume that shows its grid.
+      LightProbeBake::ProbeVoxelGridPtr grid;
+      int layers = 0;
+      if (scene != nullptr && m_camera != nullptr)
+      {
+        for (const EntityPtr& ntt : scene->GetEntities())
+        {
+          LightProbe* probe = ntt->As<LightProbe>();
+          if (probe == nullptr || probe->GetProbeVolume() == nullptr)
+          {
+            continue;
+          }
+
+          const auto* editorVolume = probe->GetProbeVolume()->As<EditorLightProbeVolumeComponent>();
+          if (editorVolume == nullptr)
+          {
+            continue;
+          }
+
+          layers =
+              (editorVolume->GetVisualiseVoxelsVal() ? 1 : 0) | (editorVolume->GetVisualiseVoxelInteriorVal() ? 2 : 0);
+          if (layers == 0)
+          {
+            continue;
+          }
+
+          grid = editorVolume->GetVoxels();
+          if (grid != nullptr && !grid->Empty())
+          {
+            break;
+          }
+          grid = nullptr;
+        }
+      }
+
+      if (grid == nullptr)
+      {
+        samples.clear();
+        m_voxelVisual->m_params.Dirty = true;
+        m_voxelGrid                   = nullptr;
+        m_voxelChunks.clear();
+        return;
+      }
+
+      // The chunks hold every voxel worth drawing once: a surface voxel with an open neighbour, and an
+      // interior voxel with a neighbour that is not interior. Both are the skins the eye reads; the
+      // voxels behind them would only cost the cap.
+      const bool rebuilt = grid != m_voxelGrid;
+      if (rebuilt)
+      {
+        m_voxelGrid             = grid;
+        const UVec3 dims        = grid->Dims();
+        const UVec3 chunkDims   = (dims + UVec3(VoxelChunkSize - 1)) / VoxelChunkSize;
+        const size_t chunkCount = (size_t) chunkDims.x * chunkDims.y * chunkDims.z;
+        const float radius      = grid->VoxelSize() * VoxelMarkerScale;
+
+        m_voxelChunks.assign(chunkCount, VoxelChunk());
+
+        using poolstl::iota_iter;
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<size_t>(0),
+                      iota_iter<size_t>(chunkCount),
+                      [&](size_t index)
+                      {
+                        VoxelChunk& chunk = m_voxelChunks[index];
+                        const UVec3 c(index % chunkDims.x,
+                                      (index / chunkDims.x) % chunkDims.y,
+                                      index / ((size_t) chunkDims.x * chunkDims.y));
+                        const UVec3 from = c * VoxelChunkSize;
+                        const UVec3 to   = glm::min(from + UVec3(VoxelChunkSize), dims);
+
+                        const auto state = [&](int x, int y, int z, VoxelState outside) -> VoxelState
+                        {
+                          if (x < 0 || y < 0 || z < 0 || x >= (int) dims.x || y >= (int) dims.y || z >= (int) dims.z)
+                          {
+                            return outside;
+                          }
+                          return grid->At((uint) x, (uint) y, (uint) z);
+                        };
+
+                        for (uint z = from.z; z < to.z; ++z)
+                        {
+                          for (uint y = from.y; y < to.y; ++y)
+                          {
+                            for (uint x = from.x; x < to.x; ++x)
+                            {
+                              const VoxelState self = grid->At(x, y, z);
+                              if (self == VoxelState::Open)
+                              {
+                                continue;
+                              }
+
+                              const int ix = (int) x, iy = (int) y, iz = (int) z;
+                              const VoxelState around[6] = {state(ix - 1, iy, iz, self),
+                                                            state(ix + 1, iy, iz, self),
+                                                            state(ix, iy - 1, iz, self),
+                                                            state(ix, iy + 1, iz, self),
+                                                            state(ix, iy, iz - 1, self),
+                                                            state(ix, iy, iz + 1, self)};
+
+                              bool skin                  = false;
+                              for (const VoxelState neighbour : around)
+                              {
+                                skin = skin || (self == VoxelState::Surface ? neighbour == VoxelState::Open
+                                                                            : neighbour != VoxelState::Interior);
+                              }
+
+                              if (!skin)
+                              {
+                                continue;
+                              }
+
+                              const Vec3 centre       = grid->Centre(x, y, z);
+                              std::vector<Vec4>& list = self == VoxelState::Surface ? chunk.surface : chunk.interior;
+                              list.push_back(Vec4(centre, radius));
+                              list.push_back(
+                                  Vec4(self == VoxelState::Surface ? VoxelSurfaceColor : VoxelInteriorColor, 1.0f));
+                              chunk.box.UpdateBoundary(centre - Vec3(radius));
+                              chunk.box.UpdateBoundary(centre + Vec3(radius));
+                            }
+                          }
+                        }
+                      });
+      }
+
+      // The table is rebuilt only when the view moved enough to change what is nearest.
+      const Vec3 eye   = m_camera->Position();
+      const Vec3 dir   = m_camera->Direction();
+      const bool moved = glm::distance(eye, m_voxelEye) > VoxelRefreshMove * grid->VoxelSize() ||
+                         glm::dot(dir, m_voxelDir) < VoxelRefreshTurn;
+      if (!rebuilt && !moved && layers == m_voxelLayers && !samples.empty())
+      {
+        m_voxelVisual->m_params.Dirty = false;
+        return;
+      }
+
+      m_voxelEye                    = eye;
+      m_voxelDir                    = dir;
+      m_voxelLayers                 = layers;
+      m_voxelVisual->m_params.Dirty = true;
+      samples.clear();
+
+      const Frustum frustum = ExtractFrustum(m_camera->GetProjectViewMatrix(), false);
+      std::vector<std::pair<float, size_t>> visible;
+      for (size_t index = 0; index < m_voxelChunks.size(); ++index)
+      {
+        const VoxelChunk& chunk = m_voxelChunks[index];
+        const bool any          = ((layers & 1) && !chunk.surface.empty()) || ((layers & 2) && !chunk.interior.empty());
+        if (!any || FrustumBoxIntersection(frustum, chunk.box) == IntersectResult::Outside)
+        {
+          continue;
+        }
+
+        const Vec3 toCentre = chunk.box.GetCenter() - eye;
+        visible.push_back({glm::dot(toCentre, toCentre), index});
+      }
+      std::sort(visible.begin(), visible.end());
+
+      for (const auto& entry : visible)
+      {
+        const VoxelChunk& chunk = m_voxelChunks[entry.second];
+        if ((layers & 1) != 0)
+        {
+          samples.insert(samples.end(), chunk.surface.begin(), chunk.surface.end());
+        }
+        if ((layers & 2) != 0)
+        {
+          samples.insert(samples.end(), chunk.interior.begin(), chunk.interior.end());
+        }
+
+        // Two table entries a voxel.
+        if (samples.size() >= MaxVoxelMarkers * 2)
+        {
+          break;
+        }
+      }
+    }
 
     void EditorRenderer::GatherLightProbeSamples(const ScenePtr& scene)
     {
@@ -1088,6 +1304,7 @@ namespace ToolKit
       m_gizmoPass           = MakeNewPtr<GizmoPass>();
       m_outlinePass         = MakeNewPtr<OutlinePass>();
       m_probeVisual         = MakeNewPtr<LightProbeVisualPass>();
+      m_voxelVisual         = MakeNewPtr<LightProbeVisualPass>(true);
       m_skipFramePass       = MakeNewPtr<FullQuadPass>();
       m_resolvedFramebuffer = MakeNewPtr<Framebuffer>();
     }

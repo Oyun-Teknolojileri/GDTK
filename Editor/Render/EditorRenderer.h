@@ -24,6 +24,11 @@ namespace ToolKit
 {
   class Sphere;
 
+  namespace LightProbeBake
+  {
+    class ProbeVoxelGrid;
+  }
+
   namespace Editor
   {
 
@@ -86,6 +91,14 @@ namespace ToolKit
        */
       void GatherLightProbeSamples(const ScenePtr& scene);
 
+      /**
+       * Fills the voxel visual pass with the placement grid of the first light probe volume that has
+       * VisualiseVoxels or VisualiseVoxelInterior on: the surface voxels that face open space, and the
+       * skin of the space sealed off inside geometry. The nearest chunks in view first, up to a cap; the
+       * table is uploaded again only when the camera or the grid changed.
+       */
+      void GatherProbeVoxels(const ScenePtr& scene);
+
      public:
       /** Pass parameters. */
       EditorRenderParams m_params;
@@ -107,13 +120,31 @@ namespace ToolKit
       OutlinePassPtr m_outlinePass           = nullptr;
       FullQuadPassPtr m_skipFramePass        = nullptr;
       LightProbeVisualPassPtr m_probeVisual  = nullptr;
+      LightProbeVisualPassPtr m_voxelVisual  = nullptr;
+
+      /** The drawable voxels of one block of the placement grid, as voxel visual table entries. */
+      struct VoxelChunk
+      {
+        BoundingBox box;
+        std::vector<Vec4> surface;
+        std::vector<Vec4> interior;
+      };
+
+      /** The grid the chunks were built from; rebuilt when the volume holds another one. */
+      std::shared_ptr<const LightProbeBake::ProbeVoxelGrid> m_voxelGrid;
+      std::vector<VoxelChunk> m_voxelChunks;
+
+      /** What the voxel table holds, to skip the upload while nothing changed. */
+      Vec3 m_voxelEye             = Vec3(0.0f);
+      Vec3 m_voxelDir             = Vec3(0.0f);
+      int m_voxelLayers           = 0;
 
       /** A light probe volume in the scene has VisualiseDensity on; found while gathering samples. */
-      bool m_showProbeDensity                = false;
+      bool m_showProbeDensity     = false;
       /** Base spacing and deepest level of the first volume that showed its density. */
-      float m_probeDensitySpacing            = 0.0f;
-      uint m_probeDensityLevels              = 0;
-      CameraPtr m_camera                     = nullptr;
+      float m_probeDensitySpacing = 0.0f;
+      uint m_probeDensityLevels   = 0;
+      CameraPtr m_camera          = nullptr;
 
       /** Selected entity list. */
       EntityPtrArray m_selecteds;

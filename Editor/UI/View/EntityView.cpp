@@ -555,6 +555,21 @@ namespace ToolKit
                 showEditorRow(&editorVolume->ParamVisualiseProbeStatus());
                 showEditorRow(&editorVolume->ParamVisualiseProbeSize());
                 showEditorRow(&editorVolume->ParamVisualiseDensity());
+
+                // Probe placement by voxels, and the view of the grid it uses.
+                showEditorRow(&editorVolume->ParamVoxelPlacement());
+                showEditorRow(&editorVolume->ParamPlacementVoxelSize());
+                showEditorRow(&editorVolume->ParamVisualiseVoxels());
+                showEditorRow(&editorVolume->ParamVisualiseVoxelInterior());
+
+                ImGui::BeginDisabled(editorVolume->IsBaking() || editorVolume->IsVoxelizing());
+                if (ImGui::Button("Voxelize"))
+                {
+                  editorVolume->RequestVoxelize();
+                }
+                ImGui::EndDisabled();
+                UI::HelpMarker(TKLoc,
+                               "Rebuilds the placement voxel grid the voxel view shows, after the scene changed.");
               }
             }
           }

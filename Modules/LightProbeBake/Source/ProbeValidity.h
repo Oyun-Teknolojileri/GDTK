@@ -43,15 +43,43 @@ namespace ToolKit
      * A caller that wants the pre-leak-fix behaviour sets backfaceThreshold to one and
      * minFrontDistance to zero, which leaves the enclosure pre-check as the only rejection.
      */
+    /** How a bake decides whether a probe's lattice position can be measured at. */
+    enum class ProbePlacementMode : uint8
+    {
+      /**
+       * A voxel grid of the scene (ProbeVoxels.h): a probe in a voxel a triangle touches, or in empty
+       * space the sky does not reach, is dropped. Nothing is moved.
+       */
+      Voxels,
+      /** The validity rays below, with relocation and the contact steps. */
+      Rays
+    };
+
     struct ProbeLeakParams
     {
+      /** Which test places the probes. The fields after voxelMargin are read by the ray test alone. */
+      ProbePlacementMode placement = ProbePlacementMode::Voxels;
+
+      /**
+       * Edge of a placement voxel, in world units. Grown on a box that would need too many of them;
+       * the probes near a surface are decided by the triangles, so that costs no precision.
+       */
+      float voxelSize              = 0.1f;
+
+      /**
+       * A probe nearer than this to a triangle is dropped by the voxel placement, in cells of the
+       * level being placed. The same fraction of a cell the ray test's minFrontDistance holds a probe
+       * to, so a fine level keeps the probes a coarse one would lose.
+       */
+      float voxelMargin            = 0.15f;
+
       /**
        * Rays cast per probe, spread evenly over the sphere by a fibonacci sequence.
        *
        * Fixed rather than random: the test has to give the same answer for the same geometry, so a
        * bake and a re-bake of it agree, and relocation iterations can be compared to each other.
        */
-      int rayCount             = 96;
+      int rayCount                 = 96;
 
       /**
        * Fraction of the rays that may hit the BACK of a surface before the probe counts as buried.
@@ -60,7 +88,7 @@ namespace ToolKit
        * inside the geometry it bounds. A probe inside a wall or a closed volume sees mostly backs,
        * which is what this measures.
        */
-      float backfaceThreshold  = 0.25f;
+      float backfaceThreshold      = 0.25f;
 
       /**
        * A front face nearer than this counts as the probe being inside the wall.
@@ -68,7 +96,7 @@ namespace ToolKit
        * Zero disables the test. Half a cell is the interesting range: closer than that, the probe is
        * on the wrong side of a face it was meant to sample the room from.
        */
-      float minFrontDistance   = 0.15f;
+      float minFrontDistance       = 0.15f;
 
       /**
        * Longest a relocation may move a probe from its lattice position, in cells; a sphere, not a box.
@@ -79,13 +107,13 @@ namespace ToolKit
        * needs the help. The two numbers together keep the error bounded on a coarse grid and the
        * push useful on a fine one.
        */
-      float maxRelocation      = 0.35f;
+      float maxRelocation          = 0.35f;
 
       /** Smallest the relocation budget may be, in world units. See maxRelocation. */
-      float maxRelocationWorld = 0.25f;
+      float maxRelocationWorld     = 0.25f;
 
       /** How far past the surface a relocation puts the probe, so it clears the face it crossed. */
-      float relocationEpsilon  = 0.05f;
+      float relocationEpsilon      = 0.05f;
 
       /**
        * A lattice position closer than this to the face it was moved out through lies ON that
@@ -97,7 +125,7 @@ namespace ToolKit
        * grid - and dropping them left every face without a probe column of its own, read as flat
        * strips from the probes at its edges.
        */
-      float surfaceContact     = 0.05f;
+      float surfaceContact         = 0.05f;
 
       /**
        * Times a buried probe may be moved and re-tested before the bake gives up.
@@ -105,13 +133,13 @@ namespace ToolKit
        * Giving up does not throw the probe away: it is traced where it stands, the way a bake
        * without this stage did. A cell keeps a value either way.
        */
-      int relocationIterations = 3;
+      int relocationIterations     = 3;
 
       /**
        * A hit farther than this many cells away counts as open when openness is measured; a
        * relocation keeps the most open of its valid candidates.
        */
-      float visibilityDistance = 1.0f;
+      float visibilityDistance     = 1.0f;
     };
 
     /**

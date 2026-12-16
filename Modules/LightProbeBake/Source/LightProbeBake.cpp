@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cfloat>
 #include <chrono>
 #include <numeric>
 
@@ -651,7 +652,51 @@ namespace ToolKit
         }
       }
 
-      const int samples = glm::max(1, request.samples);
+      // The placement grid. A caller that traces many regions of one snapshot hands one in; a lone bake
+      // builds it over the probes it decides about - the drawn box and a cell around it, the probes
+      // past that are neither traced nor slotted.
+      const bool placeByVoxels = request.leak.placement == ProbePlacementMode::Voxels;
+      ProbeVoxelGridPtr voxels = placeByVoxels ? request.voxels : nullptr;
+      if (placeByVoxels && voxels == nullptr)
+      {
+        Vec3 localMin = request.boxMin;
+        Vec3 localMax = request.boxMax;
+        if (request.HasFocus())
+        {
+          localMin = glm::max(localMin, request.focusMin - cellSize);
+          localMax = glm::min(localMax, request.focusMax + cellSize);
+        }
+
+        ProbeVoxelGrid::Params voxelParams;
+        voxelParams.boxMin = Vec3(FLT_MAX);
+        voxelParams.boxMax = Vec3(-FLT_MAX);
+        for (int corner = 0; corner < 8; ++corner)
+        {
+          const Vec3 local((corner & 1) ? localMax.x : localMin.x,
+                           (corner & 2) ? localMax.y : localMin.y,
+                           (corner & 4) ? localMax.z : localMin.z);
+          const Vec3 world   = Vec3(request.volumeTransform * Vec4(local, 1.0f));
+          voxelParams.boxMin = glm::min(voxelParams.boxMin, world);
+          voxelParams.boxMax = glm::max(voxelParams.boxMax, world);
+        }
+        voxelParams.voxelSize = request.leak.voxelSize;
+        voxelParams.cancel    = request.cancel;
+        voxelParams.verbose   = request.verbose;
+
+        auto grid             = std::make_shared<ProbeVoxelGrid>();
+        if (!grid->Build(scene, voxelParams, result.error))
+        {
+          return false;
+        }
+        voxels = grid;
+      }
+      result.voxels              = voxels;
+
+      // The longest step the voxel placement may take a probe off a surface: the relocation clamp.
+      const float voxelMaxOffset = glm::max(glm::max(request.leak.maxRelocation, 0.0f) * smallestCell,
+                                            glm::max(request.leak.maxRelocationWorld, 0.0f));
+
+      const int samples          = glm::max(1, request.samples);
       const TraceContext traceContext {&scene, glm::max(1, request.bounces)};
 
       // The GPU traces the paths when the caller gave it a context; the placement below stays on the
@@ -693,6 +738,8 @@ namespace ToolKit
       std::atomic<uint> relocatedCount {0};
       std::atomic<uint> unplaceableCount {0};
       std::atomic<uint> buriedCount {0};
+      std::atomic<uint> voxelSurfaceCount {0};
+      std::atomic<uint> voxelInteriorCount {0};
 
       // Probes that are still inside geometry after every move the bake was allowed to make. They are
       // not traced and they are not copied over either: the runtime drops a probe it has no value for
@@ -748,7 +795,7 @@ namespace ToolKit
       // probe at a time on the CPU, were most of the bake.
       std::vector<uint> gpuPlacementRow;
       std::vector<ProbePlacementResult> gpuPlaced;
-      if (gpuTracer != nullptr && !(request.cancel != nullptr && request.cancel->load()))
+      if (!placeByVoxels && gpuTracer != nullptr && !(request.cancel != nullptr && request.cancel->load()))
       {
         using poolstl::iota_iter;
 
@@ -915,7 +962,29 @@ namespace ToolKit
                         // costs.
                         Vec3 tracePosition         = positions[index];
 
-                        if (!farFromGeometry)
+                        if (!farFromGeometry && placeByVoxels)
+                        {
+                          // The voxel the lattice position falls in decides alone, and nothing is moved:
+                          // a probe on or in geometry holds no value and the runtime drops it, the side
+                          // a surface faces is measured by the probes standing in open air there.
+                          const VoxelPlacement placed = voxels->Place(scene,
+                                                                      positions[index],
+                                                                      request.leak.voxelMargin * smallestCell,
+                                                                      request.leak.surfaceContact * smallestCell,
+                                                                      voxelMaxOffset);
+                          if (placed.state != VoxelState::Open)
+                          {
+                            acceptable         = false;
+                            leftInvalid[index] = 1;
+                            (placed.state == VoxelState::Surface ? voxelSurfaceCount : voxelInteriorCount).fetch_add(1);
+                          }
+                          else if (placed.moved)
+                          {
+                            tracePosition = placed.position;
+                            relocatedCount.fetch_add(1);
+                          }
+                        }
+                        else if (!farFromGeometry)
                         {
                           // One call decides the whole thing: the enclosure pre-check, the validity
                           // rays, and the moves that look for a position close enough to the cell.
@@ -1060,15 +1129,30 @@ namespace ToolKit
         return false;
       }
 
+      result.voxelSurfaceProbes  = voxelSurfaceCount.load();
+      result.voxelInteriorProbes = voxelInteriorCount.load();
       result.relocatedProbes     = relocatedCount.load();
-      result.stillInvalidProbes  = unplaceableCount.load();
+      result.stillInvalidProbes  = unplaceableCount.load() + result.voxelSurfaceProbes + result.voxelInteriorProbes;
       result.buriedLatticeProbes = buriedCount.load();
       result.badProbes           = result.relocatedProbes + result.stillInvalidProbes + result.buriedLatticeProbes;
 
       const auto percent         = [probeCount](uint count) -> double
       { return probeCount > 0 ? 100.0 * (double) count / (double) probeCount : 0.0; };
 
-      if (request.verbose)
+      if (request.verbose && placeByVoxels)
+      {
+        TK_LOG("Probe bake: voxel placement at %.3f stepped %u probes (%.1f%% of the grid) off a surface, dropped "
+               "%u (%.1f%%) on a surface and %u (%.1f%%) inside geometry.",
+               voxels->VoxelSize(),
+               result.relocatedProbes,
+               percent(result.relocatedProbes),
+               result.voxelSurfaceProbes,
+               percent(result.voxelSurfaceProbes),
+               result.voxelInteriorProbes,
+               percent(result.voxelInteriorProbes));
+      }
+
+      if (request.verbose && !placeByVoxels)
       {
         TK_LOG("Probe bake: %u of %zu probes (%.1f%%) hold a position light can not be measured at: "
                "%d rays, back face threshold %.2f, front face distance %.2f cells.",
@@ -1080,7 +1164,7 @@ namespace ToolKit
                request.leak.minFrontDistance);
       }
 
-      if (request.verbose)
+      if (request.verbose && !placeByVoxels)
       {
         TK_LOG("Probe bake: pushed %u of them (%.1f%% of the grid) out of the geometry and traced them "
                "there; %u (%.1f%% of the grid) had no position light can be measured at and are left "
@@ -1091,7 +1175,7 @@ namespace ToolKit
                percent(result.stillInvalidProbes));
       }
 
-      if (request.verbose)
+      if (request.verbose && !placeByVoxels)
       {
         TK_LOG("Probe bake: %u of them (%.1f%% of the grid) sat inside geometry in a cell a solid "
                "thinner than a cell could not be pushed out of, so their far side measurement is "

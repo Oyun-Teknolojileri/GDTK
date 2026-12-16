@@ -1452,6 +1452,27 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   as absent rather than as black. Nothing is invented for it: an average of its neighbours would have
   to come from one side of the wall or the other, and that is the leak this stage removes.
 
+  **Voxel placement** (`ProbeVoxels.h`, `ProbeLeakParams::placement`, the default) replaces the
+  rays above with a grid built once per bake. `ProbeVoxelGrid` marks every voxel a triangle touches
+  (conservative separating axis test, materials that pass light left out) and floods the empty
+  voxels from the grid's top layer, which is raised over the geometry in the box's footprint; empty
+  space the fill does not reach is Interior - inside a closed mesh, a thick wall, the ground. Two
+  bits a voxel; `voxelSize` 0.1 m, grown on a box that would need more than 2^29 voxels (0.55 m on
+  the 432 m battle royale box). A fill that reaches under a tenth of the empty space is taken as a
+  closed sky and makes every empty voxel open. `ProbeVoxelGrid::Place` decides a probe at triangle
+  precision: an Interior voxel drops it, an Open one keeps it, and in a Surface voxel it is open when
+  a segment reaches an Open voxel within two rings. A probe within `voxelMargin` (0.15 cells) of a
+  triangle steps off along one of 26 directions, within the relocation clamp, to the first open
+  position it reaches without crossing a surface past `surfaceContact`; none is dropped. The base
+  bake's grid is handed to every refinement region (`BakeRequest::voxels`, `BakeResult::voxels`).
+  `ProbeBake --placement rays|voxels --voxel-size --voxel-margin` switches and tunes it. Measured on
+  the battle royale harness (9 m base, 3 levels, 60 MB, graded against `refwide`): rays 8.72% of the
+  faces read wrong, voxels 12.67%, most of the gap at the 1 m and 0.33 m levels where the 0.55 m
+  voxels seal passages narrower than about two voxels; on a cropped box at 0.11 m voxels the level 3
+  gap is 10.5% against 12.8%. The editor volume has `VoxelPlacement`, `PlacementVoxelSize`, a
+  Voxelize button and a voxel view (`VisualiseVoxels` grey surface skin, `VisualiseVoxelInterior`
+  red interior skin; `EditorRenderer::GatherProbeVoxels`, `probeVoxelVisVert.shader`).
+
   `EvaluateProbeValidity` also counts the rays that leave the probe's surroundings at all (no hit,
   or a hit past `visibilityDistance` cells) while it casts the validity rays, and a relocation keeps
   the most open of its valid candidates. The bake used to dim a probe by that openness against its
@@ -3334,6 +3355,7 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Lightmap runtime component / scene bake settings | `ToolKit/Components/LightmapComponent.h`, `ToolKit/Source/LightmapSettings.h` |
 | Editor lightmap bake runner | `Editor/Source/LightmapBaker.h` |
 | Probe refinement (varying density levels, written into the pool) | `Modules/LightProbeBake/Source/ProbeRefine.h` |
+| Probe placement voxel grid (surface, open, interior) | `Modules/LightProbeBake/Source/ProbeVoxels.h` |
 | Open work collected from the retired plan docs | `gdtk-overview.md` 16 |
 | Host / platform glue (exec paths, shortcuts, app icon, local time) | `ToolKit/Common/PlatformHelper.h`; the engine reaches it only through host assigned hooks (`SetLocalTimeFn`, `SetEngineBuildStampFn`, `PluginManager` module hooks), see AGENTS.md "Platform-Specific Code" |
 | Workspace (project and workspace management) | `Modules/Workspace/Source/Workspace.h` |

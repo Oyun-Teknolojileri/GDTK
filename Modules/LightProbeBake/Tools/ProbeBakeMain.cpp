@@ -977,6 +977,13 @@ namespace ToolKit
       printf("  --bounces <n>      Surface bounces per path. Default 4.\n");
       printf("  --box <minx,miny,minz,maxx,maxy,maxz>\n");
       printf("                     World space volume box. Default: the scene bounds, padded.\n");
+      printf("  --placement <voxels|rays>\n");
+      printf("                     How the probes are placed. voxels (default) drops a probe in a voxel a\n");
+      printf("                     triangle touches or in empty space the sky does not reach; rays runs the\n");
+      printf("                     validity rays with relocation.\n");
+      printf("  --voxel-size <m>   Edge of a placement voxel. Default 0.1, grown on a box too large for it.\n");
+      printf("  --voxel-margin <c> A probe nearer than this to a triangle is dropped, in cells of its level.\n");
+      printf("                     Default 0.15.\n");
       printf("  --visibility <0|1> Whether the bake casts the probes' 26 direction neighbour visibility and\n");
       printf("                     --inspect / --pick weigh taps by it, as the runtime does (1, default).\n");
       printf("                     0 bakes and reads plain trilinear, to measure what it buys; a\n");
@@ -1778,6 +1785,54 @@ namespace ToolKit
           return 1;
         }
         g_inspectDirectional = glm::clamp((float) std::atof(value), 0.0f, 1.0f);
+      }
+      else if (flag == "--placement")
+      {
+        const char* value = next("--placement");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+
+        const String mode = value;
+        if (mode == "voxels")
+        {
+          request.leak.placement = LightProbeBake::ProbePlacementMode::Voxels;
+        }
+        else if (mode == "rays")
+        {
+          request.leak.placement = LightProbeBake::ProbePlacementMode::Rays;
+        }
+        else
+        {
+          printf("--placement takes voxels or rays.\n");
+          return 1;
+        }
+      }
+      else if (flag == "--voxel-size")
+      {
+        const char* value = next("--voxel-size");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+
+        const float size = (float) std::atof(value);
+        if (size <= 0.0f)
+        {
+          printf("--voxel-size takes a positive size in world units.\n");
+          return 1;
+        }
+        request.leak.voxelSize = size;
+      }
+      else if (flag == "--voxel-margin")
+      {
+        const char* value = next("--voxel-margin");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        request.leak.voxelMargin = std::max(0.0f, (float) std::atof(value));
       }
       else if (flag == "--visibility")
       {

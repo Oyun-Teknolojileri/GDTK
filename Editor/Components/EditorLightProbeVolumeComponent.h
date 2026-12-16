@@ -62,11 +62,42 @@ namespace ToolKit
       /** One line the inspector shows under the button. */
       String GetBakeStatus() const override;
 
+      /**
+       * Voxelizes the scene over the drawn box on a thread of its own, with the placement voxel size,
+       * for the voxel view. No-op while a bake or a voxelization runs. A bake that places by voxels
+       * replaces the grid with the one it used.
+       */
+      void RequestVoxelize();
+
+      bool IsVoxelizing() const { return m_voxelizing.load(); }
+
+      /** The latest placement grid, from a bake or RequestVoxelize; null before either. */
+      LightProbeBake::ProbeVoxelGridPtr GetVoxels() const;
+
+      /** Placement settings the bake and RequestVoxelize take. */
+      LightProbeBake::ProbeLeakParams GetPlacementParams() const;
+
      protected:
       void ParameterConstructor() override;
 
      private:
       void FinishBake();
+
+      /** The world box the placement grid covers: the drawn box and a probe cell around it. */
+      void GetVoxelBox(Vec3& boxMin, Vec3& boxMax);
+
+      void SetVoxels(const LightProbeBake::ProbeVoxelGridPtr& voxels);
+
+      std::thread m_voxelThread;
+      std::atomic<bool> m_voxelizing {false};
+      std::atomic<bool> m_voxelCancel {false};
+
+      /** Set when a voxelization failed, so the view does not start another one every frame. */
+      std::atomic<bool> m_voxelizeFailed {false};
+
+      /** Guards m_voxels, which the bake and voxelize threads write and the renderer reads. */
+      mutable std::mutex m_voxelMutex;
+      LightProbeBake::ProbeVoxelGridPtr m_voxels;
 
       std::thread m_bakeThread;
       mutable std::mutex m_statusMutex;
@@ -120,6 +151,27 @@ namespace ToolKit
        * nothing while off.
        */
       TKDeclareParam(bool, VisualiseDensity);
+
+      /**
+       * Places the probes by a voxel grid of the scene instead of the validity rays: a probe in a
+       * voxel a triangle touches, or in empty space the sky does not reach, is dropped. On by default.
+       */
+      TKDeclareParam(bool, VoxelPlacement);
+
+      /**
+       * Edge of a placement voxel, in world units. It is also the margin a probe keeps from a
+       * surface: up to a voxel diagonal.
+       */
+      TKDeclareParam(float, PlacementVoxelSize);
+
+      /**
+       * Draws the placement grid's surface voxels that face open space, grey. Voxelizes the drawn box
+       * when no grid is held yet; RequestVoxelize rebuilds it after the scene changed.
+       */
+      TKDeclareParam(bool, VisualiseVoxels);
+
+      /** Draws the skin of the empty space the sky does not reach - inside geometry - red. */
+      TKDeclareParam(bool, VisualiseVoxelInterior);
     };
 
     typedef std::shared_ptr<EditorLightProbeVolumeComponent> EditorLightProbeVolumeComponentPtr;

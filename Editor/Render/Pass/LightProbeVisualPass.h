@@ -34,7 +34,11 @@ namespace ToolKit
     class TK_EDITOR_API LightProbeVisualPass : public Pass
     {
      public:
-      LightProbeVisualPass();
+      /**
+       * @param cubes Draws every point as a cube shaded by its face instead of an unlit sphere: the
+       *              placement voxel view, where the shape of the grid is the point.
+       */
+      explicit LightProbeVisualPass(bool cubes = false);
 
       void Render() override;
       void PreRender() override;
@@ -51,6 +55,12 @@ namespace ToolKit
          * transform and the vertex shader places every instance from this table.
          */
         std::vector<Vec4> Samples;
+
+        /**
+         * Whether Samples changed since the last frame. A caller that leaves the points alone for
+         * many frames - the voxel view, hundreds of thousands of them - clears it to skip the upload.
+         */
+        bool Dirty = true;
       } m_params;
 
      private:
@@ -59,12 +69,12 @@ namespace ToolKit
 
      private:
       MaterialPtr m_material = nullptr;
-      MeshPtr m_sphereMesh   = nullptr;
+      MeshPtr m_markerMesh   = nullptr;
       DataTexturePtr m_table = nullptr;
 
       /** Row padded copy of the samples; nothing may read past the size the texture was made for. */
       std::vector<float> m_upload;
-      uint m_pointCount      = 0;
+      uint m_pointCount = 0;
 
       /** Passive state for the draw: the markers are solid geometry among the editor objects. */
       RenderState m_passState;
