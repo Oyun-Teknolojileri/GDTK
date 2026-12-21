@@ -103,7 +103,7 @@ namespace ToolKit
     const String g_outlinerStr("Outliner");
     const String g_propInspector("Property Inspector");
     const String g_engineSettingsStr("Engine Settings");
-const String g_worldSettingsStr("World Settings");
+    const String g_worldSettingsStr("World Settings");
     const String g_statsView("Statistics");
     const String g_matInspector("Material Inspector");
     const String g_dopeSheetStr("Dope Sheet");
@@ -168,6 +168,9 @@ const String g_worldSettingsStr("World Settings");
     /** Cyan enough to read against the night scenes the probe volumes are baked for. */
     const Vec3 g_lightProbeGizmoColor          = Vec3(0.35f, 0.8f, 1.0f);
     const Vec3 g_probeZoneGizmoColor           = Vec3(1.0f, 0.6f, 0.2f);
+
+    /** See through walls of a box being edited whose entity has no visible gizmo color of its own. */
+    const Vec3 g_boxEditGizmoColor             = Vec3(0.4f, 1.0f, 0.5f);
     const Vec3 g_gizmoLocked                   = Vec3(0.3f);
     const std::vector<Vec3> g_gizmoColor       = {g_gizmoRed, g_gizmoGreen, g_gizmoBlue};
     const Vec4 g_wndBgColor                    = Vec4(0.007024517f, 0.00959683f, 0.018735119f, 1.0f);
@@ -197,12 +200,12 @@ const String g_worldSettingsStr("World Settings");
     // Profiler / stats heat-map mid threshold. Sits between the warning
     // (yellow) and error (red) severities and has no console equivalent, so
     // it keeps its own pair of theme variants.
-    const Vec4 g_consoleOrangeColor          = Vec4(1.0f, 0.5f, 0.0f, 1.0f);
-    const Vec4 g_consoleOrangeColorLight     = Vec4(0.70f, 0.33f, 0.0f, 1.0f);
+    const Vec4 g_consoleOrangeColor            = Vec4(1.0f, 0.5f, 0.0f, 1.0f);
+    const Vec4 g_consoleOrangeColorLight       = Vec4(0.70f, 0.33f, 0.0f, 1.0f);
 
     // Fixed line number gutter of the console log.
-    const Vec4 g_consoleGutterColor          = Vec4(0.55f, 0.55f, 0.55f, 1.0f);
-    const Vec4 g_consoleGutterColorLight     = Vec4(0.35f, 0.35f, 0.35f, 1.0f);
+    const Vec4 g_consoleGutterColor            = Vec4(0.55f, 0.55f, 0.55f, 1.0f);
+    const Vec4 g_consoleGutterColorLight       = Vec4(0.35f, 0.35f, 0.35f, 1.0f);
 
     /**
      * Semantic editor colors. UI::GetColor() resolves the theme aware
@@ -241,20 +244,20 @@ const String g_worldSettingsStr("World Settings");
       Count
     };
 
-    const Vec4 g_blueTintButtonColor           = Vec4(0.043f, 0.173f, 0.325f, 1.0f);
-    const Vec4 g_blueTintButtonHoverColor      = Vec4(0.032f, 0.208f, 0.456f, 1.0f);
-    const Vec4 g_blueTintButtonActiveColor     = Vec4(0.018f, 0.247f, 0.612f, 1.0f);
+    const Vec4 g_blueTintButtonColor        = Vec4(0.043f, 0.173f, 0.325f, 1.0f);
+    const Vec4 g_blueTintButtonHoverColor   = Vec4(0.032f, 0.208f, 0.456f, 1.0f);
+    const Vec4 g_blueTintButtonActiveColor  = Vec4(0.018f, 0.247f, 0.612f, 1.0f);
 
-    const Vec4 g_greenTintButtonColor          = Vec4(0.0949f, 0.325f, 0.044f, 1.0f);
-    const Vec4 g_greenTintButtonHoverColor     = Vec4(0.099f, 0.456f, 0.032f, 1.0f);
-    const Vec4 g_greenTintButtonActiveColor    = Vec4(0.095f, 0.612f, 0.018f, 1.0f);
+    const Vec4 g_greenTintButtonColor       = Vec4(0.0949f, 0.325f, 0.044f, 1.0f);
+    const Vec4 g_greenTintButtonHoverColor  = Vec4(0.099f, 0.456f, 0.032f, 1.0f);
+    const Vec4 g_greenTintButtonActiveColor = Vec4(0.095f, 0.612f, 0.018f, 1.0f);
 
-    const Vec4 g_redTintButtonColor            = Vec4(0.325f, 0.043f, 0.043f, 1.0f);
-    const Vec4 g_redTintButtonHoverColor       = Vec4(0.456f, 0.032f, 0.032f, 1.0f);
-    const Vec4 g_redTintButtonActiveColor      = Vec4(0.612f, 0.018f, 0.018f, 1.0f);
+    const Vec4 g_redTintButtonColor         = Vec4(0.325f, 0.043f, 0.043f, 1.0f);
+    const Vec4 g_redTintButtonHoverColor    = Vec4(0.456f, 0.032f, 0.032f, 1.0f);
+    const Vec4 g_redTintButtonActiveColor   = Vec4(0.612f, 0.018f, 0.018f, 1.0f);
 
     // Editor settings.
-    const size_t g_maxUndoCount                = 50;
+    const size_t g_maxUndoCount             = 50;
     const UVec2 g_max2dGridSize(100 * 100 * 2);
 
 // In the Vulkan build the editor wraps every texture handed to ImGui in a cached descriptor set,

@@ -82,7 +82,9 @@ namespace ToolKit
             UI::ToggleButton(EditorImGuiTextureCache::Acquire(UI::m_cubeIcon), ImVec2(32, 32), isCurrentMod) &&
                 !isCurrentMod,
             ModId::BoxEdit);
-        UI::HelpMarker(TKLoc + m_owner->m_name, "Box Edit\nEdit bounding volumes by dragging face handles.");
+        UI::HelpMarker(
+            TKLoc + m_owner->m_name,
+            "Box Edit\nEdit bounding volumes by dragging face handles.\nX: x-ray walls, C: fit to the room.");
 
         ImGui::Spacing();
         ImGui::Separator();

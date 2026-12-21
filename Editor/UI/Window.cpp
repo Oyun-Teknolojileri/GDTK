@@ -9,6 +9,7 @@
 
 #include "Action.h"
 #include "App.h"
+#include "BoxEditMod.h"
 #include "EditorViewport.h"
 #include "MathUtil.h"
 #include "Mod.h"
@@ -233,14 +234,23 @@ namespace ToolKit
         ModManager::GetInstance()->DispatchSignal(BaseMod::m_duplicate);
       }
 
-      if (ImGui::IsKeyPressed(ImGuiKey_C, false) && !Exist(mask, ImGuiKey_C))
+      // Fits the selected box to its room. Left alone with ctrl, which is copy by habit.
+      if (ImGui::IsKeyPressed(ImGuiKey_C, false) && !ImGui::IsKeyDown(ImGuiMod_Ctrl) && !Exist(mask, ImGuiKey_C))
       {
-        ModManager::GetInstance()->SetMod(true, ModId::Cursor);
+        BoxEditMod::FitSelection();
       }
 
       if (ImGui::IsKeyPressed(ImGuiKey_X, false) && !Exist(mask, ImGuiKey_X))
       {
-        ModManager::GetInstance()->SetMod(true, ModId::BoxEdit);
+        // X again, with the tool already on, switches its see through walls.
+        if (BoxEditMod* boxEdit = GetActiveBoxEditMod())
+        {
+          boxEdit->ToggleXRay();
+        }
+        else
+        {
+          ModManager::GetInstance()->SetMod(true, ModId::BoxEdit);
+        }
       }
 
       if (ImGui::IsKeyPressed(ImGuiKey_B, false) && !Exist(mask, ImGuiKey_B))

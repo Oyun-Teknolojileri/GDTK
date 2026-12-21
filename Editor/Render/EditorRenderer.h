@@ -12,6 +12,7 @@
 #include "Gizmo.h"
 #include "GizmoPass.h"
 #include "LightProbeVisualPass.h"
+#include "XRayBoxPass.h"
 
 #include <BillboardPass.h>
 #include <BloomPass.h>
@@ -134,6 +135,9 @@ namespace ToolKit
       FullQuadPassPtr m_skipFramePass        = nullptr;
       LightProbeVisualPassPtr m_probeVisual  = nullptr;
       LightProbeVisualPassPtr m_voxelVisual  = nullptr;
+
+      /** Walls of the boxes the box edit tool works on, while its x-ray is on. */
+      XRayBoxPassPtr m_xrayBoxPass           = nullptr;
 
       /**
        * One block of the placement grid with a surface or the edge of an interior in it. Its drawable

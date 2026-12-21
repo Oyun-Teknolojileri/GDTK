@@ -27,6 +27,7 @@ namespace ToolKit
       std::function<Vec3()> GetPositionOffset;
       std::function<void(const Vec3&)> SetSize;
       std::function<void(const Vec3&)> SetPositionOffset;
+      bool ownGeometry      = false; //!< The box is around the entity's own meshes, not a room it stands in.
       bool worldSpaceOffset = false; //!< If true, offset is applied in world space along face normal.
 
       bool IsValid() const
@@ -48,6 +49,23 @@ namespace ToolKit
       void UnInit() override;
       void Update(float deltaTime) override;
       void Signal(SignalId signal) override;
+
+      /** Shows or hides the see through walls of the edited boxes, X while the tool is on. */
+      void ToggleXRay();
+
+      /**
+       * The boxes to show as see through walls: that of every selected entity the tool can edit, none
+       * while the x-ray is off.
+       * @param boxes Gets a world transform per box that takes the cube of side one around the origin to it.
+       * @param color Gets the color of the walls, picked by the current selection.
+       */
+      void GetXRayBoxes(std::vector<Mat4>& boxes, Vec3& color) const;
+
+      /**
+       * Fits the box of the current selection to the room around it, the C key whichever tool is on.
+       * Works on every box this tool can edit; undone in one step.
+       */
+      static void FitSelection();
 
      private:
       /** Returns true if the current selection has a box-editable component. */
@@ -78,6 +96,7 @@ namespace ToolKit
       BoxEditGizmoPtr m_gizmo;
 
      private:
+      bool m_xray        = false;
       bool m_dragging    = false;
       BoxFace m_dragFace = BoxFace::None;
       PlaneEquation m_dragPlane;
@@ -88,6 +107,9 @@ namespace ToolKit
       Action* m_dragAction        = nullptr;
       ObjectId m_reportedEntityId = NullHandle; //!< Selection the unavailable report was made for.
     };
+
+    /** The box edit tool if it is the active one, null otherwise. */
+    TK_EDITOR_API BoxEditMod* GetActiveBoxEditMod();
 
     // BoxEditAction
     //////////////////////////////////////////

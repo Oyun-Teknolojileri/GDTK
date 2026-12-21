@@ -8,6 +8,7 @@
 #include "EditorRenderer.h"
 
 #include "App.h"
+#include "BoxEditMod.h"
 #include "EditorApi.h"
 #include "EditorCanvas.h"
 #include "EditorScene.h"
@@ -58,6 +59,7 @@ namespace ToolKit
       m_outlinePass     = nullptr;
       m_probeVisual     = nullptr;
       m_voxelVisual     = nullptr;
+      m_xrayBoxPass     = nullptr;
       m_voxelGrid       = nullptr;
       m_voxelChunks.clear();
     }
@@ -253,6 +255,14 @@ namespace ToolKit
           m_passArray.push_back(m_editorPass);
         }
 
+        // After the scene and the editor objects, which it covers, and before the gizmos.
+        if (!m_xrayBoxPass->m_params.Boxes.empty())
+        {
+          m_xrayBoxPass->m_params.Cam         = m_camera;
+          m_xrayBoxPass->m_params.FrameBuffer = mainBuffer;
+          m_passArray.push_back(m_xrayBoxPass);
+        }
+
         // Gizmos and editor billboards go to an overlay target of their own. They clear depth to stay in
         // front of the scene, and the scene's depth is what the occlusion grid is reduced from at the top of
         // the next frame, so clearing it here is what used to leave the editor with a grid it could not use.
@@ -380,6 +390,13 @@ namespace ToolKit
       // Generate Selection boundary and Environment component boundary.
       m_selecteds.clear();
       scene->GetSelectedEntities(m_selecteds);
+
+      // See through walls of the boxes being edited; the tool decides which and in what color.
+      m_xrayBoxPass->m_params.Boxes.clear();
+      if (const BoxEditMod* boxEdit = GetActiveBoxEditMod())
+      {
+        boxEdit->GetXRayBoxes(m_xrayBoxPass->m_params.Boxes, m_xrayBoxPass->m_params.Color);
+      }
 
       // Construct gizmo objects.
       for (EntityPtr ntt : m_selecteds)
@@ -1400,6 +1417,7 @@ namespace ToolKit
       m_outlinePass         = MakeNewPtr<OutlinePass>();
       m_probeVisual         = MakeNewPtr<LightProbeVisualPass>();
       m_voxelVisual         = MakeNewPtr<LightProbeVisualPass>(true);
+      m_xrayBoxPass         = MakeNewPtr<XRayBoxPass>();
       m_skipFramePass       = MakeNewPtr<FullQuadPass>();
       m_resolvedFramebuffer = MakeNewPtr<Framebuffer>();
     }

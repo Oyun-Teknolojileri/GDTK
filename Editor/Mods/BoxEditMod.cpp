@@ -13,12 +13,14 @@
 #include "TransformMod.h"
 
 #include <AABBOverrideComponent.h>
+#include <BoxFit.h>
 #include <DirectionComponent.h>
 #include <EnvironmentComponent.h>
 #include <LightProbeVolumeComponent.h>
 #include <MathUtil.h>
 #include <ProbeZone.h>
 #include <SDL.h>
+#include <Sky.h>
 
 namespace ToolKit
 {
@@ -32,6 +34,61 @@ namespace ToolKit
       {
         const BoundingBox box = ntt->GetBoundingBox(false);
         return box.max - box.min;
+      }
+
+      /** Fits the entity's box to the room around it, see FitBoxToSurroundings. */
+      bool FitEntityBox(const EntityPtr& ntt, const BoxEditContext& ctx)
+      {
+        // A zone has its own sample count and fits from where its node was put.
+        if (ProbeZone* zone = ntt->As<ProbeZone>())
+        {
+          return zone->FitToSurroundings();
+        }
+
+        const Mat4 world      = ctx.GetWorldTransform();
+        const BoundingBox box = ctx.GetBoundingBox();
+
+        BoxFitParams params;
+        params.scene          = GetApp()->GetCurrentScene();
+        params.name           = ntt->GetNameVal();
+        params.current.centre = Vec3(world * Vec4(box.GetCenter(), 1.0f));
+        params.origin         = params.current.centre;
+        params.ignored        = ctx.ownGeometry ? ntt : nullptr;
+        for (int i = 0; i < 3; ++i)
+        {
+          const float scale      = glm::max(glm::length(Vec3(world[i])), g_boxEditMinExtent);
+          params.current.axes[i] = Vec3(world[i]) / scale;
+          params.current.size[i] = (box.max[i] - box.min[i]) * scale;
+        }
+
+        // Only a node that carries nothing but the box is turned, not a mesh or what hangs below it.
+        params.turn = !ctx.ownGeometry && !ntt->IsDrawable() && ntt->m_node->m_children.empty();
+
+        OrientedBox fitted;
+        if (!FitBoxToSurroundings(params, fitted))
+        {
+          return false;
+        }
+
+        if (params.turn)
+        {
+          ntt->m_node->SetOrientation(glm::quat_cast(fitted.axes), TransformationSpace::TS_WORLD);
+        }
+
+        const Mat4 turned = ctx.GetWorldTransform();
+        Vec3 size         = fitted.size;
+        for (int i = 0; i < 3; ++i)
+        {
+          size[i] /= glm::max(glm::length(Vec3(turned[i])), g_boxEditMinExtent);
+        }
+        ctx.SetSize(size);
+
+        // Moved by what the resized box is off by, as the offset is a centre for some and a corner for others.
+        const Vec3 centre = ctx.GetBoundingBox().GetCenter();
+        const Vec3 delta  = ctx.worldSpaceOffset ? fitted.centre - Vec3(ctx.GetWorldTransform() * Vec4(centre, 1.0f))
+                                                 : Vec3(glm::inverse(turned) * Vec4(fitted.centre, 1.0f)) - centre;
+        ctx.SetPositionOffset(ctx.GetPositionOffset() + delta);
+        return true;
       }
     } // namespace
 
@@ -159,6 +216,91 @@ namespace ToolKit
       BaseMod::Signal(signal);
     }
 
+    void BoxEditMod::ToggleXRay()
+    {
+      m_xray = !m_xray;
+      GetApp()->SetStatusMsg(m_xray ? "Box x-ray on." : "Box x-ray off.");
+    }
+
+    void BoxEditMod::GetXRayBoxes(std::vector<Mat4>& boxes, Vec3& color) const
+    {
+      boxes.clear();
+      color = g_boxEditGizmoColor;
+      if (!m_xray)
+      {
+        return;
+      }
+
+      EditorScenePtr scene = GetApp()->GetCurrentScene();
+      EntityPtrArray selecteds;
+      scene->GetSelectedEntities(selecteds);
+      for (const EntityPtr& ntt : selecteds)
+      {
+        // The sky's environment volume is the whole world, it is not shown as a box.
+        if (ntt->IsA<Sky>())
+        {
+          continue;
+        }
+
+        const BoxEditContext context = BuildContextFromEntity(ntt);
+        if (!context.IsValid())
+        {
+          continue;
+        }
+
+        const BoundingBox box = context.GetBoundingBox();
+        boxes.push_back(glm::scale(glm::translate(context.GetWorldTransform(), box.GetCenter()), box.max - box.min));
+      }
+
+      // The color of the outline the edited entity already has, where it has one that shows.
+      const EntityPtr current = scene->GetCurrentSelection();
+      if (current != nullptr && current->GetComponent<EnvironmentComponent>() == nullptr)
+      {
+        if (current->GetComponent<LightProbeVolumeComponent>() != nullptr)
+        {
+          color = g_lightProbeGizmoColor;
+        }
+        else if (current->IsA<ProbeZone>())
+        {
+          color = g_probeZoneGizmoColor;
+        }
+      }
+    }
+
+    void BoxEditMod::FitSelection()
+    {
+      // Not under a drag, whose own undo step holds the box, nor over a running game.
+      if (ImGui::IsMouseDown(ImGuiMouseButton_Left) || GetApp()->m_gameMod != GameMod::Stop)
+      {
+        return;
+      }
+
+      EntityPtr ntt = GetApp()->GetCurrentScene()->GetCurrentSelection();
+      if (ntt == nullptr)
+      {
+        GetApp()->SetStatusMsg("Select a box to fit.");
+        return;
+      }
+
+      const BoxEditContext ctx = BuildContextFromEntity(ntt);
+      if (!ctx.IsValid())
+      {
+        GetApp()->SetStatusMsg(g_statusFailed);
+        return;
+      }
+
+      ActionManager::GetInstance()->AddAction(new BoxEditAction(ntt));
+      if (FitEntityBox(ntt, ctx))
+      {
+        GetApp()->SetStatusMsg("Box fitted.");
+      }
+      else
+      {
+        ActionManager::GetInstance()->RemoveLastAction();
+        GetApp()->SetStatusMsg(g_statusFailed);
+      }
+    }
+
     BoxEditContext BoxEditMod::BuildContextFromEntity(EntityPtr ntt)
     {
       BoxEditContext ctx;
@@ -239,6 +381,7 @@ namespace ToolKit
         ctx.GetPositionOffset = [aabbComp]() { return aabbComp->GetPositionOffsetVal(); };
         ctx.SetSize           = [aabbComp](const Vec3& s) { aabbComp->SetSizeVal(s); };
         ctx.SetPositionOffset = [aabbComp](const Vec3& o) { aabbComp->SetPositionOffsetVal(o); };
+        ctx.ownGeometry       = true;
         return ctx;
       }
 
@@ -307,6 +450,7 @@ namespace ToolKit
         ntt->m_node->SetScale(newScale);
       };
       ctx.SetPositionOffset = [ntt](const Vec3& o) { ntt->m_node->SetTranslation(o, TransformationSpace::TS_WORLD); };
+      ctx.ownGeometry       = true;
       ctx.worldSpaceOffset  = true;
 
       return ctx;
@@ -544,6 +688,16 @@ namespace ToolKit
         ActionManager::GetInstance()->AddAction(m_dragAction);
         m_dragAction = nullptr;
       }
+    }
+
+    BoxEditMod* GetActiveBoxEditMod()
+    {
+      const std::vector<BaseMod*>& mods = ModManager::GetInstance()->m_modStack;
+      if (mods.empty() || mods.back()->m_id != ModId::BoxEdit)
+      {
+        return nullptr;
+      }
+      return static_cast<BoxEditMod*>(mods.back());
     }
 
     // BoxEditAction
