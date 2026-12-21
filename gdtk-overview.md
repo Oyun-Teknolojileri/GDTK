@@ -1342,10 +1342,10 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   object that changes zone blends between the two over 300 ms; one that touches a zone and is as long
   as it (`IsTooLargeForProbeZones`) is not filtered. Jobs of different zones do not share an instanced
   draw. The editor creates one from Light -> Probe Zone and edits its box with the box edit tool.
-  Its `AutoFit` button (`ProbeZone::FitToSurroundings`) fits the box to the room the node stands in: it
-  casts `SampleCount` rays from the node, lifted off the surface it stands on, drops the hits far beyond
-  the average that lie past a gap in depth (a street through a door), turns the node about the up axis to the walls' heading and puts each face on the wall that
-  fills most of the view that way.
+  `ProbeZone::FitToSurroundings` fits the box to the room the node stands in: it casts 1024 rays from the
+  node, lifted off the surface it stands on, drops the hits far beyond the average that lie past a gap in
+  depth (a street through a door), turns the node about the up axis to the walls' heading and puts each
+  face on the wall that fills most of the view that way.
   P in a viewport adds a zone at the 3D cursor and fits it. The fit itself is `FitBoxToSurroundings`
   (`ToolKit/Source/BoxFit.h`). C fits the selected box whichever tool is on, for everything the box edit
   tool edits (volumes, zones, AABB overrides, meshes). X turns the box edit tool on, and once it is on

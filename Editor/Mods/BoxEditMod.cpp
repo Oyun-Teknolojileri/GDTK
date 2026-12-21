@@ -39,7 +39,6 @@ namespace ToolKit
       /** Fits the entity's box to the room around it, see FitBoxToSurroundings. */
       bool FitEntityBox(const EntityPtr& ntt, const BoxEditContext& ctx)
       {
-        // A zone has its own sample count and fits from where its node was put.
         if (ProbeZone* zone = ntt->As<ProbeZone>())
         {
           return zone->FitToSurroundings();
@@ -52,8 +51,11 @@ namespace ToolKit
         params.scene          = GetApp()->GetCurrentScene();
         params.name           = ntt->GetNameVal();
         params.current.centre = Vec3(world * Vec4(box.GetCenter(), 1.0f));
-        params.origin         = params.current.centre;
         params.ignored        = ctx.ownGeometry ? ntt : nullptr;
+
+        // Seen from where the node was put, which a fit leaves alone, so fitting again starts from the same
+        // place. A mesh is its own box and has only its middle.
+        params.origin         = ctx.worldSpaceOffset ? params.current.centre : Vec3(world[3]);
         for (int i = 0; i < 3; ++i)
         {
           const float scale      = glm::max(glm::length(Vec3(world[i])), g_boxEditMinExtent);

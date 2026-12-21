@@ -49,7 +49,7 @@ namespace ToolKit
     ProbeZoneBox GetZoneBox() const;
 
     /**
-     * Fits the box to the room the node stands in with SampleCount rays, direction included, see
+     * Fits the box to the room the node stands in, direction included, see
      * FitBoxToSurroundings. The node keeps its place and takes the heading.
      *
      * @return False, with the zone untouched, when the node is inside geometry or no ray hits anything.
@@ -59,12 +59,6 @@ namespace ToolKit
    public:
     TKDeclareParam(Vec3, Size);
     TKDeclareParam(Vec3, PositionOffset);
-
-    /** Rays FitToSurroundings casts. */
-    TKDeclareParam(int, SampleCount);
-
-    /** Calls FitToSurroundings. */
-    TKDeclareParam(VariantCallback, AutoFit);
 
    protected:
     void ParameterConstructor() override;

@@ -8,7 +8,6 @@
 #include "EntityView.h"
 
 #include "App.h"
-#include "BoxEditMod.h"
 #include "ComponentView.h"
 #include "CustomDataView.h"
 #include "TransformMod.h"
@@ -23,7 +22,6 @@
 #include <MathUtil.h>
 #include <Mesh.h>
 #include <Prefab.h>
-#include <ProbeZone.h>
 
 namespace ToolKit
 {
@@ -590,26 +588,6 @@ namespace ToolKit
                 if (LightProbe* probe = ntt->As<LightProbe>())
                 {
                   ComponentView::ShowLightProbeBake(probe->GetProbeVolume());
-                  continue;
-                }
-              }
-
-              // The fit moves the box and turns the node, so it is recorded like a box edit drag.
-              if (var->m_name == "AutoFit")
-              {
-                if (ProbeZone* zone = ntt->As<ProbeZone>())
-                {
-                  if (ImGui::Button("AutoFit"))
-                  {
-                    ActionManager::GetInstance()->AddAction(new BoxEditAction(ntt));
-                    if (!zone->FitToSurroundings())
-                    {
-                      ActionManager::GetInstance()->RemoveLastAction();
-                      GetApp()->SetStatusMsg(g_statusFailed);
-                    }
-                  }
-                  UI::HelpMarker(TKLoc,
-                                 "Casts SampleCount rays from the node and fits the box to the room around it.");
                   continue;
                 }
               }

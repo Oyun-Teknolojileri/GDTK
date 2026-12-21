@@ -29,6 +29,9 @@ namespace ToolKit
 
   namespace
   {
+    /** Rays a fit casts. */
+    constexpr uint FitRayCount          = 1024;
+
     /** Farthest surface a fit ray looks for, in meters. */
     constexpr float FitReach            = 50.0f;
 
@@ -455,17 +458,11 @@ namespace ToolKit
      * Each face goes to the wall that faces the origin along its axis and fills most of the view: a
      * piece of furniture or a slice of the street seen through a door takes fewer rays than the wall.
      * With no such wall it goes to the farthest hit that way that is not an outlier.
-     * @param foundFaces Faces a wall was found for.
      */
-    OrientedBox FitWalls(const FitHitArray& hits,
-                         const Vec3& origin,
-                         const OrientedBox& current,
-                         bool turn,
-                         int& foundFaces)
+    OrientedBox FitWalls(const FitHitArray& hits, const Vec3& origin, const OrientedBox& current, bool turn)
     {
       OrientedBox box;
-      box.axes   = current.axes;
-      foundFaces = 0;
+      box.axes = current.axes;
       if (turn)
       {
         const Vec3& right = current.axes[0];
@@ -514,7 +511,6 @@ namespace ToolKit
         if (most >= FitMinWallHits)
         {
           reach += FitMargin;
-          foundFaces++;
         }
         else if (farthest > 0.0f)
         {
@@ -549,11 +545,10 @@ namespace ToolKit
     }
 
     const FitMeshArray meshes = GatherFitMeshes(params.scene, params.origin, params.ignored);
-    const uint count          = (uint) glm::clamp(params.sampleCount, MinBoxFitSampleCount, MaxBoxFitSampleCount);
 
     const Vec3 start          = LiftOffSurface(meshes, params.origin);
     FitHitArray hits;
-    if (!CastFitSphere(meshes, start, count, hits))
+    if (!CastFitSphere(meshes, start, FitRayCount, hits))
     {
       TK_WRN("The box of '%s' is inside geometry, move it into the room to fit it.", params.name.c_str());
       return false;
@@ -566,30 +561,7 @@ namespace ToolKit
     }
 
     SortOutFarHits(hits);
-    int faces            = 0;
-    OrientedBox box      = FitWalls(hits, start, params.current, params.turn, faces);
-
-    // Seen from the middle, furniture beside the start hides less of the walls. Taken only when the
-    // middle is open and in plain sight of the start, so the fit does not move to the next room.
-    const Vec3 toCentre  = box.centre - start;
-    const float distance = glm::length(toCentre);
-    FitHit blocker;
-    if (distance > FitPassStep && !CastFitRay(meshes, start, toCentre / distance, distance, blocker))
-    {
-      FitHitArray centreHits;
-      if (CastFitSphere(meshes, box.centre, count, centreHits) && !centreHits.empty())
-      {
-        SortOutFarHits(centreHits);
-        int refinedFaces          = 0;
-        const OrientedBox refined = FitWalls(centreHits, box.centre, box, params.turn, refinedFaces);
-        if (refinedFaces >= faces)
-        {
-          box = refined;
-        }
-      }
-    }
-
-    result = box;
+    result = FitWalls(hits, start, params.current, params.turn);
     return true;
   }
 

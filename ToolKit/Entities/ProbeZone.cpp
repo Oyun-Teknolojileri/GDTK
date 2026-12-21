@@ -58,7 +58,6 @@ namespace ToolKit
     BoxFitParams params;
     params.scene          = scene;
     params.origin         = m_node->GetTranslation(TransformationSpace::TS_WORLD);
-    params.sampleCount    = GetSampleCountVal();
     params.name           = GetNameVal();
     params.current.centre = Vec3(world * Vec4(GetPositionOffsetVal(), 1.0f));
     for (int i = 0; i < 3; ++i)
@@ -105,27 +104,6 @@ namespace ToolKit
                           true,
                           true,
                           {false, true, -100000.0f, 100000.0f, 0.1f});
-
-    SampleCount_Define(DefaultBoxFitSampleCount,
-                       ProbeZoneCategory.Name,
-                       ProbeZoneCategory.Priority,
-                       true,
-                       true,
-                       {false, true, (float) MinBoxFitSampleCount, (float) MaxBoxFitSampleCount, 1.0f});
-
-    ProbeZoneWeakPtr weakSelf = Self<ProbeZone>();
-    AutoFit_Define(
-        [weakSelf]() -> void
-        {
-          if (ProbeZonePtr self = weakSelf.lock())
-          {
-            self->FitToSurroundings();
-          }
-        },
-        ProbeZoneCategory.Name,
-        ProbeZoneCategory.Priority,
-        true,
-        true);
   }
 
 } // namespace ToolKit
