@@ -20,6 +20,7 @@
 #include <GradientSky.h>
 #include <LightProbe.h>
 #include <Mesh.h>
+#include <ProbeZone.h>
 #include <ReflectionProbe.h>
 #include <Surface.h>
 
@@ -149,6 +150,11 @@ namespace ToolKit
         if (ImGui::MenuItem(ICON_FA_CUBE " Light Probe"))
         {
           createdEntity = MakeNewPtr<LightProbe>();
+        }
+
+        if (ImGui::MenuItem(ICON_FA_CUBE " Probe Zone"))
+        {
+          createdEntity = MakeNewPtr<ProbeZone>();
         }
 
         if (ImGui::MenuItem(ICON_FA_CIRCLE " Reflection Probe"))

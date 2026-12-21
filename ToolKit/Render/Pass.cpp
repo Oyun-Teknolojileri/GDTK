@@ -736,6 +736,37 @@ namespace ToolKit
     }
   }
 
+  void RenderJobProcessor::AssignProbeZones(RenderJobArray& jobs, Scene& scene)
+  {
+    const ProbeZoneBoxArray& zones = scene.UpdateProbeZones();
+    for (const LightProbeVolumeComponentPtr& volume : scene.GetProbeVolumes())
+    {
+      if (volume != nullptr)
+      {
+        volume->SetProbeZones(zones);
+      }
+    }
+
+    const Entity* lastEntity = nullptr;
+    ProbeZoneFilter filter;
+    for (RenderJob& job : jobs)
+    {
+      job.ProbeZones = ProbeZoneFilter();
+      if (zones.empty() || job.Entity == nullptr || job.ProbeVolume == nullptr || job.Lightmap != nullptr)
+      {
+        continue;
+      }
+
+      // The submeshes of an entity follow each other and share its zone.
+      if (job.Entity != lastEntity)
+      {
+        lastEntity = job.Entity;
+        filter     = scene.GetProbeZoneFilter(job.Entity->GetIdVal(), job.BoundingBox);
+      }
+      job.ProbeZones = filter;
+    }
+  }
+
   void RenderJobProcessor::CalculateStdev(const RenderJobArray& rjVec, float& stdev, Vec3& mean)
   {
     int n = (int) rjVec.size();

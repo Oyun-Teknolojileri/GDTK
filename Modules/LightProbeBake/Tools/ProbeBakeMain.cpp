@@ -944,6 +944,49 @@ namespace ToolKit
           // A face in open space, a cell from the wall, is untouched: every tap sees it.
           const Vec3 open = SampleProbeBrickPoolCPU(pool, Vec3(2.2f, 3.5f, 3.5f), Vec3(0, 1, 0), nullptr, 0.0f);
           expectClose("thin wall: open space unchanged", open.x / y00, 1.0f, 1.0e-4f);
+
+          // 16. Probe zones on the same wall, without the visibility so the zone alone decides. The
+          // zone holds the dark side. An object in it reads none of the lit side however close to the
+          // wall it stands, one outside reads none of the dark side, and halfway through a change of
+          // zone it reads both. The file's own texels stay as they were.
+          const ProbeZoneBoxArray zones = {MakeProbeZoneBox(Mat4(1.0f), Vec3(wall, 0.0f, 0.0f), Vec3(8.0f))};
+          ProbeBrickPool stamped        = pool;
+          StampProbeZones(pool, zones, stamped.pool);
+
+          const auto zoned = [&](const Vec3& at, uint from, uint to, float blend) -> float
+          {
+            ProbeZoneFilter filter;
+            filter.enabled = true;
+            filter.from    = from;
+            filter.to      = to;
+            filter.blend   = blend;
+            return SampleProbeBrickPoolCPU(stamped, at, Vec3(1, 0, 0), nullptr, 0.0f, nullptr, false, filter).x / y00;
+          };
+
+          const uint darkZone = FindProbeZone(zones, darkFace);
+          expectClose("zone: id of a point inside", (float) darkZone, 1.0f, 0.0f);
+          expectClose("zone: id of a point outside", (float) FindProbeZone(zones, litFace), 0.0f, 0.0f);
+          expectClose("zone: inside, against the wall", zoned(darkFace, darkZone, darkZone, 1.0f), 0.0f, 1.0e-4f);
+          expectClose("zone: outside, against the wall",
+                      zoned(litFace, ProbeZoneOutside, ProbeZoneOutside, 1.0f),
+                      1.0f,
+                      1.0e-4f);
+          expectClose("zone: halfway through a door",
+                      zoned(Vec3(4.0f, 3.5f, 3.5f), ProbeZoneOutside, darkZone, 0.5f),
+                      0.5f,
+                      1.0e-3f);
+          expectClose("zone: a cell without a probe of the zone reads every probe",
+                      zoned(Vec3(2.0f, 3.5f, 3.5f), darkZone, darkZone, 1.0f),
+                      1.0f,
+                      1.0e-4f);
+          expectClose("zone: a disabled filter reads the stamped pool as before",
+                      SampleProbeBrickPoolCPU(stamped, litFace, Vec3(-1, 0, 0), nullptr, 0.0f, nullptr, false).x / y00,
+                      litPlain.x / y00,
+                      1.0e-6f);
+          expectClose("zone: a building over the zone is not filtered",
+                      IsTooLargeForProbeZones(zones, Vec3(0.0f), Vec3(9.0f)) ? 1.0f : 0.0f,
+                      1.0f,
+                      0.0f);
         }
       }
 

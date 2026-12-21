@@ -2147,13 +2147,176 @@ namespace ToolKit
     }
   } // namespace
 
+  // Probe zones
+  //////////////////////////////////////////
+
+  ProbeZoneBox MakeProbeZoneBox(const Mat4& localToWorld, const Vec3& localMin, const Vec3& localMax)
+  {
+    ProbeZoneBox zone;
+    zone.worldToLocal = glm::inverse(localToWorld);
+    zone.localMin     = localMin;
+    zone.localMax     = localMax;
+    zone.worldMin     = Vec3(FLT_MAX);
+    zone.worldMax     = Vec3(-FLT_MAX);
+
+    for (int i = 0; i < 8; ++i)
+    {
+      const Vec3 corner((i & 1) ? localMax.x : localMin.x,
+                        (i & 2) ? localMax.y : localMin.y,
+                        (i & 4) ? localMax.z : localMin.z);
+      const Vec3 world = Vec3(localToWorld * Vec4(corner, 1.0f));
+      zone.worldMin    = glm::min(zone.worldMin, world);
+      zone.worldMax    = glm::max(zone.worldMax, world);
+    }
+
+    const Vec3 size = localMax - localMin;
+    const Vec3 sides(glm::length(Vec3(localToWorld[0])) * size.x,
+                     glm::length(Vec3(localToWorld[1])) * size.y,
+                     glm::length(Vec3(localToWorld[2])) * size.z);
+    zone.volume      = sides.x * sides.y * sides.z;
+    zone.longestSide = glm::max(sides.x, glm::max(sides.y, sides.z));
+    return zone;
+  }
+
+  uint FindProbeZone(const ProbeZoneBoxArray& zones, const Vec3& worldPos)
+  {
+    uint found         = ProbeZoneOutside;
+    float smallest     = FLT_MAX;
+    const size_t count = glm::min(zones.size(), (size_t) MaxProbeZones);
+    for (size_t i = 0; i < count; ++i)
+    {
+      const ProbeZoneBox& zone = zones[i];
+      if (zone.volume >= smallest || glm::any(glm::lessThan(worldPos, zone.worldMin)) ||
+          glm::any(glm::greaterThan(worldPos, zone.worldMax)))
+      {
+        continue;
+      }
+
+      const Vec3 local = Vec3(zone.worldToLocal * Vec4(worldPos, 1.0f));
+      if (glm::all(glm::greaterThanEqual(local, zone.localMin)) && glm::all(glm::lessThanEqual(local, zone.localMax)))
+      {
+        found    = (uint) i + 1;
+        smallest = zone.volume;
+      }
+    }
+
+    return found;
+  }
+
+  bool IsTooLargeForProbeZones(const ProbeZoneBoxArray& zones, const Vec3& worldMin, const Vec3& worldMax)
+  {
+    const Vec3 size     = worldMax - worldMin;
+    const float longest = glm::max(size.x, glm::max(size.y, size.z));
+    for (const ProbeZoneBox& zone : zones)
+    {
+      const bool apart =
+          glm::any(glm::lessThan(worldMax, zone.worldMin)) || glm::any(glm::greaterThan(worldMin, zone.worldMax));
+      if (!apart && longest >= zone.longestSide)
+      {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  void StampProbeZones(const ProbeBrickPool& pool, const ProbeZoneBoxArray& zones, std::vector<uint16>& texels)
+  {
+    texels = pool.pool;
+    if (pool.Empty() || zones.empty() || texels.size() != pool.PoolTexels() * 4)
+    {
+      return;
+    }
+
+    const Vec3 size             = pool.boxMax - pool.boxMin;
+    const UVec3 poolTextureSize = pool.PoolTextureSize();
+    const int slab              = (int) ProbeBrickPool::SlabSize;
+
+    const auto stampSlab        = [&](uint slot, uint level, const UVec3& brick) -> void
+    {
+      if (slot == ProbeBrickPool::SlotNone)
+      {
+        return;
+      }
+
+      const Vec3 grid         = Vec3(pool.probeGrid) * (float) LevelScale(level);
+      const Vec3 firstProbe   = Vec3(brick * ProbeBrickPool::BrickProbes) - Vec3((float) ProbeBrickPool::BrickBorder);
+      const auto probeToWorld = [&](const Vec3& probe) -> Vec3
+      { return Vec3(pool.transform * Vec4(pool.boxMin + (probe + Vec3(0.5f)) / grid * size, 1.0f)); };
+
+      // Most slabs meet no zone, so the point tests are skipped for them. Their covered texels are
+      // still written: an older file may hold any positive alpha.
+      Vec3 slabMin(FLT_MAX);
+      Vec3 slabMax(-FLT_MAX);
+      for (int i = 0; i < 8; ++i)
+      {
+        const Vec3 corner((float) (i & 1), (float) ((i >> 1) & 1), (float) ((i >> 2) & 1));
+        const Vec3 world = probeToWorld(firstProbe + corner * (float) (slab - 1));
+        slabMin          = glm::min(slabMin, world);
+        slabMax          = glm::max(slabMax, world);
+      }
+
+      bool meetsZone = false;
+      for (const ProbeZoneBox& zone : zones)
+      {
+        meetsZone = meetsZone || (glm::all(glm::lessThanEqual(slabMin, zone.worldMax)) &&
+                                  glm::all(glm::greaterThanEqual(slabMax, zone.worldMin)));
+      }
+
+      const size_t slotIndex  = (size_t) slot - 1;
+      const glm::ivec3 origin = glm::ivec3((int) (slotIndex % pool.poolGrid.x),
+                                           (int) ((slotIndex / pool.poolGrid.x) % pool.poolGrid.y),
+                                           (int) (slotIndex / ((size_t) pool.poolGrid.x * pool.poolGrid.y))) *
+                                slab;
+
+      for (int z = 0; z < slab; ++z)
+      {
+        for (int y = 0; y < slab; ++y)
+        {
+          for (int x = 0; x < slab; ++x)
+          {
+            uint16& alpha = texels[TexelIndex(poolTextureSize, origin + glm::ivec3(x, y, z)) * 4 + 3];
+            if (!ProbeAlphaCovered(alpha))
+            {
+              continue;
+            }
+
+            uint zone = ProbeZoneOutside;
+            if (meetsZone)
+            {
+              zone = FindProbeZone(zones, probeToWorld(firstProbe + Vec3((float) x, (float) y, (float) z)));
+            }
+            alpha = ProbeHalfFromFloat((float) (zone + 1));
+          }
+        }
+      }
+    };
+
+    for (uint bz = 0; bz < pool.brickGrid.z; ++bz)
+    {
+      for (uint by = 0; by < pool.brickGrid.y; ++by)
+      {
+        for (uint bx = 0; bx < pool.brickGrid.x; ++bx)
+        {
+          stampSlab(pool.indirection[BrickIndex(pool.brickGrid, bx, by, bz)], 0, UVec3(bx, by, bz));
+        }
+      }
+    }
+
+    for (const ProbeLevelBrickRef& brick : ListProbeLevelBricks(pool))
+    {
+      stampSlab(brick.slot, brick.level, brick.brick);
+    }
+  }
+
   Vec3 SampleProbeBrickPoolCPU(const ProbeBrickPool& pool,
                                const Vec3& worldPos,
                                const Vec3& geoNormal,
                                float* weightOut,
                                float directional,
                                ProbeSampleTaps* tapsOut,
-                               bool visibility)
+                               bool visibility,
+                               const ProbeZoneFilter& zone)
   {
     if (weightOut != nullptr)
     {
@@ -2243,8 +2406,13 @@ namespace ToolKit
     // what is left, so an empty probe acts as an absent one rather than as a black one. Each tap is
     // weighted by how much its probe sees of the surface, never below ProbeVisibilityMinWeight, so
     // a cell whose every probe is hidden still reads plain trilinear rather than the sky.
+    //
+    // With a zone filter the taps of the object's zone are summed apart. They answer when there are
+    // any; a cell without one falls back to every tap, rather than handing the object to the sky.
     Vec3 sum(0.0f);
     float weightSum = 0.0f;
+    Vec3 zoneSum(0.0f);
+    float zoneWeightSum = 0.0f;
     for (int i = 0; i < 8; ++i)
     {
       const glm::ivec3 bit(i & 1, (i >> 1) & 1, (i >> 2) & 1);
@@ -2274,8 +2442,18 @@ namespace ToolKit
       }
 
       const float tapWeight  = trilinear * glm::max(seen, ProbeVisibilityMinWeight);
-      sum                   += tap * ProbeL1Factor(pool, slotIndex, rel, geoNormal, directional) * tapWeight;
+      const Vec3 light        = tap * ProbeL1Factor(pool, slotIndex, rel, geoNormal, directional);
+      sum                    += light * tapWeight;
       weightSum             += tapWeight;
+
+      if (zone.enabled)
+      {
+        const uint tapZone = (uint) (ProbeFloatFromHalf(alpha) + 0.5f) - 1u;
+        const float share =
+            (tapZone == zone.from ? 1.0f - zone.blend : 0.0f) + (tapZone == zone.to ? zone.blend : 0.0f);
+        zoneSum       += light * tapWeight * share;
+        zoneWeightSum += tapWeight * share;
+      }
 
       if (tapsOut != nullptr && tapsOut->count < ProbeSampleTaps::MaxTaps)
       {
@@ -2285,6 +2463,12 @@ namespace ToolKit
         tapsOut->visibility[tapsOut->count] = seen;
         ++tapsOut->count;
       }
+    }
+
+    if (zoneWeightSum > 0.0f)
+    {
+      sum       = zoneSum;
+      weightSum = zoneWeightSum;
     }
 
     // Nothing covered around the point: nothing to read, so the sky keeps it.

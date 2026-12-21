@@ -1304,7 +1304,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   `.pbs` format it travels in. A brick is 8x8x8 probes and the pool stores it as a bordered
   10x10x10 RGBA16F slab: the border holds the neighbouring brick's real edge probe (the brick's own
   edge at the volume boundary), so the eight taps of a trilinear sample never leave one slab. rgb is
-  the DC harmonic, alpha is 1.0 for a probe that carries a value and zero for one the lookup drops
+  the DC harmonic, alpha is 1.0 for a probe that carries a value (plus its zone id once uploaded, see Probe zones) and zero for one the lookup drops
   (`PackProbeAlpha`; older bakes wrote other positive numbers, which still read as covered). The indirection is a separate R32F 3D texture, one texel per brick
   cell, slot zero meaning "no brick". The bake packs a `ProbeBrickPool` from its dense grid and the
   runtime never builds the dense grid again; the `.pgi` reader and writer are retired.
@@ -1315,9 +1315,9 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   `EncodeProbeVisibility`; 15 is open, 0..14 a hit at that fifteenth of the step). The bake casts the
   26 rays per surface probe from the position it was traced at, along the lattice steps
   (`BuildProbeVisibility` in `LightProbeBake.cpp`), walks past the face a contact probe rests on
-  (`ProbeLeakParams::surfaceContact`) and past materials that pass light. The lookup moves the pixel
-  `ProbeVisibilityNormalBias` (0.2) cells along the geometric normal for this test alone, projects its
-  offset from each tap onto the cube of that probe's neighbours, blends the four steps around it as
+  (`ProbeLeakParams::surfaceContact`) and past materials that pass light. The lookup tests the
+  surface point itself (`ProbeVisibilityNormalBias` is 0: along the normal, a foot's sole or a hand on
+  a wall moved through the surface it touches), projects its offset from each tap onto the cube of that probe's neighbours, blends the four steps around it as
   inverse distances - exact for a plane, which is why the set is 26 and not the 8 octant diagonals -
   and weighs the tap by whether the pixel lies in front of that distance (`ProbeVisibilityWeight`,
   0.1 cell ramp). A hidden tap keeps `ProbeVisibilityMinWeight` (1e-4), never zero, so a cell whose
@@ -1329,6 +1329,19 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   trace that verified it (`ReadProbeVolumeVisibility`). Version 3 and 4 files load with every
   direction open, the old lookup. `BakeRequest::neighbourVisibility` / `ProbeBake --visibility 0`
   bakes and reads without it, to compare.
+
+  **Probe zones.** A `ProbeZone` entity (`ToolKit/Entities/ProbeZone.h`) is a box that keeps the probes
+  inside it apart from the ones outside, for the corners the visibility can not resolve. Zones are not
+  in the `.pbs`: `StampProbeZones` writes each covered probe's zone id plus one into the alpha of the
+  uploaded copy of the pool (1 is outside), and `LightProbeVolumeComponent::EnsureShaderTextures`
+  uploads it again when a zone moves, so no bake is needed. Every frame
+  `RenderJobProcessor::AssignProbeZones` gives each probe lit, not lightmapped job a `ProbeZoneFilter`
+  from the centre of its box (`Scene::GetProbeZoneFilter`; the smallest zone owns an overlap). It
+  reaches the shader in the w channels of `probeRes`, `probeMin` and `probeMax`, and the lookup sums
+  the taps of that zone only. A cell with no probe of the zone reads every tap, as without zones. An
+  object that changes zone blends between the two over 300 ms; one that touches a zone and is as long
+  as it (`IsTooLargeForProbeZones`) is not filtered. Jobs of different zones do not share an instanced
+  draw. The editor creates one from Light -> Probe Zone and edits its box with the box edit tool.
 
   **The directional term (L1).** The pool carries band one as well (`.pbs` version 3), in a second 3D
   texture: RGBA8, three slabs per slotted brick, one per colour channel, packed in their own cube
@@ -3353,6 +3366,7 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Capture and its report tool (capture -> .rdc -> json / markdown / PNGs) | `Modules/RenderDoc/README.md` |
 | Baked probe data (dense bake grid + `.pbs` brick pool format) | `ToolKit/Resources/ProbeVolume.h`, `ToolKit/Resources/ProbeBrickPool.h` |
 | Static triangle BVH (binned SAH; baker, triangle queries) | `ToolKit/Source/TriangleBvh.h` |
+| Probe zones (which probes an object may read) | `ToolKit/Entities/ProbeZone.h`, `StampProbeZones` in `ToolKit/Resources/ProbeBrickPool.h` |
 | Probe bake entry point (snapshot, BVH, path tracer) | `Modules/LightProbeBake/Source/LightProbeBake.h` |
 | Lightmap bake (unwrap, pack, trace, filter, apply) | `Modules/LightProbeBake/Source/LightmapBake.h` |
 | GPU (Vulkan / GL 4.3 compute) bake tracer and its context | `Modules/LightProbeBake/Source/GpuPathTracer.h` |

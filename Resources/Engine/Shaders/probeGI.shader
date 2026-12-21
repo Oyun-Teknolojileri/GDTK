@@ -75,7 +75,7 @@ const float PROBE_NORMAL_OFFSET = 0.0;
 
 // Neighbour visibility, ProbeVisibility* in ProbeBrickPool.h: the normal shift of the test point and
 // the ramp width, in cells of the level, the weight a hidden tap keeps, and the hit distance steps.
-const float PROBE_VISIBILITY_NORMAL_BIAS = 0.2;
+const float PROBE_VISIBILITY_NORMAL_BIAS = 0.0;
 const float PROBE_VISIBILITY_BAND        = 0.1;
 const float PROBE_VISIBILITY_MIN_WEIGHT  = 1.0e-4;
 const float PROBE_VISIBILITY_STEPS       = 15.0;
@@ -339,6 +339,17 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 	// Trilinear over the eight corners, dropping the probes that carry no value and renormalising
 	// what is left, so an empty probe acts as an absent one rather than as a black one. Each tap is
 	// also weighted by how much its probe sees of the surface.
+	//
+	// Probe zones (ProbeZone.h): a covered tap's alpha is its zone id plus one, and an object reads the
+	// taps of its own zone only. While it changes zone it reads the old and the new one, zoneBlend of
+	// the way. Its taps are summed apart; a cell without one falls back to every tap rather than to the
+	// sky. A zoneFrom of zero is an object no zone filters.
+	float zoneFrom = perDraw._drawCommand.probeRes.w;
+	float zoneTo = perDraw._drawCommand.probeMin.w;
+	float zoneBlend = perDraw._drawCommand.probeMax.w;
+	vec3 zoneSum = vec3(0.0);
+	float zoneWeightSum = 0.0;
+
 	vec3 sum = vec3(0.0);
 	float weightSum = 0.0;
 	for (int i = 0; i < 8; ++i)
@@ -365,6 +376,20 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 
 		sum += tap.rgb * tapWeight;
 		weightSum += tapWeight;
+
+		if (zoneFrom > 0.0)
+		{
+			float zoneWeight = tapWeight * ((abs(tap.a - zoneFrom) < 0.5 ? 1.0 - zoneBlend : 0.0) +
+			                                (abs(tap.a - zoneTo) < 0.5 ? zoneBlend : 0.0));
+			zoneSum += tap.rgb * zoneWeight;
+			zoneWeightSum += zoneWeight;
+		}
+	}
+
+	if (zoneWeightSum > 0.0)
+	{
+		sum = zoneSum;
+		weightSum = zoneWeightSum;
 	}
 
 	if (weightSum <= 0.0)

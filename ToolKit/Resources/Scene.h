@@ -16,6 +16,7 @@
 #include "EnvironmentComponent.h"
 #include "LightProbeVolumeComponent.h"
 #include "LightmapSettings.h"
+#include "ProbeZone.h"
 #include "Resource.h"
 #include "Sky.h"
 #include "Types.h"
@@ -192,6 +193,16 @@ namespace ToolKit
     /** Removes a probe volume component from the cache. */
     void RemoveProbeVolume(LightProbeVolumeComponent* probeComp);
 
+    /** Refreshes the boxes of the visible ProbeZone entities and returns them. Runs once per rendered view. */
+    const ProbeZoneBoxArray& UpdateProbeZones();
+
+    /**
+     * Zones the object reads its probes from, by the centre of its box. The scene remembers the zone
+     * of every object it was asked about, so one that walks from a zone to another blends between
+     * them over a short time instead of stepping. Asking twice in a frame gives the same answer.
+     */
+    ProbeZoneFilter GetProbeZoneFilter(ObjectId objectId, const BoundingBox& worldBox);
+
     /**
      * Gets the first entity in the scene with the given name.
      * @param name The name of the entity to get.
@@ -367,6 +378,19 @@ namespace ToolKit
     mutable EnvironmentComponentPtrArray m_environmentVolumeCache; //!< Environment volumes in the scene.
     mutable LightProbeVolumeComponentPtrArray m_probeVolumeCache;  //!< Baked probe volumes in the scene.
     mutable SkyBasePtr m_skyCache;                                 //!< Last added sky.
+
+    /** The zone an object is in, the one it came from and when it changed, in engine milliseconds. */
+    struct ProbeZoneState
+    {
+      uint from        = ProbeZoneOutside;
+      uint to          = ProbeZoneOutside;
+      float changeTime = 0.0f;
+      float lastSeen   = 0.0f;
+    };
+
+    ProbeZoneRawPtrArray m_probeZoneCache;                          //!< Probe zones in the scene.
+    ProbeZoneBoxArray m_probeZoneBoxes;                             //!< Boxes of the visible zones, in id order.
+    std::unordered_map<ObjectId, ProbeZoneState> m_probeZoneStates; //!< See GetProbeZoneFilter.
 
     std::unordered_map<ObjectId, int> m_entityIdToIndex; //!< Fast entity ID lookup map.
   };

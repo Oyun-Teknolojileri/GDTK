@@ -461,11 +461,28 @@ namespace ToolKit
     EnsureShaderTextures();
   }
 
+  void LightProbeVolumeComponent::SetProbeZones(const ProbeZoneBoxArray& zones)
+  {
+    if (m_probeZones != zones)
+    {
+      m_probeZones      = zones;
+      m_probeZonesDirty = true;
+    }
+  }
+
   bool LightProbeVolumeComponent::EnsureShaderTextures()
   {
     if (m_texturesValid && m_poolTexture != nullptr && m_indirectionTexture != nullptr && m_l1Texture != nullptr &&
         m_visibilityTexture != nullptr)
     {
+      if (m_probeZonesDirty)
+      {
+        std::vector<uint16> stamped;
+        StampProbeZones(m_bricks, m_probeZones, stamped);
+        m_poolTexture->Map(stamped.data());
+        m_probeZonesDirty = false;
+      }
+
       return true;
     }
 
@@ -551,7 +568,10 @@ namespace ToolKit
 
     // Init takes a mutable pointer because it stages the upload through m_image; it copies the
     // bytes into the GPU resource and never writes through it.
-    poolTexture->Init((void*) bricks.pool.data());
+    std::vector<uint16> stamped;
+    StampProbeZones(bricks, m_probeZones, stamped);
+    poolTexture->Init((void*) stamped.data());
+    m_probeZonesDirty = false;
 
     // The indirection is R32F on purpose. A slot above 2048 does not survive a half float - it
     // rounds to the nearest even integer and the shader reads the neighbouring brick, which shows

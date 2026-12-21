@@ -344,7 +344,7 @@ namespace ToolKit
         return false;
       }
       if (a.EnvironmentVolume != b.EnvironmentVolume || a.SecondaryEnvironmentVolume != b.SecondaryEnvironmentVolume ||
-          a.ProbeVolume != b.ProbeVolume)
+          a.ProbeVolume != b.ProbeVolume || a.ProbeZones != b.ProbeZones)
       {
         return false;
       }

@@ -285,12 +285,14 @@ namespace ToolKit
 
   /**
    * How far the visibility test moves the pixel along its geometric normal, in cells of the level
-   * that covers it. A surface lies exactly where its own probes' rays stop, so without it the
-   * pixel sits on the boundary; the shift puts the face a probe sees in front of the probe, and the
-   * back of a thin wall behind it. Only the test moves: the trilinear lookup still reads the probes
-   * around the surface point itself (see ProbeNormalOffset for what moving the lookup did).
+   * that covers it. Zero: the test measures from the surface point itself.
+   *
+   * It used to be 0.2, to put a baked face clearly in front of the probes that see it. Baked faces
+   * take their light from the lightmap, and on a character the shift does harm: the sole of a foot
+   * looks at the floor and a hand on a wall looks at the wall, so the test point moved through them
+   * and read the bright probes behind. probeGI.shader uses the same constant.
    */
-  constexpr float ProbeVisibilityNormalBias = 0.2f;
+  constexpr float ProbeVisibilityNormalBias = 0.0f;
 
   /** Width, in cells, of the ramp from a visible to a hidden tap around the hit distance. */
   constexpr float ProbeVisibilityBand       = 0.1f;
@@ -491,6 +493,81 @@ namespace ToolKit
   /** Reads a pool written by SaveProbeBrickPool. */
   TK_API bool LoadProbeBrickPool(const String& path, ProbeBrickPool& pool);
 
+  // Probe zones
+  //////////////////////////////////////////
+
+  /** Zone id of a probe or an object that is in no zone. */
+  constexpr uint ProbeZoneOutside = 0;
+
+  /**
+   * Most zones a scene can have. The id travels in the pool's half float alpha as id + 1, and a half
+   * holds every integer up to 2048.
+   */
+  constexpr uint MaxProbeZones    = 1023;
+
+  /** A zone's box, ready for point tests. Its id is its index in the list plus one. */
+  struct ProbeZoneBox
+  {
+    Mat4 worldToLocal = Mat4(1.0f);
+    Vec3 localMin     = Vec3(0.0f);
+    Vec3 localMax     = Vec3(0.0f);
+    /** World space bounds of the box, for quick rejection. */
+    Vec3 worldMin     = Vec3(0.0f);
+    Vec3 worldMax     = Vec3(0.0f);
+    /** World volume; the smallest zone owns an overlap. */
+    float volume      = 0.0f;
+    /** Longest side in world units, see IsTooLargeForProbeZones. */
+    float longestSide = 0.0f;
+
+    bool operator==(const ProbeZoneBox& other) const
+    {
+      return worldToLocal == other.worldToLocal && localMin == other.localMin && localMax == other.localMax;
+    }
+
+    bool operator!=(const ProbeZoneBox& other) const { return !(*this == other); }
+  };
+
+  typedef std::vector<ProbeZoneBox> ProbeZoneBoxArray;
+
+  /** Builds a zone from a box in the local space of `localToWorld`. */
+  TK_API ProbeZoneBox MakeProbeZoneBox(const Mat4& localToWorld, const Vec3& localMin, const Vec3& localMax);
+
+  /** Id of the smallest zone that holds the point, ProbeZoneOutside when none does. */
+  TK_API uint FindProbeZone(const ProbeZoneBoxArray& zones, const Vec3& worldPos);
+
+  /**
+   * Whether an object is too large to belong to one side of a zone: its box touches a zone and is at
+   * least as long as it. A building or a terrain without a lightmap spans both sides, so it reads
+   * every probe, as it does without zones.
+   */
+  TK_API bool IsTooLargeForProbeZones(const ProbeZoneBoxArray& zones, const Vec3& worldMin, const Vec3& worldMax);
+
+  /**
+   * Copies the pool's texels with every covered probe's zone written in its alpha as id + 1. The
+   * pool itself, and so the .pbs file, stays free of zones. Border texels are stamped by their own
+   * lattice position, like the probes they repeat.
+   */
+  TK_API void StampProbeZones(const ProbeBrickPool& pool, const ProbeZoneBoxArray& zones, std::vector<uint16>& texels);
+
+  /**
+   * Which probes a lookup may read: the zone it is leaving, the zone it is entering and how far
+   * between the two it is, 0..1. Disabled, it reads them all.
+   */
+  struct ProbeZoneFilter
+  {
+    bool enabled = false;
+    uint from    = ProbeZoneOutside;
+    uint to      = ProbeZoneOutside;
+    float blend  = 1.0f;
+
+    bool operator==(const ProbeZoneFilter& other) const
+    {
+      return enabled == other.enabled && from == other.from && to == other.to && blend == other.blend;
+    }
+
+    bool operator!=(const ProbeZoneFilter& other) const { return !(*this == other); }
+  };
+
   // CPU mirror of the shader
   //////////////////////////////////////////
 
@@ -527,13 +604,15 @@ namespace ToolKit
    * @param tapsOut When not null, the probes the lookup read and their weights.
    * @param visibility Whether the taps are weighted by the neighbour visibility, as the shader
    *                   does; false reads plain trilinear, there to compare.
+   * @param zone Zones the lookup may read. The pool has to carry the stamp of StampProbeZones.
    */
   TK_API Vec3 SampleProbeBrickPoolCPU(const ProbeBrickPool& pool,
                                       const Vec3& worldPos,
                                       const Vec3& geoNormal,
-                                      float* weightOut         = nullptr,
-                                      float directional        = 1.0f,
-                                      ProbeSampleTaps* tapsOut = nullptr,
-                                      bool visibility          = true);
+                                      float* weightOut            = nullptr,
+                                      float directional           = 1.0f,
+                                      ProbeSampleTaps* tapsOut    = nullptr,
+                                      bool visibility             = true,
+                                      const ProbeZoneFilter& zone = ProbeZoneFilter());
 
 } // namespace ToolKit

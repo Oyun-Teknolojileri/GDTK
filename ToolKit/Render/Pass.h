@@ -151,6 +151,7 @@ namespace ToolKit
     EnvironmentComponent* EnvironmentVolume          = nullptr; //!< EnvironmentVolume effecting this entity, if any.
     EnvironmentComponent* SecondaryEnvironmentVolume = nullptr; //!< Secondary env volume for IBL blending.
     LightProbeVolumeComponent* ProbeVolume           = nullptr; //!< Baked probe volume containing this entity.
+    ProbeZoneFilter ProbeZones; //!< Probe zones the object reads, see RenderJobProcessor::AssignProbeZones.
     class LightmapComponent* Lightmap                = nullptr; //!< Baked lightmap, when Mesh is its lightmapped copy.
     bool ShadowCaster                                = true;    //!< Account in shadow map construction.
     bool frustumCulled                               = false;   //!< States that the job is culled by a camera.
@@ -236,6 +237,14 @@ namespace ToolKit
 
     /** Assign environment to each job. If job is under influence of many environment, picks the smallest volume. */
     static void AssignEnvironment(RenderJob& job, const EnvironmentComponentPtrArray& environments);
+
+    /**
+     * Gives every probe lit job the zones it reads and hands the scene's zones to its probe volumes.
+     *
+     * Runs on the frame's own jobs rather than on the cached ones: a zone can move without the objects
+     * around it, and the blend of an object that just changed zone goes on while it stands still.
+     */
+    static void AssignProbeZones(RenderJobArray& jobs, Scene& scene);
 
     /**
      * Makes sure that first elements are directional lights.

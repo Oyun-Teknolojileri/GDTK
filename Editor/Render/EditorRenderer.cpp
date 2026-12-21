@@ -31,6 +31,7 @@
 #include <Prefab.h>
 #include <Primative.h>
 #include <ProbeVoxels.h>
+#include <ProbeZone.h>
 #include <ReflectionProbe.h>
 #include <Shader.h>
 #include <Threads.h>
@@ -413,6 +414,19 @@ namespace ToolKit
           Mat4 worldTransform = ntt->m_node->GetTransform(TransformationSpace::TS_WORLD);
           app->m_perFrameDebugObjects.push_back(
               CreateBoundingBoxDebugObject(localBB, g_lightProbeGizmoColor, 1.0f, &worldTransform));
+        }
+
+        if (ProbeZone* zone = ntt->As<ProbeZone>())
+        {
+          const Vec3 offset = zone->GetPositionOffsetVal();
+          const Vec3 half   = zone->GetSizeVal() * 0.5f;
+          BoundingBox localBB;
+          localBB.min         = offset - half;
+          localBB.max         = offset + half;
+
+          Mat4 worldTransform = ntt->m_node->GetTransform(TransformationSpace::TS_WORLD);
+          app->m_perFrameDebugObjects.push_back(
+              CreateBoundingBoxDebugObject(localBB, g_probeZoneGizmoColor, 1.0f, &worldTransform));
         }
 
         if (app->m_showSelectionBoundary && ntt->IsDrawable())

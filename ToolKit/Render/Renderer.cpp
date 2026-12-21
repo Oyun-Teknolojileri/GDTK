@@ -1472,6 +1472,7 @@ namespace ToolKit
         // with an average that half sees the wall itself, so there is nothing to tune here.
         m_drawCommand.SetProbeVolumeDirectional(FullProbeDirectional);
         m_drawCommand.SetProbeVolumeResolution(Vec3(bricks.probeGrid));
+        m_drawCommand.SetProbeZoneFilter(job.ProbeZones);
 
         // The grid is read in the box it was traced in, the same mapping the CPU lookup
         // (SampleProbeBrickPoolCPU) and the bake's own analysis use. Size and PositionOffset only

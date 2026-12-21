@@ -91,6 +91,12 @@ namespace ToolKit
      */
     bool EnsureShaderTextures();
 
+    /**
+     * Zones the probes are divided into. The next EnsureShaderTextures writes them into the pool
+     * texture when they differ from the ones it holds; the loaded bake is not touched.
+     */
+    void SetProbeZones(const ProbeZoneBoxArray& zones);
+
     const ProbeBrickPool& GetBrickPool() const { return m_bricks; }
 
     /**
@@ -289,6 +295,8 @@ namespace ToolKit
     DataTexturePtr m_l1Texture;
     DataTexturePtr m_visibilityTexture;
     bool m_texturesValid = false;
+    ProbeZoneBoxArray m_probeZones;
+    bool m_probeZonesDirty = false; //!< The pool texture carries other zones than m_probeZones.
     bool m_baked         = false;
     bool m_initialized   = false;
   };

@@ -61,9 +61,9 @@ namespace ToolKit
 
     /** x: enabled, y: intensity, z: ambient occlusion strength, w: reserved */
     Vec4 probeParams;
-    Vec4 probeMin; /**< xyz: volume min (local space) */
-    Vec4 probeMax; /**< xyz: volume max (local space) */
-    Vec4 probeRes; /**< xyz: probes along each axis */
+    Vec4 probeMin; /**< xyz: volume min (local space), w: zone entered + 1 */
+    Vec4 probeMax; /**< xyz: volume max (local space), w: zone blend */
+    Vec4 probeRes; /**< xyz: probes along each axis, w: zone left + 1, 0 reads every probe */
     Vec4 probeInvTransform0, probeInvTransform1, probeInvTransform2, probeInvTransform3;
 
     // --- Global setters ---
@@ -125,15 +125,24 @@ namespace ToolKit
     /** How much of the probe pool's L1 term the lookup applies; 0 reads the DC term alone. */
     void SetProbeVolumeDirectional(float strength) { probeParams.w = strength; }
 
-    void SetProbeVolumeMin(const Vec3& minVal) { probeMin = Vec4(minVal, 0.0f); }
+    void SetProbeVolumeMin(const Vec3& minVal) { probeMin = Vec4(minVal, probeMin.w); }
 
-    void SetProbeVolumeMax(const Vec3& maxVal) { probeMax = Vec4(maxVal, 0.0f); }
+    void SetProbeVolumeMax(const Vec3& maxVal) { probeMax = Vec4(maxVal, probeMax.w); }
+
+    /** Probe count per axis. */
+    void SetProbeVolumeResolution(const Vec3& resolution) { probeRes = Vec4(resolution, probeRes.w); }
 
     /**
-     * Probe count per axis. The w channel is reserved and written as zero: it used to carry the
-     * lookup's normal offset, a knob the per tap side test replaced.
+     * Zones the lookup may read, in the w channels of probeRes (from), probeMin (to) and probeMax
+     * (blend). The ids travel as id + 1, the form of the pool's alpha; zero in probeRes.w reads
+     * every probe.
      */
-    void SetProbeVolumeResolution(const Vec3& resolution) { probeRes = Vec4(resolution, 0.0f); }
+    void SetProbeZoneFilter(const ProbeZoneFilter& zone)
+    {
+      probeRes.w = zone.enabled ? (float) (zone.from + 1) : 0.0f;
+      probeMin.w = zone.enabled ? (float) (zone.to + 1) : 0.0f;
+      probeMax.w = zone.blend;
+    }
 
     void SetProbeVolumeInverseTransform(const Mat4& m)
     {

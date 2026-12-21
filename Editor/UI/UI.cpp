@@ -24,9 +24,10 @@
 #include <Audio.h>
 #include <GradientSky.h>
 #include <LightProbe.h>
-#include <ReflectionProbe.h>
 #include <MathUtil.h>
 #include <Prefab.h>
+#include <ProbeZone.h>
+#include <ReflectionProbe.h>
 #include <SDL.h>
 #include <Sky.h>
 #include <TKOpenGL.h>
@@ -1862,6 +1863,7 @@ TexturePtr UI::m_reflectionProbeIcon;
           {Sky::StaticClass()->Name,              ICON_FA_SKYATLAS ICON_SPACE    },
           {GradientSky::StaticClass()->Name,      ICON_FA_SKYATLAS ICON_SPACE    },
           {LightProbe::StaticClass()->Name,       ICON_FA_CUBE ICON_SPACE        },
+          {ProbeZone::StaticClass()->Name,        ICON_FA_CUBE ICON_SPACE        },
           {ReflectionProbe::StaticClass()->Name,  ICON_FA_CIRCLE ICON_SPACE      },
       };
 

@@ -17,6 +17,7 @@
 #include <EnvironmentComponent.h>
 #include <LightProbeVolumeComponent.h>
 #include <MathUtil.h>
+#include <ProbeZone.h>
 #include <SDL.h>
 
 namespace ToolKit
@@ -210,6 +211,26 @@ namespace ToolKit
         ctx.GetPositionOffset = [probeComp]() { return probeComp->GetPositionOffsetVal(); };
         ctx.SetSize           = [probeComp](const Vec3& s) { probeComp->SetSizeVal(s); };
         ctx.SetPositionOffset = [probeComp](const Vec3& o) { probeComp->SetPositionOffsetVal(o); };
+        return ctx;
+      }
+
+      // A probe zone is the same box, with the parameters on the entity itself.
+      if (ProbeZonePtr zone = SafeCast<ProbeZone>(ntt))
+      {
+        ctx.GetBoundingBox = [zone]()
+        {
+          const Vec3 offset = zone->GetPositionOffsetVal();
+          const Vec3 half   = zone->GetSizeVal() * 0.5f;
+          BoundingBox bb;
+          bb.min = offset - half;
+          bb.max = offset + half;
+          return bb;
+        };
+        ctx.GetWorldTransform = [ntt]() { return ntt->m_node->GetTransform(TransformationSpace::TS_WORLD); };
+        ctx.GetSize           = [zone]() { return zone->GetSizeVal(); };
+        ctx.GetPositionOffset = [zone]() { return zone->GetPositionOffsetVal(); };
+        ctx.SetSize           = [zone](const Vec3& s) { zone->SetSizeVal(s); };
+        ctx.SetPositionOffset = [zone](const Vec3& o) { zone->SetPositionOffsetVal(o); };
         return ctx;
       }
 

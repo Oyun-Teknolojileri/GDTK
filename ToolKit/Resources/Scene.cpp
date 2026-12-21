@@ -608,6 +608,9 @@ namespace ToolKit
     // first, won the job assignment over the reloaded one: a new bake never reached the screen and
     // the old one stayed lit until the scene was reopened.
     m_probeVolumeCache.clear();
+    m_probeZoneCache.clear();
+    m_probeZoneBoxes.clear();
+    m_probeZoneStates.clear();
     m_skyCache  = nullptr;
 
     m_loaded    = false;
@@ -671,6 +674,23 @@ namespace ToolKit
   {
     // The entity set changed, so anything derived from it has to be rebuilt.
     BumpCacheVersion();
+
+    if (!add)
+    {
+      m_probeZoneStates.erase(ntt->GetIdVal());
+    }
+
+    if (ProbeZone* zone = ntt->As<ProbeZone>())
+    {
+      if (add)
+      {
+        m_probeZoneCache.push_back(zone);
+      }
+      else
+      {
+        remove(m_probeZoneCache, zone);
+      }
+    }
 
     if (SkyBasePtr sky = SafeCast<SkyBase>(ntt))
     {
@@ -761,6 +781,76 @@ namespace ToolKit
     {
       m_probeVolumeCache.erase(itr);
     }
+  }
+
+  const ProbeZoneBoxArray& Scene::UpdateProbeZones()
+  {
+    m_probeZoneBoxes.clear();
+    for (const ProbeZone* zone : m_probeZoneCache)
+    {
+      if (zone->IsVisible() && m_probeZoneBoxes.size() < MaxProbeZones)
+      {
+        m_probeZoneBoxes.push_back(zone->GetZoneBox());
+      }
+    }
+
+    if (m_probeZoneBoxes.empty())
+    {
+      m_probeZoneStates.clear();
+    }
+
+    return m_probeZoneBoxes;
+  }
+
+  ProbeZoneFilter Scene::GetProbeZoneFilter(ObjectId objectId, const BoundingBox& worldBox)
+  {
+    // Long enough to hide the step in a doorway, short enough that the light keeps up with a run.
+    constexpr float BlendMilliseconds = 300.0f;
+
+    ProbeZoneFilter filter;
+    if (m_probeZoneBoxes.empty() || IsTooLargeForProbeZones(m_probeZoneBoxes, worldBox.min, worldBox.max))
+    {
+      return filter;
+    }
+
+    const uint zone       = FindProbeZone(m_probeZoneBoxes, (worldBox.min + worldBox.max) * 0.5f);
+    const float now       = Main::GetInstance()->TimeSinceStartup();
+    const auto entry      = m_probeZoneStates.try_emplace(objectId);
+    ProbeZoneState& state = entry.first->second;
+
+    // An object seen for the first time, or again after a while, has no old light on screen to blend from.
+    if (entry.second || now - state.lastSeen > BlendMilliseconds)
+    {
+      state.from       = zone;
+      state.to         = zone;
+      state.changeTime = now - BlendMilliseconds;
+    }
+    state.lastSeen = now;
+
+    float blend    = glm::clamp((now - state.changeTime) / BlendMilliseconds, 0.0f, 1.0f);
+    if (zone != state.to)
+    {
+      if (zone == state.from)
+      {
+        // Turned back in the doorway: run the same blend the other way from where it stands.
+        std::swap(state.from, state.to);
+        blend = 1.0f - blend;
+      }
+      else
+      {
+        state.from = blend >= 0.5f ? state.to : state.from;
+        state.to   = zone;
+        blend      = 0.0f;
+      }
+      state.changeTime = now - blend * BlendMilliseconds;
+    }
+
+    // A finished blend is written in one form, so objects of the same zone still share a draw.
+    filter.enabled = true;
+    filter.from    = blend >= 1.0f ? state.to : state.from;
+    filter.to      = state.to;
+    filter.blend   = blend;
+    return filter;
   }
 
   void Scene::AddEnvironmentVolume(const EnvironmentComponentPtr& envComp)
