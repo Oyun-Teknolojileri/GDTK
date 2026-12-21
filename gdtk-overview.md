@@ -1372,7 +1372,9 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   **Spacing and budget.** `ProbeSpacing` is kept exactly as
   typed: `ProbeLatticeFor` gives each axis as many probes as cover the box at that spacing, rounded up
   to whole 8 probe bricks, and the bake grid grows around the box's centre to `resolution *
-  spacing` (logged) - the grid grows, the spacing never shrinks to fit it. `Size` itself stays the box
+  spacing` (logged) - the grid grows, the spacing never shrinks to fit it. The lattice is world aligned and covers the
+  world bounds of the drawn box (`ComputeWorldSize`), so its cells stay cubes when the node is turned or
+  scaled. `Size` itself stays the box
   the author drew: the editor passes it as `BakeRequest::focusMin` / `focusMax` (ProbeBake: the
   `--box` before growing), and probes more than a cell outside it are neither traced nor slotted, and no
   refinement brick is kept there. At 27 m spacing a brick is 216 m, and writing the grown box back

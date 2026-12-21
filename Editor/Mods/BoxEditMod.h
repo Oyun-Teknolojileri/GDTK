@@ -28,6 +28,7 @@ namespace ToolKit
       std::function<void(const Vec3&)> SetSize;
       std::function<void(const Vec3&)> SetPositionOffset;
       bool ownGeometry      = false; //!< The box is around the entity's own meshes, not a room it stands in.
+      bool worldAligned     = false; //!< What the box holds lies along the world axes, turning it only wastes room.
       bool worldSpaceOffset = false; //!< If true, offset is applied in world space along face normal.
 
       bool IsValid() const

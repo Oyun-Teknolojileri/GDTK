@@ -30,19 +30,19 @@ namespace ToolKit
      * the probe count follows from the two. MaxBakeProbes (ProbeBrickPool.h) is what keeps a typo
      * from asking for a billion probes: a 5 km box at 5 cm spacing is 8000^3 cells.
      */
-    constexpr float DefaultProbeSpacing       = 1.0f;
-    constexpr float MinProbeSpacing           = 0.05f;
-    constexpr float MaxProbeSpacing           = 1000.0f;
+    constexpr float DefaultProbeSpacing = 1.0f;
+    constexpr float MinProbeSpacing     = 0.05f;
+    constexpr float MaxProbeSpacing     = 1000.0f;
 
-    constexpr float DefaultMemoryBudget       = 64.0f;
-    constexpr float MaxMemoryBudget           = 4096.0f;
+    constexpr float DefaultMemoryBudget = 64.0f;
+    constexpr float MaxMemoryBudget     = 4096.0f;
 
-    constexpr int DefaultBakeSamples          = 512;
-    constexpr int MinBakeSamples              = 1;
-    constexpr int MaxBakeSamples              = 16384;
-    constexpr int MinBakeBounces              = 1;
-    constexpr int MaxBakeBounces              = 16;
-    constexpr int DefaultBakeBounces          = 4;
+    constexpr int DefaultBakeSamples    = 512;
+    constexpr int MinBakeSamples        = 1;
+    constexpr int MaxBakeSamples        = 16384;
+    constexpr int MinBakeBounces        = 1;
+    constexpr int MaxBakeBounces        = 16;
+    constexpr int DefaultBakeBounces    = 4;
   } // namespace
 
   TKDefineClass(LightProbeVolumeComponent, Component);
@@ -345,7 +345,7 @@ namespace ToolKit
       {
         // The grid covers whole bricks, so a bake spans the box grown to them, not Size itself.
         const Vec3 bakeSize = ComputeBakeSize();
-        const Vec3 fileSize = local.max - local.min;
+        const Vec3 fileSize = fileBox.max - fileBox.min;
         const Vec3 drift    = glm::abs(fileSize - bakeSize) / glm::max(bakeSize, Vec3(MinProbeSpacing));
         if (glm::any(glm::greaterThan(drift, Vec3(0.05f))))
         {
@@ -741,7 +741,20 @@ namespace ToolKit
   UVec3 LightProbeVolumeComponent::GridForSpacing(float spacing) const
   {
     spacing = glm::clamp(spacing, MinProbeSpacing, MaxProbeSpacing);
-    return ProbeLatticeFor(glm::max(GetSizeVal(), Vec3(MinProbeSpacing)), spacing);
+    return ProbeLatticeFor(glm::max(ComputeWorldSize(), Vec3(MinProbeSpacing)), spacing);
+  }
+
+  Vec3 LightProbeVolumeComponent::ComputeWorldSize() const
+  {
+    const Vec3 size = GetSizeVal();
+    EntityPtr owner = OwnerEntity();
+    if (owner == nullptr)
+    {
+      return size;
+    }
+
+    const Mat3 world = Mat3(owner->m_node->GetTransform(TransformationSpace::TS_WORLD));
+    return glm::abs(world[0]) * size.x + glm::abs(world[1]) * size.y + glm::abs(world[2]) * size.z;
   }
 
   UVec3 LightProbeVolumeComponent::ComputeBakeResolution() const { return GridForSpacing(GetProbeSpacingVal()); }

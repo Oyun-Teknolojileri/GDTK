@@ -64,7 +64,12 @@ namespace ToolKit
         }
 
         // Only a node that carries nothing but the box is turned, not a mesh or what hangs below it.
-        params.turn = !ctx.ownGeometry && !ntt->IsDrawable() && ntt->m_node->m_children.empty();
+        const bool canTurn = !ctx.ownGeometry && !ntt->IsDrawable() && ntt->m_node->m_children.empty();
+        params.turn        = canTurn && !ctx.worldAligned;
+        if (canTurn && ctx.worldAligned)
+        {
+          params.current.axes = Mat3(1.0f);
+        }
 
         OrientedBox fitted;
         if (!FitBoxToSurroundings(params, fitted))
@@ -72,7 +77,7 @@ namespace ToolKit
           return false;
         }
 
-        if (params.turn)
+        if (canTurn)
         {
           ntt->m_node->SetOrientation(glm::quat_cast(fitted.axes), TransformationSpace::TS_WORLD);
         }
@@ -351,6 +356,7 @@ namespace ToolKit
         ctx.GetPositionOffset = [probeComp]() { return probeComp->GetPositionOffsetVal(); };
         ctx.SetSize           = [probeComp](const Vec3& s) { probeComp->SetSizeVal(s); };
         ctx.SetPositionOffset = [probeComp](const Vec3& o) { probeComp->SetPositionOffsetVal(o); };
+        ctx.worldAligned      = true;
         return ctx;
       }
 

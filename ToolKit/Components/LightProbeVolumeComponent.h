@@ -130,7 +130,8 @@ namespace ToolKit
 
     /**
      * Probe grid a bake would produce: the box covered at exactly ProbeSpacing, rounded up to whole
-     * 8 probe bricks per axis (ProbeLatticeFor). ComputeBakeSize is the box that grid spans, grown
+     * 8 probe bricks per axis (ProbeLatticeFor). The box is the drawn one's world bounds
+     * (ComputeWorldSize). ComputeBakeSize is the box that grid spans, grown
      * around Size's centre for the bake alone: Size stays the drawn box, and only it is traced and
      * refined (BakeRequest::focusMin / focusMax).
      *
@@ -139,8 +140,14 @@ namespace ToolKit
      */
     UVec3 ComputeBakeResolution() const;
 
-    /** Box, in local units, the bake grid spans: ComputeBakeResolution times ProbeSpacing. */
+    /** World size of the box the bake grid spans: ComputeBakeResolution times ProbeSpacing. */
     Vec3 ComputeBakeSize() const;
+
+    /**
+     * Size of the world axis aligned box around the drawn one, which is what a bake covers: the probes lie
+     * on a world aligned lattice of cubes, also when the node is turned or scaled.
+     */
+    Vec3 ComputeWorldSize() const;
 
     /** MemoryBudget in bytes: the largest pool a bake of this volume may produce. */
     size_t MemoryBudgetBytes() const;
@@ -285,8 +292,8 @@ namespace ToolKit
     bool m_texturesValid = false;
     ProbeZoneBoxArray m_probeZones;
     bool m_probeZonesDirty = false; //!< The pool texture carries other zones than m_probeZones.
-    bool m_baked         = false;
-    bool m_initialized   = false;
+    bool m_baked           = false;
+    bool m_initialized     = false;
   };
 
 } // namespace ToolKit

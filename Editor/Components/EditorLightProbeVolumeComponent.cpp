@@ -279,14 +279,13 @@ namespace ToolKit
       // pool was baked in (GetBakedBox), not through Size.
       const Vec3 bakeSize   = ComputeBakeSize();
 
-      // The bake traces world space radiance, so it gets the world box. A rotated node is the one
-      // case this does not represent exactly: the grid is traced axis aligned around the world
-      // bounds while the shader maps it back through the node's inverse transform.
+      // The bake traces world space radiance on a world aligned lattice, so it covers the world bounds of
+      // the drawn box, whichever way the node is turned. The runtime reads the grid in those bounds.
       const BoundingBox box = GetBoundingBox();
-      const Vec3 drawnSize  = glm::max(GetSizeVal(), Vec3(1.0e-6f));
+      const Vec3 drawnSize  = ComputeWorldSize();
       const Vec3 centre     = Vec3(box.min + box.max) * 0.5f;
-      const Vec3 grownHalf  = Vec3(box.max - box.min) * 0.5f * (bakeSize / drawnSize);
-      if (glm::any(glm::greaterThan(glm::abs(bakeSize - GetSizeVal()), Vec3(1.0e-4f))))
+      const Vec3 grownHalf  = bakeSize * 0.5f;
+      if (glm::any(glm::greaterThan(glm::abs(bakeSize - drawnSize), Vec3(1.0e-4f))))
       {
         TK_LOG("Light probe volume: the %ux%ux%u probe grid at %.2f spacing spans %.2f %.2f %.2f around the "
                "drawn box of %.2f %.2f %.2f; only the drawn box is traced and refined.",
@@ -297,9 +296,9 @@ namespace ToolKit
                bakeSize.x,
                bakeSize.y,
                bakeSize.z,
-               GetSizeVal().x,
-               GetSizeVal().y,
-               GetSizeVal().z);
+               drawnSize.x,
+               drawnSize.y,
+               drawnSize.z);
       }
 
       const String relativeFile   = ResolveBakeFile();

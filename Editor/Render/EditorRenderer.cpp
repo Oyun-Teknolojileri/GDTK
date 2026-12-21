@@ -1155,10 +1155,10 @@ namespace ToolKit
         {
           // The grid the next bake would trace spans whole bricks, grown around the drawn box's
           // centre (ComputeBakeSize); spreading it over Size would draw the probes closer than the
-          // spacing they will have.
-          view.world  = probe->m_node->GetTransform(TransformationSpace::TS_WORLD);
+          // spacing they will have. The lattice is world aligned, whichever way the node is turned.
+          view.world  = Mat4(1.0f);
           view.size   = volume->ComputeBakeSize();
-          view.boxMin = volume->GetPositionOffsetVal() - view.size * 0.5f;
+          view.boxMin = Vec3(volume->GetBoundingBox().GetCenter()) - view.size * 0.5f;
         }
         view.intensity           = volume->GetIntensityVal();
         view.markerRadius        = editorVolume->GetVisualizeProbeSizeVal();
