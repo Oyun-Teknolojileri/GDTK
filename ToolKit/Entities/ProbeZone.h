@@ -48,9 +48,28 @@ namespace ToolKit
     /** The box in the form the pool stamp and the object lookup read. */
     ProbeZoneBox GetZoneBox() const;
 
+    /**
+     * Fits the box to the room the node stands in, direction included.
+     *
+     * Starts from the node, pushed off the surface it stands on along that surface's normal, and casts
+     * SampleCount rays all around. A ray passes through the back of a one sided surface, and the hits
+     * much farther than the average, past a gap - what is seen through a door or a window - are left out. The walls
+     * the rest lie on give the box its heading about the up axis, and then its six faces. A face no ray
+     * finds a surface for stays where it is. The node keeps its place and takes the heading.
+     *
+     * @return False, with the zone untouched, when the node is inside geometry or no ray hits anything.
+     */
+    bool FitToSurroundings();
+
    public:
     TKDeclareParam(Vec3, Size);
     TKDeclareParam(Vec3, PositionOffset);
+
+    /** Rays FitToSurroundings casts. */
+    TKDeclareParam(int, SampleCount);
+
+    /** Calls FitToSurroundings. */
+    TKDeclareParam(VariantCallback, AutoFit);
 
    protected:
     void ParameterConstructor() override;

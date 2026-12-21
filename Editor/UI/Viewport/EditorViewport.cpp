@@ -7,6 +7,7 @@
 
 #include "EditorViewport.h"
 
+#include "Action.h"
 #include "App.h"
 #include "ConsoleWindow.h"
 #include "DopeSheetView.h"
@@ -27,6 +28,7 @@
 #include <MeshComponent.h>
 #include <Prefab.h>
 #include <ProbeBrickPool.h>
+#include <ProbeZone.h>
 #include <SDL.h>
 #include <Util.h>
 
@@ -59,6 +61,36 @@ namespace ToolKit
       {
         static DragDropCache cache;
         return cache;
+      }
+
+      /** Adds a probe zone at the 3D cursor, fits it to the room there and selects it. One undo removes it. */
+      void CreateProbeZoneAtCursor()
+      {
+        App* app             = GetApp();
+        EditorScenePtr scene = app->GetCurrentScene();
+        if (scene == nullptr || app->m_cursor == nullptr || app->m_gameMod != GameMod::Stop)
+        {
+          return;
+        }
+
+        const EntityPtrArray& entities = scene->GetEntities();
+        const size_t zoneCount = std::count_if(entities.begin(),
+                                               entities.end(),
+                                               [](const EntityPtr& ntt) -> bool { return ntt->IsA<ProbeZone>(); });
+
+        ProbeZonePtr zone      = MakeNewPtr<ProbeZone>();
+        if (zoneCount > 0)
+        {
+          zone->SetNameVal(zone->GetNameVal() + "_" + std::to_string(zoneCount));
+        }
+        zone->m_node->SetTranslation(app->m_cursor->m_worldLocation);
+
+        // The action adds the zone to the scene, which the fit needs.
+        ActionManager::GetInstance()->AddAction(new CreateAction(zone));
+        scene->ValidateBillboard(zone);
+        scene->AddToSelection(zone->GetIdVal(), false);
+
+        app->SetStatusMsg(zone->FitToSurroundings() ? "Probe zone added." : "Probe zone added, could not be fitted.");
       }
     } // namespace
 
@@ -224,6 +256,14 @@ namespace ToolKit
           GetApp()->SetStatusMsg(g_statusFailed);
           TK_WRN("Open the Dope Sheet and bind a clip before keying.");
         }
+      }
+
+      // P adds a probe zone at the 3D cursor, fitted to the room there.
+      const ImGuiIO& io = ImGui::GetIO();
+      if (ImGui::IsKeyPressed(ImGuiKey_P, false) && !UI::IsKeyboardCaptured() && !io.KeyCtrl && !io.KeyShift &&
+          !io.KeyAlt)
+      {
+        CreateProbeZoneAtCursor();
       }
 
       ModShortCutSignals();
