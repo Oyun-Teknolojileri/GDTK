@@ -59,7 +59,7 @@ namespace ToolKit
 
     // --- Probe volume (8 Vec4) ---
 
-    /** x: enabled, y: intensity, z: ambient occlusion strength, w: reserved */
+    /** x: enabled, y: intensity, z: unused, w: L1 strength */
     Vec4 probeParams;
     Vec4 probeMin; /**< xyz: volume min (local space), w: zone entered + 1 */
     Vec4 probeMax; /**< xyz: volume max (local space), w: zone blend */
@@ -119,8 +119,6 @@ namespace ToolKit
     void SetProbeVolumeEnabled(bool enabled) { probeParams.x = enabled ? 1.0f : 0.0f; }
 
     void SetProbeVolumeIntensity(float intensity) { probeParams.y = intensity; }
-
-    void SetProbeVolumeAmbientOcclusion(float strength) { probeParams.z = strength; }
 
     /** How much of the probe pool's L1 term the lookup applies; 0 reads the DC term alone. */
     void SetProbeVolumeDirectional(float strength) { probeParams.w = strength; }
@@ -687,7 +685,7 @@ namespace ToolKit
 
     /**
      * Paints the forward pass with the probe lattice level each pixel reads instead of shading it
-     * (a light probe volume's VisualiseDensity). Compiled in as its own shader variant, so it costs
+     * (a light probe volume's VisualizeProbeDensity). Compiled in as its own shader variant, so it costs
      * nothing while false. The editor sets it for the frames it renders and clears it after.
      */
     bool m_probeGIDensity     = false;

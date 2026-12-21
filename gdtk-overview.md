@@ -1361,7 +1361,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   parameter that scaled it is retired and dropped on load. `ProbeBake --directional 0` still reads
   the old DC only lookup, there to compare.
 
-  **Spacing, trace distance and budget are all in world units.** `ProbeSpacing` is kept exactly as
+  **Spacing and budget.** `ProbeSpacing` is kept exactly as
   typed: `ProbeLatticeFor` gives each axis as many probes as cover the box at that spacing, rounded up
   to whole 8 probe bricks, and the bake grid grows around the box's centre to `resolution *
   spacing` (logged) - the grid grows, the spacing never shrinks to fit it. `Size` itself stays the box
@@ -1372,24 +1372,13 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   grid is bounded by `MaxBakeProbes` (2^24, what the bake can hold densely, about 100 bytes a probe)
   and refused over it with the spacing that would fit.
 
-  The grid is dense but not every probe is traced. `ProbeTraceDistance` (entity, component and
-  `BakeRequest::traceDistance`, world units, `--sparse` on the CLI) keeps the bake to the probes within
-  that distance of some surface: nothing samples a probe in open air directly, the shader
-  interpolates for surfaces, and a surface reads the probes of its cell, which are at most a cell
-  diagonal away - so the bake never uses less than a cell diagonal, whatever is asked. It used to be
-  in cells, which made a fine spacing trace only a thin skin around each surface and fill the middle
-  of every room from a neighbour. A probe farther out is filled from its nearest traced neighbour
-  instead. The validity mask is the record of what was traced - a filled probe keeps a zero in it.
+  Every probe in the drawn box is traced, open air included: the dynamic objects that read the probes
+  move through it. (A `ProbeTraceDistance` used to skip the probes far from every surface and copy a
+  neighbour into them.) A probe the placement drops is filled from its nearest traced neighbour it can
+  see. The validity mask is the record of what was traced - a filled probe keeps a zero in it.
 
-  The pool's sparsity is decided by the `surface` mask: a pre-pass (`TriangleBvh::AnyWithin`, the true point
-  to triangle distance) marks the probes within the trace distance of a surface before anything is
-  traced. It used six axis rays a probe, and a small object sitting diagonally between the lattice
-  lines - a lamp head on a pole - was crossed by none of them, so its bricks were left out and it read
-  the sky. Together with the cell diagonal floor on the distance, the true distance guarantees that
-  every probe a surface interpolates is in a slotted brick, however small the geometry. A brick with one of
-  them earns a slot, whether that probe was then traced or dropped for being inside the geometry it
-  is near - a brick whose probes all sit in a building's wall or were pushed out as buried still has a
-  surface in it, and left out it sent that surface to the sky. Because the set is known up front,
+  The `inBox` mask marks the probes in the drawn box, a cell around it included, before anything is
+  traced; a brick with none of them earns no pool slot. Because the set is known up front,
   `MemoryBudget` (MB, entity and component; `--budget` on the CLI) is checked against exactly the
   pool the bake will write, and a bake over it is refused in about a second with the megabytes it
   needs, instead of after the trace. It bounds the whole pool, refinement levels included: the
@@ -1397,13 +1386,13 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   `ProbeRefineParams::maxAddedBricks`), keep the octants that read the most surface wrong (error
   placement) or hold the most surface (geometry placement) first, and
   stop at the level that fills it (feature placement instead picks over all levels at once, see above); a base that fills the budget alone bakes with no level. The editor's point view reads the same pool back, so
-  the points that appear are the ones a slotted brick actually holds. `VisualiseProbeStatus` colours
+  the points that appear are the ones a slotted brick actually holds. `VisualizeProbeStatus` colours
   them by coverage instead: green for a probe that carries a value (traced or filled, the pool does
   not keep the difference) and red for one the shader drops. That is how a bake's holes read off
   the frame, and it is the difference between drawing what was measured
   and drawing the grid. Zero traces every probe.
 
-  **`VisualiseDensity`** (editor half of the volume, next to the other Visualise rows) paints the
+  **`VisualizeProbeDensity`** (editor half of the volume, next to the other Visualize rows) paints the
   viewport by the lattice level `ProbeIrradiance` read for each pixel instead of lighting it: blue
   the base spacing, then green, yellow and red for levels 1 to 3, each a third of the spacing before
   it, and grey where the volume gives the pixel no GI (outside the box, no brick, nothing covered).
@@ -1426,8 +1415,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   rays, the back of a surface seen by more than 0.25 of them, a front face closer than 0.15 of a cell)
   and `EvaluateProbeValidity` casts them through the same `TriangleBvh` the tracer uses, walking past the
   materials that pass light. It keeps the nearest front and back hit rather than only the verdict,
-  because the next stage moves the probe through the surface it found. Probes far enough from every
-  surface for `ProbeTraceDistance` to skip are classified first and cost no rays, and the enclosure
+  because the next stage moves the probe through the surface it found. The enclosure
   pre-check (`IsProbeEnclosed`, six axis rays) stays the latch for a probe in a wall thinner than a
   cell, which a sample of the sphere can miss. On `lightroom` at 30x17x34 that is 1491 of 17340
   probes (8.6%); on the battle royale level at a 0.12 m cell, 67029 of 327700 (20.5%).
@@ -1492,7 +1480,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   faces read wrong, voxels 12.67%, most of the gap at the 1 m and 0.33 m levels where the 0.55 m
   voxels seal passages narrower than about two voxels; on a cropped box at 0.11 m voxels the level 3
   gap is 10.5% against 12.8%. The editor volume has `VoxelPlacement`, `PlacementVoxelSize`, a
-  Voxelize button and a voxel view (`VisualiseVoxels` grey surface skin, `VisualiseVoxelInterior`
+  Voxelize button and a voxel view (`VisualizeVoxels` grey surface skin, `VisualizeVoxelInterior`
   red interior skin; `EditorRenderer::GatherProbeVoxels`, which makes a block's voxels when it is first drawn, `probeVoxelVisVert.shader`).
 
   A brick earns a pool slot only when a probe the bake measured lies in its slab, its one probe
@@ -1645,7 +1633,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   `BoxEditMod` hands the box the same handles an environment volume gets and `EditorRenderer` draws
   it; the console has `BakeLightProbe [<entity>]` for a headless trigger.
 
-  **The sample point visual.** `VisualiseProbe` on `EditorLightProbeVolumeComponent` draws the
+  **The sample point visual.** `VisualizeProbe` on `EditorLightProbeVolumeComponent` draws the
   volume's grid in the viewport, through `Editor::LightProbeVisualPass` (`Editor/Render/Pass/`). The
   flag is stored on the editor half - nothing in the renderer or the bake reads it, and a shipped
   game has no viewport to draw it in - and `EntityView` draws that one variant inside the entity's

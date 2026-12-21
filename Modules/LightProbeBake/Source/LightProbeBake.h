@@ -62,21 +62,9 @@ namespace ToolKit
       UVec3 resolution           = UVec3(8, 4, 8);
 
       /**
-       * Distance, in world units, from a surface within which probes are traced.
-       *
-       * A probe farther than this from every surface is filled from its nearest traced neighbour,
-       * so the grid still interpolates everywhere and only the tracing is saved - in an open scene
-       * that is most of the work. A brick with no probe this near a surface earns no pool slot, which
-       * is where the brick pool's sparsity comes from. Nothing samples a probe in open air directly;
-       * a surface sits within a cell diagonal of the probes it reads, so the bake never uses less
-       * than a cell diagonal, whatever is asked. Zero traces every probe.
-       */
-      float traceDistance        = 1.0f;
-
-      /**
        * Largest pool the bake may produce, in bytes; zero is no limit.
        *
-       * Checked against the bricks near a surface before anything is traced, which is exactly the
+       * Checked against the bricks in the drawn box before anything is traced, which is exactly the
        * set the pool keeps, so a bake that would not fit is refused in seconds rather than after it.
        */
       size_t memoryBudgetBytes   = 0;
@@ -184,7 +172,7 @@ namespace ToolKit
       /** Probes left at zero: the way to the neighbour they would copy crosses geometry, or the
        *  grid holds no traced probe at all. The pool records them as uncovered probes. */
       uint invalidProbes       = 0;
-      /** Probes the bake skipped - inside geometry, or too far from any surface - that took the
+      /** Probes the bake skipped - inside geometry, or outside the drawn box - that took the
        *  coefficients of a traced neighbour they can see. They keep a validity mask of zero, the
        *  mask records what was traced, and the brick pool keeps them as covered fill probes. */
       uint filledProbes        = 0;

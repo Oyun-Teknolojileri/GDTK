@@ -1443,15 +1443,13 @@ namespace ToolKit
     /**
      * Whether a brick earns a pool slot.
      *
-     * When the bake recorded which probes stand near a surface, a brick earns one when one of its own
-     * probes stands near a surface - a surface in the brick samples it - and a probe the bake measured
-     * lies in its slab, its own probes or the one probe border around them. A brick whose every probe
-     * is in a wall, inside a closed mesh or under the ground holds nothing a pixel can read: the shader
-     * drops every tap that carries no value, so a cell of such probes weighs zero with a slot or
-     * without one. The border is what keeps the slot where it does matter: a face lying just inside
-     * such a brick reads the cell that reaches across to the measured probes on its open side, and
-     * those arrive through the brick's border. Slotting by the surface mask alone used to spend a
-     * brick of zeros on every solid the lattice passes through.
+     * When the bake recorded which probes lie in the drawn box, a brick earns one when one of its own
+     * probes does and a probe the bake measured lies in its slab, its own probes or the one probe border
+     * around them. A brick whose every probe is in a wall, inside a closed mesh or under the ground holds
+     * nothing a pixel can read: the shader drops every tap that carries no value, so a cell of such probes
+     * weighs zero with a slot or without one. The border is what keeps the slot where it does matter: a
+     * face lying just inside such a brick reads the cell that reaches across to the measured probes on its
+     * open side, and those arrive through the brick's border.
      *
      * Without that mask, a traced probe or one dropped against geometry (the blocked mask) in the
      * brick decides.
@@ -1460,7 +1458,7 @@ namespace ToolKit
     {
       const UVec3 resolution = data.resolution;
       const int brickProbes  = (int) ProbeBrickPool::BrickProbes;
-      const bool maskKnown   = data.surface.size() == data.valid.size();
+      const bool maskKnown   = data.inBox.size() == data.valid.size();
       const bool blockKnown  = data.blocked.size() == data.valid.size();
       const glm::ivec3 own   = glm::ivec3((int) bx, (int) by, (int) bz) * brickProbes;
 
@@ -1485,19 +1483,19 @@ namespace ToolKit
         return false;
       }
 
-      bool nearSurface = false;
-      for (int z = own.z; z < own.z + brickProbes && !nearSurface; ++z)
+      bool anyInBox = false;
+      for (int z = own.z; z < own.z + brickProbes && !anyInBox; ++z)
       {
-        for (int y = own.y; y < own.y + brickProbes && !nearSurface; ++y)
+        for (int y = own.y; y < own.y + brickProbes && !anyInBox; ++y)
         {
-          for (int x = own.x; x < own.x + brickProbes && !nearSurface; ++x)
+          for (int x = own.x; x < own.x + brickProbes && !anyInBox; ++x)
           {
-            nearSurface = data.surface[probeIndex(x, y, z)] != 0;
+            anyInBox = data.inBox[probeIndex(x, y, z)] != 0;
           }
         }
       }
 
-      if (!nearSurface)
+      if (!anyInBox)
       {
         return false;
       }

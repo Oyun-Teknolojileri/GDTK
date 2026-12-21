@@ -229,21 +229,10 @@ namespace ToolKit
     TKDeclareParam(float, ProbeSpacing);
 
     /**
-     * Distance from a surface, in world units, within which probes are traced and bricks are kept.
-     *
-     * Nothing samples a probe in open air directly: the shader interpolates for surfaces, and a
-     * surface reads the probes of the cell it is in. So only the probes this near some surface are
-     * traced; the rest are filled from their nearest traced neighbour, and a brick with none of them
-     * owns no pool memory. The bake never uses less than a cell diagonal, which is how far the
-     * probes a surface reads can be, so a small value is safe at any spacing. Zero traces every probe.
-     */
-    TKDeclareParam(float, ProbeTraceDistance);
-
-    /**
      * Largest brick pool a bake may produce, in megabytes.
      *
-     * Checked before anything is traced, against exactly the bricks the pool will keep (those near a
-     * surface), so a bake over it is refused in seconds with the number it needs instead of running
+     * Checked before anything is traced, against the bricks the pool will keep (those in the
+     * drawn box), so a bake over it is refused in seconds with the number it needs instead of running
      * and producing a volume the target cannot hold.
      */
     TKDeclareParam(float, MemoryBudget);
@@ -268,7 +257,6 @@ namespace ToolKit
     TKDeclareParam(VariantCallback, FitToScene);
 
     TKDeclareParam(float, Intensity);
-    TKDeclareParam(float, AmbientOcclusionStrength);
 
     bool m_spatialCachesInvalidated = true;
 

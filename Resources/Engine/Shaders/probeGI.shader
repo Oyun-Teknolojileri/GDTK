@@ -410,7 +410,7 @@ vec3 ProbeIrradiance(vec3 worldPos, vec3 n, vec3 geoNormal, out float weight)
 }
 
 #if ProbeGIDensity
-// The colour a light probe volume's VisualiseDensity view paints a pixel with: which level of the
+// The colour a light probe volume's VisualizeProbeDensity view paints a pixel with: which level of the
 // lattice the bake left there. Grey is a pixel the volume does not light (outside the box or no
 // brick); blue, green, yellow and red are levels 0 to 3, each a third of the spacing before it. The
 // editor's legend (EditorViewport::DrawProbeDensityLegend) uses the same colours.

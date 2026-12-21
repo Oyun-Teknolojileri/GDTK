@@ -213,7 +213,7 @@
 	#endif
 
 	#if ProbeGIDensity
-		// A light probe volume's VisualiseDensity: the pixel shows the lattice level it read. A
+		// A light probe volume's VisualizeProbeDensity: the pixel shows the lattice level it read. A
 		// lightmapped surface skipped the lookup above, so the view reads the volume here, or the
 		// whole lightmapped scene shows as uncovered.
 		#if INDIRECT_HAS_LIGHTMAP && INDIRECT_HAS_PROBE
@@ -230,9 +230,7 @@
 		if (probeWeight > 0.0)
 		{
 			vec3 E = SpecularDFG(dfg, f0);
-			float aoStrength = perDraw._drawCommand.probeParams.z;
-			vec3 probeDiffuse = probe * color.xyz * (1.0 - metallic) * (1.0 - E) *
-			                    mix(1.0, ambientOcclusion, aoStrength);
+			vec3 probeDiffuse = probe * color.xyz * (1.0 - metallic) * (1.0 - E) * ambientOcclusion;
 
 			// Specular occlusion from the probe. The cubemap term here is the *unoccluded* sky, while
 			// the probe holds the same irradiance as the bake measured it through the geometry, so

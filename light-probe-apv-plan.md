@@ -21,7 +21,7 @@
 | Wall positions (three 5 bit fields, packed in alpha) | done | `--selftest` packing / snap; `--inspect` on Lucy |
 | Fallback to nearby covered probes before the sky | done | `--sample` on probeladder; editor |
 | Bake packs the pool brick by brick | done | `ProbeBake` writes `probeladder.pbs` |
-| Editor load/upload/visualise through the pool | done | editor renders and the pool is bound |
+| Editor load/upload/visualize through the pool | done | editor renders and the pool is bound |
 | `.pgi` reader/writer and the dense upload | removed | `ProbeVolume.h` keeps only the bake's dense grid |
 | `--selftest` coverage of the new pieces | done | `ProbeBake.exe --selftest` all pass |
 | Vulkan runtime path | written, not exercised | this tree is configured with `TK_VULKAN=OFF` |
@@ -351,7 +351,7 @@ Older `.pbs` files in a project are refused by the version check and must be re-
   with three levels went from 145 to 62 s (CPU use 22 -> 45 percent of 32 threads), the same file
   byte for byte. Levels stay sequential: a level's regions come from the bricks the level above kept.
   Editor: the bake reports each step (lattice, then scan and trace per level, then the write) with
-  its own progress, VisualiseProbe draws the level bricks on their own lattices (blue in the status
+  its own progress, VisualizeProbe draws the level bricks on their own lattices (blue in the status
   view). The shader, the probe display and the render job assignment read the grid in the box the
   bake was traced in (`GetBakedBox`, `GetSampledBoundingBox`), not through Size / PositionOffset:
   those describe the next bake and drift from the file (a box fitted or edited after the bake, a

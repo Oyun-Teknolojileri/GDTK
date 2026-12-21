@@ -128,10 +128,10 @@ namespace ToolKit
        * the entity: nothing in the renderer or the bake reads it, and a shipped game has no
        * viewport to draw it in.
        */
-      TKDeclareParam(bool, VisualiseProbe);
+      TKDeclareParam(bool, VisualizeProbe);
 
       /** Radius of one sample point marker, in world units. Only the view above reads it. */
-      TKDeclareParam(float, VisualiseProbeSize);
+      TKDeclareParam(float, VisualizeProbeSize);
 
       /**
        * Colours the points by what the bake did with each probe instead of by the light it holds.
@@ -141,7 +141,7 @@ namespace ToolKit
        * off the frame. Off by default: the point colour is the probe's own irradiance, which is what
        * makes the view useful for judging the light rather than the grid.
        */
-      TKDeclareParam(bool, VisualiseProbeStatus);
+      TKDeclareParam(bool, VisualizeProbeStatus);
 
       /**
        * Paints the scene with the probe lattice level each pixel reads instead of lighting it: blue
@@ -150,7 +150,7 @@ namespace ToolKit
        * viewport while any volume has it on, and is a shader variant of its own, so it costs
        * nothing while off.
        */
-      TKDeclareParam(bool, VisualiseDensity);
+      TKDeclareParam(bool, VisualizeProbeDensity);
 
       /**
        * Places the probes by a voxel grid of the scene instead of the validity rays: a probe in a
@@ -168,10 +168,10 @@ namespace ToolKit
        * Draws the placement grid's surface voxels that face open space, grey. Voxelizes the drawn box
        * when no grid is held yet; RequestVoxelize rebuilds it after the scene changed.
        */
-      TKDeclareParam(bool, VisualiseVoxels);
+      TKDeclareParam(bool, VisualizeVoxels);
 
       /** Draws the skin of the empty space the sky does not reach - inside geometry - red. */
-      TKDeclareParam(bool, VisualiseVoxelInterior);
+      TKDeclareParam(bool, VisualizeVoxelInterior);
     };
 
     typedef std::shared_ptr<EditorLightProbeVolumeComponent> EditorLightProbeVolumeComponentPtr;

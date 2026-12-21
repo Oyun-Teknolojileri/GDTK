@@ -116,8 +116,8 @@ namespace ToolKit
       /**
        * Cuts an octant's slab, border included, out of the dense grid of the trace that verified it.
        *
-       * The dense grid, not the pool that trace built: that pool leaves out the bricks with no probe
-       * near a surface, and its bricks do not line up with the octants (the trace has a margin), so a
+       * The dense grid, not the pool that trace built: that pool leaves out the bricks with no measured
+       * probe, and its bricks do not line up with the octants (the trace has a margin), so a
        * level brick standing on a floor read its upper half - probes filled from the ones below, with
        * a value - as uncovered, and a character in front of it read the sky from the waist up.
        */
@@ -1384,7 +1384,6 @@ namespace ToolKit
           fineRequest.boxMin                 = unit.boxMin - Vec3(fineCell * VerifyMarginCells);
           fineRequest.boxMax                 = unit.boxMax + Vec3(fineCell * VerifyMarginCells);
           fineRequest.resolution             = UVec3(ProbeBrickPool::BrickProbes * split + 2 * VerifyMarginCells);
-          fineRequest.traceDistance          = request.traceDistance * (fineCell / baseCell);
           fineRequest.memoryBudgetBytes      = 0;
           fineRequest.samples                = params.verifySamples > 0 ? params.verifySamples : request.samples;
           fineRequest.verbose                = false;

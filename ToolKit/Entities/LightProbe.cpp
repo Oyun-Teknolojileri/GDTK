@@ -91,14 +91,12 @@ namespace ToolKit
     SetPositionOffsetVal(probe->GetPositionOffsetVal());
     SetBakeFileVal(probe->GetBakeFileVal());
     SetProbeSpacingVal(probe->GetProbeSpacingVal());
-    SetProbeTraceDistanceVal(probe->GetProbeTraceDistanceVal());
     SetMemoryBudgetVal(probe->GetMemoryBudgetVal());
     SetBakeSamplesVal(probe->GetBakeSamplesVal());
     SetBakeBouncesVal(probe->GetBakeBouncesVal());
     SetBakeDenoiseVal(probe->GetBakeDenoiseVal());
     SetRefineLevelsVal(probe->GetRefineLevelsVal());
     SetIntensityVal(probe->GetIntensityVal());
-    SetAmbientOcclusionStrengthVal(probe->GetAmbientOcclusionStrengthVal());
 
     m_syncing = false;
   }
@@ -120,14 +118,12 @@ namespace ToolKit
     probe->SetPositionOffsetVal(GetPositionOffsetVal());
     probe->SetBakeFileVal(GetBakeFileVal());
     probe->SetProbeSpacingVal(GetProbeSpacingVal());
-    probe->SetProbeTraceDistanceVal(GetProbeTraceDistanceVal());
     probe->SetMemoryBudgetVal(GetMemoryBudgetVal());
     probe->SetBakeSamplesVal(GetBakeSamplesVal());
     probe->SetBakeBouncesVal(GetBakeBouncesVal());
     probe->SetBakeDenoiseVal(GetBakeDenoiseVal());
     probe->SetRefineLevelsVal(GetRefineLevelsVal());
     probe->SetIntensityVal(GetIntensityVal());
-    probe->SetAmbientOcclusionStrengthVal(GetAmbientOcclusionStrengthVal());
   }
 
   void LightProbe::ParameterConstructor()
@@ -157,8 +153,6 @@ namespace ToolKit
                         true,
                         {false, true, 0.0f, (float) ProbeBrickPool::MaxLevels, 1.0f});
 
-    ProbeTraceDistance_Define(1.0f, category, priority, true, true, {false, true, 0.0f, 100.0f, 0.1f});
-
     MemoryBudget_Define(64.0f, category, priority, true, true, {false, true, 1.0f, 4096.0f, 1.0f});
 
     BakeSamples_Define(DefaultBakeSamples, category, priority, true, true, {false, true, 1.0f, 16384.0f, 1.0f});
@@ -168,8 +162,6 @@ namespace ToolKit
     BakeDenoise_Define(2, category, priority, true, true, {false, true, 0.0f, 8.0f, 1.0f});
 
     Intensity_Define(1.0f, category, priority, true, true, {false, true, 0.0f, 100000.0f, 0.1f});
-
-    AmbientOcclusionStrength_Define(1.0f, category, priority, true, true, {false, true, 0.0f, 1.0f, 0.05f});
 
     LightProbeWeakPtr weakSelf = Self<LightProbe>();
 
@@ -240,16 +232,12 @@ namespace ToolKit
     mirror(ParamPositionOffset(), [this](Volume& probe) { probe.SetPositionOffsetVal(GetPositionOffsetVal()); });
     mirror(ParamBakeFile(), [this](Volume& probe) { probe.SetBakeFileVal(GetBakeFileVal()); });
     mirror(ParamProbeSpacing(), [this](Volume& probe) { probe.SetProbeSpacingVal(GetProbeSpacingVal()); });
-    mirror(ParamProbeTraceDistance(),
-           [this](Volume& probe) { probe.SetProbeTraceDistanceVal(GetProbeTraceDistanceVal()); });
     mirror(ParamMemoryBudget(), [this](Volume& probe) { probe.SetMemoryBudgetVal(GetMemoryBudgetVal()); });
     mirror(ParamBakeSamples(), [this](Volume& probe) { probe.SetBakeSamplesVal(GetBakeSamplesVal()); });
     mirror(ParamBakeBounces(), [this](Volume& probe) { probe.SetBakeBouncesVal(GetBakeBouncesVal()); });
     mirror(ParamBakeDenoise(), [this](Volume& probe) { probe.SetBakeDenoiseVal(GetBakeDenoiseVal()); });
     mirror(ParamRefineLevels(), [this](Volume& probe) { probe.SetRefineLevelsVal(GetRefineLevelsVal()); });
     mirror(ParamIntensity(), [this](Volume& probe) { probe.SetIntensityVal(GetIntensityVal()); });
-    mirror(ParamAmbientOcclusionStrength(),
-           [this](Volume& probe) { probe.SetAmbientOcclusionStrengthVal(GetAmbientOcclusionStrengthVal()); });
   }
 
   XmlNode* LightProbe::DeSerializeImp(const SerializationFileInfo& info, XmlNode* parent)

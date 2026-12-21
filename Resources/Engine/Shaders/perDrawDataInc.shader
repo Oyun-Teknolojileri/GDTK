@@ -50,7 +50,7 @@ struct DrawCommandLayout
 	vec4 vol1WldT2;
 	vec4 vol1WldT3;
 
-	// Probe volume (L1 irradiance grid). x: enabled, y: intensity, z: ao strength.
+	// Probe volume (L1 irradiance grid). x: enabled, y: intensity, z: unused, w: L1 strength.
 	vec4 probeParams;
 	vec4 probeMin;
 	vec4 probeMax;

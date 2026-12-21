@@ -797,7 +797,7 @@ namespace ToolKit
           }
 
           layers =
-              (editorVolume->GetVisualiseVoxelsVal() ? 1 : 0) | (editorVolume->GetVisualiseVoxelInteriorVal() ? 2 : 0);
+              (editorVolume->GetVisualizeVoxelsVal() ? 1 : 0) | (editorVolume->GetVisualizeVoxelInteriorVal() ? 2 : 0);
           if (layers == 0)
           {
             continue;
@@ -1055,7 +1055,7 @@ namespace ToolKit
         }
 
         const auto* editorVolume = volume->As<EditorLightProbeVolumeComponent>();
-        if (editorVolume != nullptr && editorVolume->GetVisualiseDensityVal() && !m_showProbeDensity)
+        if (editorVolume != nullptr && editorVolume->GetVisualizeProbeDensityVal() && !m_showProbeDensity)
         {
           m_showProbeDensity         = true;
 
@@ -1075,7 +1075,7 @@ namespace ToolKit
           }
         }
 
-        if (editorVolume == nullptr || !editorVolume->GetVisualiseProbeVal())
+        if (editorVolume == nullptr || !editorVolume->GetVisualizeProbeVal())
         {
           continue;
         }
@@ -1115,8 +1115,8 @@ namespace ToolKit
           view.boxMin = volume->GetPositionOffsetVal() - view.size * 0.5f;
         }
         view.intensity           = volume->GetIntensityVal();
-        view.markerRadius        = editorVolume->GetVisualiseProbeSizeVal();
-        view.showStatus          = editorVolume->GetVisualiseProbeStatusVal();
+        view.markerRadius        = editorVolume->GetVisualizeProbeSizeVal();
+        view.showStatus          = editorVolume->GetVisualizeProbeStatusVal();
 
         const size_t volumeIndex = volumes.size();
         volumes.push_back(view);

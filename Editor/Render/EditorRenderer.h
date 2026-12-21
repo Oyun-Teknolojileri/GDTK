@@ -65,7 +65,7 @@ namespace ToolKit
 
       /**
        * What the last frame's light probe density view showed, for the viewport's legend: whether a
-       * volume had VisualiseDensity on, the base spacing of the first such volume (zero before a bake)
+       * volume had VisualizeProbeDensity on, the base spacing of the first such volume (zero before a bake)
        * and the deepest level its pool holds.
        */
       bool ShowsProbeDensity() const { return m_showProbeDensity; }
@@ -83,7 +83,7 @@ namespace ToolKit
        * Fills the light probe visual pass with the sample points of every light probe that asked to
        * be drawn.
        *
-       * Each volume owns the decision through its `VisualiseProbe` parameter, so the points belong
+       * Each volume owns the decision through its `VisualizeProbe` parameter, so the points belong
        * to the level rather than to the current selection: several volumes can be shown at once,
        * and deselecting one no longer hides it. A volume that has not been baked yet still shows
        * its grid, in neutral grey, so the point layout can be inspected before the bake that
@@ -93,7 +93,7 @@ namespace ToolKit
 
       /**
        * Fills the voxel visual pass with the placement grid of the first light probe volume that has
-       * VisualiseVoxels or VisualiseVoxelInterior on: the surface voxels that face open space, and the
+       * VisualizeVoxels or VisualizeVoxelInterior on: the surface voxels that face open space, and the
        * skin of the space sealed off inside geometry. The nearest chunks in view first, up to a cap; the
        * table is uploaded again only when the camera or the grid changed.
        */
@@ -148,7 +148,7 @@ namespace ToolKit
       Vec3 m_voxelDir             = Vec3(0.0f);
       int m_voxelLayers           = 0;
 
-      /** A light probe volume in the scene has VisualiseDensity on; found while gathering samples. */
+      /** A light probe volume in the scene has VisualizeProbeDensity on; found while gathering samples. */
       bool m_showProbeDensity     = false;
       /** Base spacing and deepest level of the first volume that showed its density. */
       float m_probeDensitySpacing = 0.0f;

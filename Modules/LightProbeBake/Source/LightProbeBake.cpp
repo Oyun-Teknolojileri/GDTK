@@ -294,12 +294,12 @@ namespace ToolKit
        * A hit closer than `contactDistance` is the face the probe was placed on (surface contact) and
        * is walked past, or a probe resting on a floor would hide everything level with it. A material
        * that passes light does not stop the ray either, as it does not stop the path tracer. A probe
-       * farther than the trace distance from every surface (no `surface` mark) can not reach geometry
-       * within a cell diagonal and keeps every direction open without a ray.
+       * outside the drawn box (no `inBox` mark) is not read and keeps every direction open without a
+       * ray.
        */
       std::vector<uint> BuildProbeVisibility(const BakeScene& scene,
                                              const std::vector<Vec3>& tracePositions,
-                                             const std::vector<uint8>& surface,
+                                             const std::vector<uint8>& inBox,
                                              const std::vector<uint8>& skip,
                                              const Vec3 worldSteps[3],
                                              float contactDistance,
@@ -324,8 +324,8 @@ namespace ToolKit
                       iota_iter<size_t>(probeCount),
                       [&](size_t index)
                       {
-                        if ((cancel != nullptr && cancel->load()) || surface.size() != probeCount ||
-                            surface[index] == 0 || (skip.size() == probeCount && skip[index] != 0))
+                        if ((cancel != nullptr && cancel->load()) || inBox.size() != probeCount || inBox[index] == 0 ||
+                            (skip.size() == probeCount && skip[index] != 0))
                         {
                           return;
                         }
@@ -592,47 +592,11 @@ namespace ToolKit
       const Vec3 cellSize         = boxSize / Vec3(resolution);
       const float smallestCell    = glm::min(glm::min(cellSize.x, cellSize.y), cellSize.z);
 
-      // A surface reads the eight probes of the cell it is in, and those are at most a cell diagonal
-      // away from it. A trace distance under that left a surface interpolating probes that were only
-      // filled - at a fine spacing the whole middle of a room - so the distance never goes below it,
-      // whatever was asked.
-      const float cellDiagonal    = glm::length(cellSize);
-      const float surfaceDistance = request.traceDistance > 0.0f ? glm::max(request.traceDistance, cellDiagonal) : 0.0f;
-
-      if (surfaceDistance > 0.0f)
-      {
-        if (request.verbose)
-        {
-          TK_LOG("Probe bake: tracing the probes within %.2f world units of a surface (asked %.2f, a cell "
-                 "diagonal is %.2f), filling the rest from a neighbour.",
-                 surfaceDistance,
-                 request.traceDistance,
-                 cellDiagonal);
-        }
-      }
-
-      // Which probes stand near a surface: a probe in open air only serves the interpolation of its
-      // neighbours, nothing samples it directly and the field out there is smooth, so tracing it
-      // spends the expensive part of the bake on a value a neighbour can stand in for. It is also the
-      // whole answer to what the pool will keep - a brick with a surface probe earns a slot, one
-      // without does not - so it runs first, and a bake over its memory budget is refused before the
-      // path tracing, not after it.
-      //
-      // The distance is the true one to the nearest triangle. Six axis rays used to stand in for it,
-      // and a small object sitting diagonally between the lattice lines - a lamp head on a pole - was
-      // crossed by none of them: its bricks were left out of the pool and it read the sky.
-      ProbeVolumeData& data = result.data;
-      data.surface.assign(probeCount, 1);
-      if (surfaceDistance > 0.0f)
-      {
-        using poolstl::iota_iter;
-
-        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
-                      iota_iter<size_t>(0),
-                      iota_iter<size_t>(probeCount),
-                      [&](size_t index)
-                      { data.surface[index] = scene.bvh.AnyWithin(positions[index], surfaceDistance) ? 1 : 0; });
-      }
+      // Every probe in the drawn box is traced, open air included: the objects that read the probes move
+      // through it. The mask is also the whole answer to what the pool can keep, so it comes first, and a
+      // bake over its memory budget is refused before the path tracing, not after it.
+      ProbeVolumeData& data       = result.data;
+      data.inBox.assign(probeCount, 1);
 
       // Outside the box the author drew (more than a cell, so the drawn box still interpolates
       // between traced probes up to its faces) nothing is traced and no brick earns a slot.
@@ -653,7 +617,7 @@ namespace ToolKit
               const Vec3 local = request.boxMin + uvw * boxSize;
               if (glm::any(glm::lessThan(local, focusMin)) || glm::any(glm::greaterThan(local, focusMax)))
               {
-                data.surface[((size_t) z * resolution.y + y) * resolution.x + x] = 0;
+                data.inBox[((size_t) z * resolution.y + y) * resolution.x + x] = 0;
                 ++outside;
               }
             }
@@ -668,43 +632,42 @@ namespace ToolKit
 
       {
         const UVec3 brickGrid = resolution / brickProbes;
-        size_t surfaceBricks  = 0;
+        size_t boxBricks      = 0;
         for (uint bz = 0; bz < brickGrid.z; ++bz)
         {
           for (uint by = 0; by < brickGrid.y; ++by)
           {
             for (uint bx = 0; bx < brickGrid.x; ++bx)
             {
-              bool near = false;
-              for (uint p = 0; p < brickProbes * brickProbes * brickProbes && !near; ++p)
+              bool inside = false;
+              for (uint p = 0; p < brickProbes * brickProbes * brickProbes && !inside; ++p)
               {
                 const uint x = bx * brickProbes + p % brickProbes;
                 const uint y = by * brickProbes + (p / brickProbes) % brickProbes;
                 const uint z = bz * brickProbes + p / (brickProbes * brickProbes);
-                near         = data.surface[((size_t) z * resolution.y + y) * resolution.x + x] != 0;
+                inside       = data.inBox[((size_t) z * resolution.y + y) * resolution.x + x] != 0;
               }
 
-              surfaceBricks += near ? 1 : 0;
+              boxBricks += inside ? 1 : 0;
             }
           }
         }
 
-        result.estimatedPoolBytes = ProbeBrickPoolBytes(surfaceBricks);
+        result.estimatedPoolBytes = ProbeBrickPoolBytes(boxBricks);
         if (request.verbose)
         {
-          TK_LOG("Probe bake: %zu of %zu bricks are near a surface, %.1f MB of pool.",
-                 surfaceBricks,
+          TK_LOG("Probe bake: %zu of %zu bricks are in the drawn box, %.1f MB of pool.",
+                 boxBricks,
                  (size_t) brickGrid.x * brickGrid.y * brickGrid.z,
                  (double) result.estimatedPoolBytes / (1024.0 * 1024.0));
         }
 
         if (request.memoryBudgetBytes > 0 && result.estimatedPoolBytes > request.memoryBudgetBytes)
         {
-          result.error = Format("The pool needs %.1f MB (%zu bricks near a surface at %.2f spacing), over the "
-                                "%.1f MB budget. Use a larger ProbeSpacing, a smaller ProbeTraceDistance "
-                                "or a smaller box, or raise MemoryBudget.",
+          result.error = Format("The pool needs %.1f MB (%zu bricks at %.2f spacing), over the %.1f MB budget. "
+                                "Use a larger ProbeSpacing or a smaller box, or raise MemoryBudget.",
                                 (double) result.estimatedPoolBytes / (1024.0 * 1024.0),
-                                surfaceBricks,
+                                boxBricks,
                                 smallestCell,
                                 (double) request.memoryBudgetBytes / (1024.0 * 1024.0));
           return false;
@@ -884,7 +847,7 @@ namespace ToolKit
         gpuPlacementRow.assign(probeCount, UINT32_MAX);
         for (size_t index = 0; index < probeCount; ++index)
         {
-          if (data.surface[index] != 0)
+          if (data.inBox[index] != 0)
           {
             gpuPlacementRow[index] = (uint) lattice.size();
             lattice.push_back(positions[index]);
@@ -1004,12 +967,11 @@ namespace ToolKit
                           return;
                         }
 
-                        // A probe farther than the trace distance from every surface (the pre-pass
-                        // above) gets neither the validity rays nor the trace, and the fill gives it a
-                        // neighbour's value - unless the voxel placement finds it sealed inside geometry.
-                        const bool farFromGeometry = data.surface[index] == 0;
+                        // A probe outside the drawn box is not traced, and the fill gives it a neighbour's
+                        // value - unless the voxel placement finds it sealed inside geometry.
+                        const bool outsideBox      = data.inBox[index] == 0;
 
-                        bool acceptable            = !farFromGeometry;
+                        bool acceptable            = !outsideBox;
 
                         // Where this probe is traced. A rejected probe is pushed out to a nearby
                         // position light can be measured at and traced there, while its coefficients
@@ -1025,14 +987,11 @@ namespace ToolKit
                           // it holds no value and the runtime drops it. A brick left with no measured
                           // probe gets no pool slot (BrickNeedsSlot).
                           //
-                          // A probe far from every surface is asked too. The middle of a thick wall or of
-                          // a sealed room is farther than the trace distance from any face, and the fill
-                          // used to copy a lit neighbour into it - a bright probe inside the wall that
-                          // lit a character standing beside it. Dropped, it is walled off and the fill
-                          // leaves it empty.
+                          // A probe outside the drawn box is asked too: inside a wall the fill would copy
+                          // a lit neighbour into it. Dropped, it is walled off and the fill leaves it empty.
                           const VoxelState state = voxels->Classify(positions[index]);
                           ProbeVoxelGrid::PushResult push;
-                          if (state != VoxelState::Open && !farFromGeometry)
+                          if (state != VoxelState::Open && !outsideBox)
                           {
                             const float reach =
                                 glm::min(request.leak.voxelPush * smallestCell, request.leak.voxelPushMax);
@@ -1052,7 +1011,7 @@ namespace ToolKit
                             (state == VoxelState::Surface ? voxelSurfaceCount : voxelInteriorCount).fetch_add(1);
                           }
                         }
-                        else if (!farFromGeometry)
+                        else if (!outsideBox)
                         {
                           // One call decides the whole thing: the enclosure pre-check, the validity
                           // rays, and the moves that look for a position close enough to the cell.
@@ -1268,7 +1227,7 @@ namespace ToolKit
             request.leak.surfaceContact *
             glm::min(glm::length(worldSteps[0]), glm::min(glm::length(worldSteps[1]), glm::length(worldSteps[2])));
         data.visibility =
-            BuildProbeVisibility(scene, tracePositions, data.surface, leftInvalid, worldSteps, contact, request.cancel);
+            BuildProbeVisibility(scene, tracePositions, data.inBox, leftInvalid, worldSteps, contact, request.cancel);
         if (voxels != nullptr)
         {
           BuildPushedProbeVisibility(scene,
@@ -1336,14 +1295,14 @@ namespace ToolKit
           const uint source  = nearest[probe];
           const Vec3 from    = source != NoTracedProbe ? positions[source] : Vec3(0.0f);
           const float* value = &data.coefficients[probe * stride];
-          TK_LOG("Probe report: cell %.3f at (%.3f %.3f %.3f) %-7s surface %u voxel %d, dc %.4f %.4f %.4f, "
+          TK_LOG("Probe report: cell %.3f at (%.3f %.3f %.3f) %-7s in box %u voxel %d, dc %.4f %.4f %.4f, "
                  "nearest traced (%.3f %.3f %.3f)",
                  glm::length(Vec3(request.volumeTransform * Vec4(cellSize, 0.0f))) / std::sqrt(3.0f),
                  positions[probe].x,
                  positions[probe].y,
                  positions[probe].z,
                  how,
-                 (uint) data.surface[probe],
+                 (uint) data.inBox[probe],
                  voxels != nullptr ? (int) voxels->Classify(positions[probe]) : -1,
                  value[0],
                  value[1],

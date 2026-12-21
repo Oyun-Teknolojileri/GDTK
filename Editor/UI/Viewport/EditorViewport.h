@@ -85,7 +85,7 @@ namespace ToolKit
       virtual void DrawOverlays();
 
       /**
-       * While a light probe volume shows its density (VisualiseDensity), a key in the lower left
+       * While a light probe volume shows its density (VisualizeProbeDensity), a key in the lower left
        * corner: the colour of each lattice level and its spacing.
        */
       void DrawProbeDensityLegend();

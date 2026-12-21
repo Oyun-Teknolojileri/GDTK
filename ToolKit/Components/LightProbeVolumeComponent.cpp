@@ -34,9 +34,6 @@ namespace ToolKit
     constexpr float MinProbeSpacing           = 0.05f;
     constexpr float MaxProbeSpacing           = 1000.0f;
 
-    constexpr float DefaultProbeTraceDistance = 1.0f;
-    constexpr float MaxProbeTraceDistance     = 100.0f;
-
     constexpr float DefaultMemoryBudget       = 64.0f;
     constexpr float MaxMemoryBudget           = 4096.0f;
 
@@ -140,7 +137,18 @@ namespace ToolKit
 
   void DropRetiredProbeVolumeParams(ParameterBlock& block)
   {
-    static const StringArray retired = {"BakeVisibility", "BakeSeed", "DirectionalStrength"};
+    static const StringArray retired = {"BakeVisibility",
+                                        "BakeSeed",
+                                        "DirectionalStrength",
+                                        "ProbeTraceDistance",
+                                        "AmbientOcclusionStrength",
+                                        "VisualiseProbe",
+                                        "VisualiseProbeSize",
+                                        "VisualiseProbeStatus",
+                                        "VisualiseDensity",
+                                        "VisualiseProbeDensity",
+                                        "VisualiseVoxels",
+                                        "VisualiseVoxelInterior"};
 
     for (int i = (int) block.m_variants.size() - 1; i >= 0; --i)
     {
@@ -194,13 +202,6 @@ namespace ToolKit
                         true,
                         {false, true, 0.0f, (float) ProbeBrickPool::MaxLevels, 1.0f});
 
-    ProbeTraceDistance_Define(DefaultProbeTraceDistance,
-                              LightProbeVolumeCategory.Name,
-                              LightProbeVolumeCategory.Priority,
-                              true,
-                              true,
-                              {false, true, 0.0f, MaxProbeTraceDistance, 0.1f});
-
     MemoryBudget_Define(DefaultMemoryBudget,
                         LightProbeVolumeCategory.Name,
                         LightProbeVolumeCategory.Priority,
@@ -249,13 +250,6 @@ namespace ToolKit
                      true,
                      true,
                      {false, true, 0.0f, 100000.0f, 0.1f});
-
-    AmbientOcclusionStrength_Define(1.0f,
-                                    LightProbeVolumeCategory.Name,
-                                    LightProbeVolumeCategory.Priority,
-                                    true,
-                                    true,
-                                    {false, true, 0.0f, 1.0f, 0.05f});
   }
 
   void LightProbeVolumeComponent::ParameterEventConstructor()
@@ -531,7 +525,7 @@ namespace ToolKit
                        "Light probe volume: the %ux%ux%u probe grid needs a %u texel 3D texture "
                        "side for its %ux%ux%u pool, over this device's limit of %d. That is %zu of "
                        "%zu bricks, up to %.1f MB of pool. Rebake it with a larger ProbeSpacing or a "
-                       "smaller ProbeTraceDistance, so fewer bricks are kept.",
+                       "smaller box, so fewer bricks are kept.",
                        bricks.probeGrid.x,
                        bricks.probeGrid.y,
                        bricks.probeGrid.z,

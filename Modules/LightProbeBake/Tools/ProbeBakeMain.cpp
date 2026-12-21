@@ -395,20 +395,20 @@ namespace ToolKit
         }
       }
 
-      // 6e. With the surface mask recorded, it decides the slots: a brick with a probe near a surface
+      // 6e. With the box mask recorded, it decides the slots: a brick with a probe in the drawn box
       // is kept even when nothing in it was traced, and a brick whose only mark is a probe walled
       // off out in open air is not - that would be a brick of zeros paid for out of the budget.
       {
         ProbeVolumeData grid = makeGrid(UVec3(24, 8, 8));
-        grid.surface.assign(grid.ProbeCount(), 0);
+        grid.inBox.assign(grid.ProbeCount(), 0);
         for (size_t probe = 0; probe < grid.ProbeCount(); ++probe)
         {
           const uint x        = (uint) (probe % grid.resolution.x);
           grid.valid[probe]   = x < 8 ? 1 : 0;
-          grid.surface[probe] = x < 8 ? 1 : 0;
+          grid.inBox[probe]   = x < 8 ? 1 : 0;
         }
 
-        grid.surface[probeIndex(grid.resolution, 12, 3, 3)] = 1;
+        grid.inBox[probeIndex(grid.resolution, 12, 3, 3)]   = 1;
         grid.blocked[probeIndex(grid.resolution, 20, 3, 3)] = 1;
 
         ProbeBrickPool pool;
@@ -417,7 +417,7 @@ namespace ToolKit
         if (!built || pool.SlottedBrickCount() != 2 || CountEmptyProbeBricks(grid) != 1 ||
             pool.indirection[2] != ProbeBrickPool::SlotNone)
         {
-          printf("[selftest] FAIL: the surface mask has to decide which bricks own a pool slot.\n");
+          printf("[selftest] FAIL: the box mask has to decide which bricks own a pool slot.\n");
           failures++;
         }
       }
@@ -1144,11 +1144,8 @@ namespace ToolKit
       printf("  --quality <l1|l2>  Coefficients the bake projects. The pool uploads DC and L1. Default l1.\n");
       printf("  --seed <n>         Sampling seed. Default 0.\n");
       printf("  --denoise <n>      Grid relaxation passes after tracing. Default 2, 0 keeps raw.\n");
-      printf("  --sparse <m>       Trace only the probes within this distance of a surface, in world\n");
-      printf("                     units and never under a cell diagonal, and fill the rest from a\n");
-      printf("                     neighbour. Default 1, 0 traces them all.\n");
       printf("  --budget <MB>      Largest pool the bake may produce. Refused before tracing when the\n");
-      printf("                     bricks near a surface need more; with --refine the levels get what the\n");
+      printf("                     bricks in the box need more; with --refine the levels get what the\n");
       printf("                     base left, most wrong surface first. Default 0, no limit.\n");
       printf("  --refine <levels>  After the bake, work out where finer levels (1 / split the spacing each)\n");
       printf("                     are needed and report what they would hold and cost. The pool is\n");
@@ -1875,15 +1872,6 @@ namespace ToolKit
           return 1;
         }
         request.denoiseIterations = std::max(0, std::atoi(value));
-      }
-      else if (flag == "--sparse")
-      {
-        const char* value = next("--sparse");
-        if (value == nullptr)
-        {
-          return 1;
-        }
-        request.traceDistance = std::max(0.0f, (float) std::atof(value));
       }
       else if (flag == "--quality")
       {

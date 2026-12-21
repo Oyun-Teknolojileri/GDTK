@@ -60,7 +60,6 @@ namespace ToolKit
     TKDeclareParam(Vec3, PositionOffset);
     TKDeclareParam(String, BakeFile);
     TKDeclareParam(float, ProbeSpacing);
-    TKDeclareParam(float, ProbeTraceDistance);
 
     /** Texture side the target device allows; a grid over it is refused. See the component. */
     TKDeclareParam(float, MemoryBudget);
@@ -72,7 +71,6 @@ namespace ToolKit
     TKDeclareParam(int, RefineLevels);
 
     TKDeclareParam(float, Intensity);
-    TKDeclareParam(float, AmbientOcclusionStrength);
 
     /** How much of the baked L1 term the lookup applies, 0 to 1. See the component. */
 

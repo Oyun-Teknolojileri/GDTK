@@ -551,16 +551,16 @@ namespace ToolKit
                   var->m_exposed = exposed;
                 };
 
-                showEditorRow(&editorVolume->ParamVisualiseProbe());
-                showEditorRow(&editorVolume->ParamVisualiseProbeStatus());
-                showEditorRow(&editorVolume->ParamVisualiseProbeSize());
-                showEditorRow(&editorVolume->ParamVisualiseDensity());
+                showEditorRow(&editorVolume->ParamVisualizeProbe());
+                showEditorRow(&editorVolume->ParamVisualizeProbeStatus());
+                showEditorRow(&editorVolume->ParamVisualizeProbeDensity());
+                showEditorRow(&editorVolume->ParamVisualizeProbeSize());
 
                 // Probe placement by voxels, and the view of the grid it uses.
                 showEditorRow(&editorVolume->ParamVoxelPlacement());
+                showEditorRow(&editorVolume->ParamVisualizeVoxels());
+                showEditorRow(&editorVolume->ParamVisualizeVoxelInterior());
                 showEditorRow(&editorVolume->ParamPlacementVoxelSize());
-                showEditorRow(&editorVolume->ParamVisualiseVoxels());
-                showEditorRow(&editorVolume->ParamVisualiseVoxelInterior());
 
                 ImGui::BeginDisabled(editorVolume->IsBaking() || editorVolume->IsVoxelizing());
                 if (ImGui::Button("Voxelize"))

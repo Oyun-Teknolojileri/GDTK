@@ -84,18 +84,22 @@ namespace ToolKit
 
       // The volume's own parameter group stays hidden, so EntityView draws these two by hand
       // inside the entity's Light Probe block.
-      VisualiseProbe_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
+      VisualizeProbe_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
 
-      VisualiseProbeSize_Define(0.05f,
+      VisualizeProbeSize_Define(0.05f,
                                 LightProbeVolumeCategory.Name,
                                 LightProbeVolumeCategory.Priority,
                                 false,
                                 true,
                                 {false, true, 0.001f, 10.0f, 0.01f});
 
-      VisualiseProbeStatus_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
+      VisualizeProbeStatus_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
 
-      VisualiseDensity_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
+      VisualizeProbeDensity_Define(false,
+                                   LightProbeVolumeCategory.Name,
+                                   LightProbeVolumeCategory.Priority,
+                                   false,
+                                   true);
 
       VoxelPlacement_Define(true, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
 
@@ -106,9 +110,9 @@ namespace ToolKit
                                 true,
                                 {false, true, 0.02f, 2.0f, 0.01f});
 
-      VisualiseVoxels_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
+      VisualizeVoxels_Define(false, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
 
-      VisualiseVoxelInterior_Define(false,
+      VisualizeVoxelInterior_Define(false,
                                     LightProbeVolumeCategory.Name,
                                     LightProbeVolumeCategory.Priority,
                                     false,
@@ -312,7 +316,6 @@ namespace ToolKit
       request.samples           = GetBakeSamplesVal();
       request.bounces           = GetBakeBouncesVal();
       request.denoiseIterations = glm::max(GetBakeDenoiseVal(), 0);
-      request.traceDistance     = glm::max(GetProbeTraceDistanceVal(), 0.0f);
       request.memoryBudgetBytes = MemoryBudgetBytes();
 
       // L1: the runtime reads four coefficients, and a quadratic bake measured no visible
@@ -557,7 +560,7 @@ namespace ToolKit
       }
 
       // The voxel view voxelizes the drawn box the first time it is turned on.
-      if ((GetVisualiseVoxelsVal() || GetVisualiseVoxelInteriorVal()) && !m_voxelizeFailed && GetVoxels() == nullptr)
+      if ((GetVisualizeVoxelsVal() || GetVisualizeVoxelInteriorVal()) && !m_voxelizeFailed && GetVoxels() == nullptr)
       {
         RequestVoxelize();
       }
