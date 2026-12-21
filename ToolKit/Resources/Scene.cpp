@@ -147,9 +147,15 @@ namespace ToolKit
         {
           if (ntt->GetComponent<AABBOverrideComponent>() == nullptr)
           {
-            AABBOverrideComponentPtr aabbOverride = MakeNewPtr<AABBOverrideComponent>();
-            ntt->AddComponent(aabbOverride);
-            aabbOverride->SetBoundingBox(ntt->GetBoundingBox());
+            // Taken from the mesh: once the override is attached the entity answers with the override's
+            // own default box, a unit cube at its feet.
+            const BoundingBox meshBox = ntt->GetMeshComponent()->GetBoundingBox();
+            if (meshBox.IsValid())
+            {
+              AABBOverrideComponentPtr aabbOverride = MakeNewPtr<AABBOverrideComponent>();
+              ntt->AddComponent(aabbOverride);
+              aabbOverride->SetBoundingBox(meshBox);
+            }
           }
         }
       }
