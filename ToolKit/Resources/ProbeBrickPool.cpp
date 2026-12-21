@@ -468,6 +468,36 @@ namespace ToolKit
 
   namespace
   {
+    /** Where the bake status sits in the visibility words: right after the last direction. */
+    constexpr uint StatusWord  = ProbeVisibilityDirections >> 3u;
+    constexpr uint StatusShift = (ProbeVisibilityDirections & 7u) * 4u;
+    constexpr uint StatusMask  = 15u;
+
+    /** The status of a pool texel, Unknown for a pool without visibility words. */
+    ProbeBakeStatus ReadPoolStatus(const ProbeBrickPool& pool, size_t texelIndex)
+    {
+      if (pool.visibility.size() != pool.PoolTexels() * ProbeBrickPool::VisibilityWords)
+      {
+        return ProbeBakeStatus::Unknown;
+      }
+
+      return GetProbeBakeStatus(&pool.visibility[texelIndex * ProbeBrickPool::VisibilityWords]);
+    }
+  } // namespace
+
+  ProbeBakeStatus GetProbeBakeStatus(const uint words[ProbeBrickPool::VisibilityWords])
+  {
+    const uint status = (words[StatusWord] >> StatusShift) & StatusMask;
+    return status <= (uint) ProbeBakeStatus::DroppedWalledOff ? (ProbeBakeStatus) status : ProbeBakeStatus::Unknown;
+  }
+
+  void SetProbeBakeStatus(uint words[ProbeBrickPool::VisibilityWords], ProbeBakeStatus status)
+  {
+    words[StatusWord] = (words[StatusWord] & ~(StatusMask << StatusShift)) | ((uint) status << StatusShift);
+  }
+
+  namespace
+  {
     /**
      * Inverse hit distance of a code, in steps: a hit is read at the middle of its 1/15 bin, and an
      * open direction is zero (a hit infinitely far away), which is what blends right with a plane
@@ -515,10 +545,18 @@ namespace ToolKit
     return glm::clamp((hit - extent) / ProbeVisibilityBand + 0.5f, 0.0f, 1.0f);
   }
 
-  bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool, const UVec3& probe, Vec3& dc, bool& coverage)
+  bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool,
+                               const UVec3& probe,
+                               Vec3& dc,
+                               bool& coverage,
+                               ProbeBakeStatus* status)
   {
     dc       = Vec3(0.0f);
     coverage = false;
+    if (status != nullptr)
+    {
+      *status = ProbeBakeStatus::Unknown;
+    }
 
     if (probe.x >= pool.probeGrid.x || probe.y >= pool.probeGrid.y || probe.z >= pool.probeGrid.z)
     {
@@ -559,6 +597,10 @@ namespace ToolKit
     uint16 alpha           = 0;
     ReadPoolTexel(pool.pool, pool.PoolTextureSize(), texel, dc, alpha);
     coverage = ProbeAlphaCovered(alpha);
+    if (status != nullptr)
+    {
+      *status = ReadPoolStatus(pool, TexelIndex(pool.PoolTextureSize(), texel));
+    }
     return true;
   }
 
@@ -800,10 +842,19 @@ namespace ToolKit
     return bricks;
   }
 
-  bool ReadProbeBrickPoolSlab(const ProbeBrickPool& pool, uint slot, const UVec3& local, Vec3& dc, bool& coverage)
+  bool ReadProbeBrickPoolSlab(const ProbeBrickPool& pool,
+                              uint slot,
+                              const UVec3& local,
+                              Vec3& dc,
+                              bool& coverage,
+                              ProbeBakeStatus* status)
   {
-    dc                      = Vec3(0.0f);
-    coverage                = false;
+    dc       = Vec3(0.0f);
+    coverage = false;
+    if (status != nullptr)
+    {
+      *status = ProbeBakeStatus::Unknown;
+    }
 
     const size_t poolBricks = (size_t) pool.poolGrid.x * pool.poolGrid.y * pool.poolGrid.z;
     if (slot == ProbeBrickPool::SlotNone || (size_t) slot > poolBricks ||
@@ -817,6 +868,10 @@ namespace ToolKit
     uint16 alpha = 0;
     ReadPoolTexel(pool.pool, pool.PoolTextureSize(), texel, dc, alpha);
     coverage = ProbeAlphaCovered(alpha);
+    if (status != nullptr)
+    {
+      *status = ReadPoolStatus(pool, TexelIndex(pool.PoolTextureSize(), texel));
+    }
     return true;
   }
 
@@ -1169,7 +1224,22 @@ namespace ToolKit
           }
 
           Write(write.slot, write.texel, write.probe);
+          MarkBlended(write.slot, write.texel);
         }
+      }
+
+      /** Records that a probe's own measurement gave way to the coarser level's. */
+      void MarkBlended(uint slot, const glm::ivec3& slabTexel)
+      {
+        if (m_pool.visibility.size() != m_pool.PoolTexels() * ProbeBrickPool::VisibilityWords)
+        {
+          return;
+        }
+
+        const size_t index =
+            TexelIndex(m_pool.PoolTextureSize(), SlabOrigin(m_pool.poolGrid, (size_t) slot - 1) + slabTexel) *
+            ProbeBrickPool::VisibilityWords;
+        SetProbeBakeStatus(&m_pool.visibility[index], ProbeBakeStatus::Blended);
       }
 
       void CopySameLevelBorders(uint level)
@@ -2440,8 +2510,8 @@ namespace ToolKit
       }
 
       const float tapWeight  = trilinear * glm::max(seen, ProbeVisibilityMinWeight);
-      const Vec3 light        = tap * ProbeL1Factor(pool, slotIndex, rel, geoNormal, directional);
-      sum                    += light * tapWeight;
+      const Vec3 light       = tap * ProbeL1Factor(pool, slotIndex, rel, geoNormal, directional);
+      sum                   += light * tapWeight;
       weightSum             += tapWeight;
 
       if (zone.enabled)

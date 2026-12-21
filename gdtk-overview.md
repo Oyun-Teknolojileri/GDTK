@@ -1387,17 +1387,20 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   placement) or hold the most surface (geometry placement) first, and
   stop at the level that fills it (feature placement instead picks over all levels at once, see above); a base that fills the budget alone bakes with no level. The editor's point view reads the same pool back, so
   the points that appear are the ones a slotted brick actually holds. `VisualizeProbeStatus` colours
-  them by coverage instead: green for a probe that carries a value (traced or filled, the pool does
-  not keep the difference) and red for one the shader drops. That is how a bake's holes read off
-  the frame, and it is the difference between drawing what was measured
-  and drawing the grid. Zero traces every probe.
+  them by what the bake did with each probe instead (`ProbeBakeStatus`): traced green, traced at a
+  pushed position cyan, filled blue, blended with the coarser level purple; and the ones the shader
+  drops, against a surface orange, inside geometry red, walled off from the traced probes yellow. The
+  status sits in 4 bits of the visibility words no direction uses, so it costs no memory, no file
+  size and no shader work, and the `.pbs` version did not change; a bake from before it shows only
+  light grey (has a value) and dark red (dropped). The key is drawn in the viewport's lower left
+  corner, right of the density key when both views are on (`EditorViewport::DrawProbeLegends`). Zero traces every probe.
 
   **`VisualizeProbeDensity`** (editor half of the volume, next to the other Visualize rows) paints the
   viewport by the lattice level `ProbeIrradiance` read for each pixel instead of lighting it: blue
   the base spacing, then green, yellow and red for levels 1 to 3, each a third of the spacing before
   it, and grey where the volume gives the pixel no GI (outside the box, no brick, nothing covered).
   It shows where the refinement made the lattice dense. While it is on the viewport draws a key in its
-  lower left corner (`EditorViewport::DrawProbeDensityLegend`): each level's colour and spacing, read
+  lower left corner (`EditorViewport::DrawProbeLegends`): each level's colour and spacing, read
   from the first volume showing its density (`EditorRenderer::ProbeDensityBaseSpacing` /
   `ProbeDensityLevels`). The view applies to the whole viewport while
   any volume has it on. It is its own shader variant (`ProbeGIDensity`, declared in

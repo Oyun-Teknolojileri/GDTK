@@ -74,6 +74,19 @@ namespace ToolKit
 
       uint ProbeDensityLevels() const { return m_probeDensityLevels; }
 
+      /** One line of the light probe status legend: the colour as it appears on screen, and its meaning. */
+      struct ProbeStatusRow
+      {
+        Vec3 color;
+        const char* name = "";
+      };
+
+      /**
+       * The legend of the last frame's probe status view: every state the bake records, and the ones only
+       * an old or missing bake has when a marker showed them. Empty while no volume shows its status.
+       */
+      const std::vector<ProbeStatusRow>& GetProbeStatusRows() const { return m_probeStatusRows; }
+
      private:
       void SetLitMode(Renderer* renderer, EditorLitMode mode);
       void InitRenderer();
@@ -144,12 +157,16 @@ namespace ToolKit
       static void BuildVoxelChunk(const LightProbeBake::ProbeVoxelGrid& grid, VoxelChunk& chunk);
 
       /** What the voxel table holds, to skip the upload while nothing changed. */
-      Vec3 m_voxelEye             = Vec3(0.0f);
-      Vec3 m_voxelDir             = Vec3(0.0f);
-      int m_voxelLayers           = 0;
+      Vec3 m_voxelEye         = Vec3(0.0f);
+      Vec3 m_voxelDir         = Vec3(0.0f);
+      int m_voxelLayers       = 0;
 
       /** A light probe volume in the scene has VisualizeProbeDensity on; found while gathering samples. */
-      bool m_showProbeDensity     = false;
+      bool m_showProbeDensity = false;
+
+      /** See GetProbeStatusRows. */
+      std::vector<ProbeStatusRow> m_probeStatusRows;
+
       /** Base spacing and deepest level of the first volume that showed its density. */
       float m_probeDensitySpacing = 0.0f;
       uint m_probeDensityLevels   = 0;

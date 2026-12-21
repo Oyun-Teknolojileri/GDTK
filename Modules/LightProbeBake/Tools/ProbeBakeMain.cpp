@@ -403,9 +403,9 @@ namespace ToolKit
         grid.inBox.assign(grid.ProbeCount(), 0);
         for (size_t probe = 0; probe < grid.ProbeCount(); ++probe)
         {
-          const uint x        = (uint) (probe % grid.resolution.x);
-          grid.valid[probe]   = x < 8 ? 1 : 0;
-          grid.inBox[probe]   = x < 8 ? 1 : 0;
+          const uint x      = (uint) (probe % grid.resolution.x);
+          grid.valid[probe] = x < 8 ? 1 : 0;
+          grid.inBox[probe] = x < 8 ? 1 : 0;
         }
 
         grid.inBox[probeIndex(grid.resolution, 12, 3, 3)]   = 1;
@@ -982,7 +982,31 @@ namespace ToolKit
       {
         ProbeVolumeData grid = makeGrid(UVec3(8, 8, 8));
         grid.visibility.assign(grid.ProbeCount() * ProbeBrickPool::VisibilityWords, ProbeVisibilityOpenWord);
-        const float wall = 4.0f;
+
+        // The bake status shares the words with the directions: neither may disturb the other.
+        uint statusWords[ProbeBrickPool::VisibilityWords] = {ProbeVisibilityOpenWord,
+                                                             ProbeVisibilityOpenWord,
+                                                             ProbeVisibilityOpenWord,
+                                                             ProbeVisibilityOpenWord};
+        bool statusOk                                     = GetProbeBakeStatus(statusWords) == ProbeBakeStatus::Unknown;
+        for (uint value = 0; value <= (uint) ProbeBakeStatus::DroppedWalledOff; ++value)
+        {
+          SetProbeBakeStatus(statusWords, (ProbeBakeStatus) value);
+          statusOk = statusOk && GetProbeBakeStatus(statusWords) == (ProbeBakeStatus) value;
+          for (uint direction = 0; direction < ProbeVisibilityDirections; ++direction)
+          {
+            statusOk = statusOk && ProbeVisibilityCode(statusWords, direction) == ProbeVisibilityOpen;
+          }
+        }
+        for (uint direction = 0; direction < ProbeVisibilityDirections; ++direction)
+        {
+          SetProbeVisibilityCode(statusWords, direction, 0);
+        }
+        statusOk = statusOk && GetProbeBakeStatus(statusWords) == ProbeBakeStatus::DroppedWalledOff;
+        printf("[selftest] probe bake status: %s\n", statusOk ? "passed" : "FAILED");
+        failures         += statusOk ? 0 : 1;
+
+        const float wall  = 4.0f;
         for (uint z = 0; z < 8; ++z)
         {
           for (uint y = 0; y < 8; ++y)

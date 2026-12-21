@@ -136,10 +136,11 @@ namespace ToolKit
       /**
        * Colours the points by what the bake did with each probe instead of by the light it holds.
        *
-       * Traced green, filled from a neighbour blue, and left without a value red - the red dots are
-       * the cell corners the shader drops, so a bake's holes and the walls it straddles read straight
-       * off the frame. Off by default: the point colour is the probe's own irradiance, which is what
-       * makes the view useful for judging the light rather than the grid.
+       * One colour per ProbeBakeStatus: cold ones for the probes that hold a value (traced, pushed out
+       * of geometry, filled, blended with a coarser level), warm ones for those the shader drops
+       * (against a surface, inside geometry, walled off), so a bake's holes and their reason read
+       * straight off the frame. The viewport draws the key. Needs VisualizeProbe. Off by default: the point colour is
+       * the probe's own irradiance, which is what makes the view useful for judging the light rather than the grid.
        */
       TKDeclareParam(bool, VisualizeProbeStatus);
 

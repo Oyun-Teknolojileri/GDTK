@@ -703,19 +703,47 @@ namespace ToolKit
        */
       constexpr size_t MaxProbeMarkers = 128 * 1024;
 
-      /**
-       * The two states the point view can tell apart, so a bake can be read off the frame.
-       *
-       * A probe that carries a value is green (the pool does not keep the traced/filled distinction:
-       * both are light the shader samples), and one the pool leaves uncovered is red. The red dots
-       * are exactly the probes the shader drops, so a red cluster is where the volume has a hole and
-       * a red line along a wall is where the grid straddles it.
-       */
-      const Vec3 TracedProbeColor(0.10f, 0.85f, 0.20f);
-      const Vec3 InvalidProbeColor(0.95f, 0.15f, 0.15f);
+      /** Colour and legend text of one state of the status view. Colours are linear, as the markers take them. */
+      struct ProbeStatusStyle
+      {
+        Vec3 color;
+        const char* name;
+      };
 
-      /** Status colour of a covered probe of a refinement level, so the levels stand out from the base. */
-      const Vec3 LevelProbeColor(0.15f, 0.55f, 1.0f);
+      /**
+       * The states the status view tells apart. Indexed by ProbeBakeStatus up to DroppedWalledOff; the
+       * cold colours carry a value the shader samples, the warm ones are the probes it drops. The rest
+       * are the states a bake with recorded status never shows, listed only when a marker has them.
+       */
+      const ProbeStatusStyle ProbeStatusStyles[] = {
+          {Vec3(0.02f, 0.60f, 0.05f), "Traced"},
+          {Vec3(0.00f, 0.75f, 0.80f), "Traced, pushed out of geometry"},
+          {Vec3(0.03f, 0.12f, 1.00f), "Filled from the nearest traced probe"},
+          {Vec3(0.45f, 0.10f, 1.00f), "Blended with the coarser level"},
+          {Vec3(1.00f, 0.25f, 0.00f), "Dropped: against a surface"},
+          {Vec3(0.80f, 0.01f, 0.01f), "Dropped: inside geometry"},
+          {Vec3(1.00f, 0.80f, 0.00f), "Dropped: walled off from traced probes"},
+          {Vec3(0.80f, 0.80f, 0.80f), "Has a value (old bake, no status)"},
+          {Vec3(0.10f, 0.00f, 0.00f), "Dropped (old bake, no status)"},
+          {UnbakedProbeColor, "Not baked"}
+      };
+
+      constexpr uint RecordedStatusStyles = (uint) ProbeBakeStatus::DroppedWalledOff + 1;
+      constexpr uint OldCoveredStyle      = RecordedStatusStyles;
+      constexpr uint OldDroppedStyle      = RecordedStatusStyles + 1;
+      constexpr uint UnbakedStyle         = RecordedStatusStyles + 2;
+      constexpr uint StatusStyleCount     = RecordedStatusStyles + 3;
+
+      /** Index in ProbeStatusStyles of a baked probe. */
+      uint ProbeStatusStyleOf(ProbeBakeStatus status, bool coverage)
+      {
+        if (status == ProbeBakeStatus::Unknown)
+        {
+          return coverage ? OldCoveredStyle : OldDroppedStyle;
+        }
+
+        return (uint) status;
+      }
 
       /** A level marker's radius at most this share of its own spacing. */
       constexpr float LevelMarkerFraction = 0.3f;
@@ -999,6 +1027,7 @@ namespace ToolKit
       std::vector<Vec4>& samples = m_probeVisual->m_params.Samples;
       samples.clear();
       m_showProbeDensity = false;
+      m_probeStatusRows.clear();
 
       if (scene == nullptr || m_camera == nullptr)
       {
@@ -1208,6 +1237,13 @@ namespace ToolKit
                 visible.end(),
                 [](const BrickView& a, const BrickView& b) { return a.distance2 < b.distance2; });
 
+      bool styleSeen[StatusStyleCount] = {};
+      const auto statusColor           = [&styleSeen](uint style) -> const Vec3&
+      {
+        styleSeen[style] = true;
+        return ProbeStatusStyles[style].color;
+      };
+
       for (const BrickView& brickView : visible)
       {
         if (samples.size() / 2 >= MaxProbeMarkers)
@@ -1249,20 +1285,18 @@ namespace ToolKit
               for (uint x = 0; x < brickProbes.x; ++x)
               {
                 Vec3 dc(0.0f);
-                bool coverage = false;
-                ReadProbeBrickPoolSlab(*view.bricks, brickView.slot, UVec3(x, y, z), dc, coverage);
-                if (!coverage)
+                bool coverage          = false;
+                ProbeBakeStatus status = ProbeBakeStatus::Unknown;
+                ReadProbeBrickPoolSlab(*view.bricks, brickView.slot, UVec3(x, y, z), dc, coverage, &status);
+                if (view.showStatus)
                 {
-                  if (view.showStatus)
-                  {
-                    pushPoint(first + UVec3(x, y, z), InvalidProbeColor);
-                  }
-                  continue;
+                  pushPoint(first + UVec3(x, y, z), statusColor(ProbeStatusStyleOf(status, coverage)));
                 }
-
-                pushPoint(first + UVec3(x, y, z),
-                          view.showStatus ? LevelProbeColor
-                                          : glm::clamp(dc * (0.282095f * view.intensity), Vec3(0.0f), Vec3(1.0f)));
+                else if (coverage)
+                {
+                  pushPoint(first + UVec3(x, y, z),
+                            glm::clamp(dc * (0.282095f * view.intensity), Vec3(0.0f), Vec3(1.0f)));
+                }
               }
             }
           }
@@ -1282,33 +1316,41 @@ namespace ToolKit
               const UVec3 probe(x, y, z);
               if (!view.baked)
               {
-                pushPoint(probe, UnbakedProbeColor);
+                pushPoint(probe, view.showStatus ? statusColor(UnbakedStyle) : UnbakedProbeColor);
                 continue;
               }
 
               Vec3 dc(0.0f);
-              bool coverage = false;
-              ReadProbeBrickPoolProbe(*view.bricks, probe, dc, coverage);
+              bool coverage          = false;
+              ProbeBakeStatus status = ProbeBakeStatus::Unknown;
+              ReadProbeBrickPoolProbe(*view.bricks, probe, dc, coverage, &status);
 
-              // The colour is the light the probe holds - that is what the view is for. The status
-              // palette is opt in, and it answers a different question: which probes of a slotted
-              // brick the pool keeps covered, and which the shader drops.
-              if (!coverage)
+              // The colour is the light the probe holds - that is what the view is for - and a probe
+              // the shader drops is not drawn. The status palette is opt in, and it answers a
+              // different question: what the bake did with every probe of a slotted brick.
+              if (view.showStatus)
               {
-                // The pool left the texel uncovered, so the shader drops it. The status view shows
-                // that as a hole; the light view simply does not draw it.
-                if (view.showStatus)
-                {
-                  pushPoint(probe, InvalidProbeColor);
-                }
+                pushPoint(probe, statusColor(ProbeStatusStyleOf(status, coverage)));
               }
-              else
+              else if (coverage)
               {
-                pushPoint(probe,
-                          view.showStatus ? TracedProbeColor : ProbeSampleColor(*view.bricks, probe, view.intensity));
+                pushPoint(probe, ProbeSampleColor(*view.bricks, probe, view.intensity));
               }
             }
           }
+        }
+      }
+
+      const bool showsStatus =
+          std::any_of(volumes.begin(), volumes.end(), [](const VolumeView& view) { return view.showStatus; });
+      for (uint style = 0; showsStatus && style < StatusStyleCount; ++style)
+      {
+        if (style < RecordedStatusStyles || styleSeen[style])
+        {
+          // Encoded the way lightProbeVisFrag.shader encodes the marker.
+          constexpr float InverseGamma = 1.0f / 2.2f;
+          m_probeStatusRows.push_back(
+              {glm::pow(ProbeStatusStyles[style].color, Vec3(InverseGamma)), ProbeStatusStyles[style].name});
         }
       }
     }

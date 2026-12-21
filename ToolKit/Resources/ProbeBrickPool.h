@@ -85,45 +85,45 @@ namespace ToolKit
     static constexpr uint CurrentVersion  = 5;
 
     /** Children per axis a brick splits into at each level. The shader has the same constant. */
-    static constexpr uint LevelSplit     = 3;
+    static constexpr uint LevelSplit      = 3;
 
     /** Deepest level the table can name: the level and the sub table depth travel in two bits. */
-    static constexpr uint MaxLevels      = 3;
+    static constexpr uint MaxLevels       = 3;
 
     /** Probes along one axis of a brick. */
-    static constexpr uint BrickProbes    = 8;
+    static constexpr uint BrickProbes     = 8;
 
     /** Texels of border a slab carries on each side. */
-    static constexpr uint BrickBorder    = 1;
+    static constexpr uint BrickBorder     = 1;
 
     /** Probes along one axis of a slab, border included. */
-    static constexpr uint SlabSize       = BrickProbes + 2 * BrickBorder;
+    static constexpr uint SlabSize        = BrickProbes + 2 * BrickBorder;
 
     /** Indirection value of a cell that owns no pool slot. */
-    static constexpr uint SlotNone       = 0;
+    static constexpr uint SlotNone        = 0;
     /** L1 slabs per slotted brick: one per colour channel, red first. */
-    static constexpr uint L1Channels     = 3;
+    static constexpr uint L1Channels      = 3;
 
-    /** 32 bit words of visibility per probe: 26 directions of 4 bits, the last 24 bits unused. */
+    /** 32 bit words of visibility per probe: 26 directions of 4 bits, then the ProbeBakeStatus in 4; 20 bits unused. */
     static constexpr uint VisibilityWords = 4;
 
-    uint version                         = CurrentVersion;
+    uint version                          = CurrentVersion;
 
     /** World transform of the volume box, the bake's own. */
-    Mat4 transform                       = Mat4(1.0f);
+    Mat4 transform                        = Mat4(1.0f);
 
     /** The box in the volume's local space. */
-    Vec3 boxMin                          = Vec3(0.0f);
-    Vec3 boxMax                          = Vec3(0.0f);
+    Vec3 boxMin                           = Vec3(0.0f);
+    Vec3 boxMax                           = Vec3(0.0f);
 
     /** Probes along each axis. Always `brickGrid * BrickProbes`. */
-    UVec3 probeGrid                      = UVec3(0);
+    UVec3 probeGrid                       = UVec3(0);
 
     /** Bricks along each axis. */
-    UVec3 brickGrid                      = UVec3(0);
+    UVec3 brickGrid                       = UVec3(0);
 
     /** Bricks along each axis of the packed 3D pool; every axis is a cube rounded side. */
-    UVec3 poolGrid                       = UVec3(0);
+    UVec3 poolGrid                        = UVec3(0);
 
     /**
      * One entry per brick cell, in z, y, x order. A non zero value is `slot + 1`, so slot zero -
@@ -322,6 +322,39 @@ namespace ToolKit
   /** Writes one direction's code into a probe's words. */
   TK_API void SetProbeVisibilityCode(uint words[ProbeBrickPool::VisibilityWords], uint direction, uint code);
 
+  // Bake status
+  //////////////////////////////////////////
+
+  /**
+   * What the bake did with a probe, for the editor's status view. It travels in bits of the
+   * visibility words no direction uses, so it takes no memory of its own and no shader reads it.
+   */
+  enum class ProbeBakeStatus : uint
+  {
+    /** Measured at its lattice position. */
+    Traced           = 0,
+    /** Measured at a nearby open position, its own being in or against geometry. */
+    Pushed           = 1,
+    /** Not measured, copied from the nearest traced probe. */
+    Filled           = 2,
+    /** The outer layer of a level brick, rewritten with the coarser level next to it. */
+    Blended          = 3,
+    /** No value: against a surface with no open position in reach. */
+    DroppedSurface   = 4,
+    /** No value: inside geometry, or no position light can be measured at. */
+    DroppedInterior  = 5,
+    /** No value: geometry stands between it and the probe it would be filled from. */
+    DroppedWalledOff = 6,
+    /** A bake from before the status was recorded: the bits read as the open word's ones. */
+    Unknown          = 15
+  };
+
+  /** The status in a probe's visibility words. */
+  TK_API ProbeBakeStatus GetProbeBakeStatus(const uint words[ProbeBrickPool::VisibilityWords]);
+
+  /** Writes the status into a probe's visibility words, the directions untouched. */
+  TK_API void SetProbeBakeStatus(uint words[ProbeBrickPool::VisibilityWords], ProbeBakeStatus status);
+
   /**
    * How much a probe sees of a point, 0..1, from the probe's visibility words.
    *
@@ -337,9 +370,13 @@ namespace ToolKit
   /**
    * Reads one probe's value out of the pool, following the indirection and the slab border.
    * @return Whether the probe's brick holds a slot. `coverage` says whether the probe carries a
-   * value.
+   * value, and `status`, when not null, takes what the bake did with it.
    */
-  TK_API bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool, const UVec3& probe, Vec3& dc, bool& coverage);
+  TK_API bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool,
+                                      const UVec3& probe,
+                                      Vec3& dc,
+                                      bool& coverage,
+                                      ProbeBakeStatus* status = nullptr);
 
   /**
    * The table the shader reads, as R32F values laid out linearly (z slice major) in a 3D texture of
@@ -402,7 +439,8 @@ namespace ToolKit
                                      uint slot,
                                      const UVec3& local,
                                      Vec3& dc,
-                                     bool& coverage);
+                                     bool& coverage,
+                                     ProbeBakeStatus* status = nullptr);
 
   /** A brick a refinement adds: the level, its brick coordinates on that level's lattice, its slab. */
   struct ProbeLevelBrick

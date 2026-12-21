@@ -85,10 +85,11 @@ namespace ToolKit
       virtual void DrawOverlays();
 
       /**
-       * While a light probe volume shows its density (VisualizeProbeDensity), a key in the lower left
-       * corner: the colour of each lattice level and its spacing.
+       * The keys of the light probe views, side by side in the lower left corner: each lattice level's
+       * colour and spacing while a volume shows its density (VisualizeProbeDensity), and each bake
+       * state's colour while one shows its status (VisualizeProbeStatus).
        */
-      void DrawProbeDensityLegend();
+      void DrawProbeLegends();
       virtual void ComitResize();
       virtual void UpdateSnaps();
 
@@ -98,6 +99,16 @@ namespace ToolKit
       void AdjustZoom(float delta) override;
 
      private:
+      /** Colour and text of each line of a legend. */
+      typedef std::vector<std::pair<unsigned int, String>> LegendRowArray;
+
+      /**
+       * Draws a titled colour key at the bottom of the viewport, above the status bar.
+       * @param left Screen x of the key's left edge.
+       * @return The key's width in pixels.
+       */
+      float DrawLegend(const char* title, const LegendRowArray& rows, float left) const;
+
       void LoadDragMesh(bool& meshLoaded,
                         DirectoryEntry dragEntry,
                         EntityPtr* dwMesh,

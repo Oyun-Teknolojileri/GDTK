@@ -589,13 +589,13 @@ namespace ToolKit
         }
       }
 
-      const Vec3 cellSize         = boxSize / Vec3(resolution);
-      const float smallestCell    = glm::min(glm::min(cellSize.x, cellSize.y), cellSize.z);
+      const Vec3 cellSize      = boxSize / Vec3(resolution);
+      const float smallestCell = glm::min(glm::min(cellSize.x, cellSize.y), cellSize.z);
 
       // Every probe in the drawn box is traced, open air included: the objects that read the probes move
       // through it. The mask is also the whole answer to what the pool can keep, so it comes first, and a
       // bake over its memory budget is refused before the path tracing, not after it.
-      ProbeVolumeData& data       = result.data;
+      ProbeVolumeData& data    = result.data;
       data.inBox.assign(probeCount, 1);
 
       // Outside the box the author drew (more than a cell, so the drawn box still interpolates
@@ -765,6 +765,10 @@ namespace ToolKit
       // through the coverage layer, which is the standard answer - a zero read as black would darken
       // the cell, and a copy taken through the wall is the leak itself.
       std::vector<uint8> leftInvalid(probeCount, 0);
+
+      // What the placement made of each probe, for the editor's status view. The fill settles the
+      // probes that were not traced.
+      std::vector<ProbeBakeStatus> status(probeCount, ProbeBakeStatus::Traced);
 
       // The lattice positions are the grid the runtime interpolates, but a relocated probe measures
       // light somewhere else. The neighbour visibility has to be cast from the position the probe
@@ -969,16 +973,16 @@ namespace ToolKit
 
                         // A probe outside the drawn box is not traced, and the fill gives it a neighbour's
                         // value - unless the voxel placement finds it sealed inside geometry.
-                        const bool outsideBox      = data.inBox[index] == 0;
+                        const bool outsideBox = data.inBox[index] == 0;
 
-                        bool acceptable            = !outsideBox;
+                        bool acceptable       = !outsideBox;
 
                         // Where this probe is traced. A rejected probe is pushed out to a nearby
                         // position light can be measured at and traced there, while its coefficients
                         // stay in this probe's own texel: the hardware filter interpolates lattice
                         // positions whatever the bake did, so maxRelocation bounds the error that
                         // costs.
-                        Vec3 tracePosition         = positions[index];
+                        Vec3 tracePosition    = positions[index];
 
                         if (placeByVoxels)
                         {
@@ -1002,12 +1006,15 @@ namespace ToolKit
                           {
                             tracePosition    = push.position;
                             pushKinds[index] = (uint8) push.kind;
+                            status[index]    = ProbeBakeStatus::Pushed;
                             relocatedCount.fetch_add(1);
                           }
                           else if (state != VoxelState::Open)
                           {
                             acceptable         = false;
                             leftInvalid[index] = 1;
+                            status[index]      = state == VoxelState::Surface ? ProbeBakeStatus::DroppedSurface
+                                                                              : ProbeBakeStatus::DroppedInterior;
                             (state == VoxelState::Surface ? voxelSurfaceCount : voxelInteriorCount).fetch_add(1);
                           }
                         }
@@ -1038,11 +1045,13 @@ namespace ToolKit
                                 // of its own to answer with.
                                 acceptable         = false;
                                 leftInvalid[index] = 1;
+                                status[index]      = ProbeBakeStatus::DroppedInterior;
                                 buriedCount.fetch_add(1);
                               }
                               else
                               {
                                 tracePosition = placed.position;
+                                status[index] = ProbeBakeStatus::Pushed;
                                 relocatedCount.fetch_add(1);
                               }
                               break;
@@ -1052,6 +1061,7 @@ namespace ToolKit
                               // it.
                               acceptable         = false;
                               leftInvalid[index] = 1;
+                              status[index]      = ProbeBakeStatus::DroppedInterior;
                               unplaceableCount.fetch_add(1);
                               break;
                           }
@@ -1269,6 +1279,20 @@ namespace ToolKit
       }
 
       const ProbeVolumeFill fill = FillUntracedProbes(data, &nearest);
+
+      if (data.visibility.empty())
+      {
+        data.visibility.assign(probeCount * ProbeBrickPool::VisibilityWords, ProbeVisibilityOpenWord);
+      }
+
+      for (size_t probe = 0; probe < probeCount; ++probe)
+      {
+        if (!data.valid[probe] && !leftInvalid[probe])
+        {
+          status[probe] = data.blocked[probe] ? ProbeBakeStatus::DroppedWalledOff : ProbeBakeStatus::Filled;
+        }
+        SetProbeBakeStatus(&data.visibility[probe * ProbeBrickPool::VisibilityWords], status[probe]);
+      }
 
       if (!request.reportPoints.empty())
       {

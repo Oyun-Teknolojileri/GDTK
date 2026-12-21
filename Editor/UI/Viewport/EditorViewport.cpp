@@ -1215,36 +1215,59 @@ namespace ToolKit
       HandleDropMesh(meshLoaded, meshAddedToScene, currScene, &dwMesh, &boundingBox);
     }
 
-    void EditorViewport::DrawProbeDensityLegend()
+    void EditorViewport::DrawProbeLegends()
     {
-      if (m_editorRenderer == nullptr || !m_editorRenderer->ShowsProbeDensity() || m_name == g_simulationViewStr)
+      if (m_editorRenderer == nullptr || m_name == g_simulationViewStr)
       {
         return;
       }
 
-      // The colours of ProbeGIDensityColor in probeGI.shader, level 0 first.
-      static const ImU32 levelColours[] = {IM_COL32(26, 64, 255, 255),
-                                           IM_COL32(26, 217, 26, 255),
-                                           IM_COL32(255, 230, 0, 255),
-                                           IM_COL32(255, 26, 0, 255)};
-      constexpr uint colourCount        = (uint) (sizeof(levelColours) / sizeof(levelColours[0]));
+      // Side by side along the bottom, so both are readable when both views are on.
+      constexpr float LegendGap = 6.0f;
+      float left                = m_contentAreaMin.x + LegendGap;
 
-      const float spacing               = m_editorRenderer->ProbeDensityBaseSpacing();
-      const uint levels                 = glm::min(m_editorRenderer->ProbeDensityLevels(), colourCount - 1);
-
-      std::vector<std::pair<ImU32, String>> rows;
-      for (uint level = 0; level <= levels; ++level)
+      if (m_editorRenderer->ShowsProbeDensity())
       {
-        const float levelSpacing = spacing / std::pow((float) ProbeBrickPool::LevelSplit, (float) level);
-        rows.push_back({levelColours[level],
-                        spacing > 0.0f ? Format("Level %u  %.2f m", level, levelSpacing) : Format("Level %u", level)});
-      }
-      rows.push_back({IM_COL32(77, 77, 77, 255), "No probe"});
+        // The colours of ProbeGIDensityColor in probeGI.shader, level 0 first.
+        static const ImU32 levelColours[] = {IM_COL32(26, 64, 255, 255),
+                                             IM_COL32(26, 217, 26, 255),
+                                             IM_COL32(255, 230, 0, 255),
+                                             IM_COL32(255, 26, 0, 255)};
+        constexpr uint colourCount        = (uint) (sizeof(levelColours) / sizeof(levelColours[0]));
 
+        const float spacing               = m_editorRenderer->ProbeDensityBaseSpacing();
+        const uint levels                 = glm::min(m_editorRenderer->ProbeDensityLevels(), colourCount - 1);
+
+        LegendRowArray rows;
+        for (uint level = 0; level <= levels; ++level)
+        {
+          const float levelSpacing = spacing / std::pow((float) ProbeBrickPool::LevelSplit, (float) level);
+          rows.push_back(
+              {levelColours[level],
+               spacing > 0.0f ? Format("Level %u  %.2f m", level, levelSpacing) : Format("Level %u", level)});
+        }
+        rows.push_back({IM_COL32(77, 77, 77, 255), "No probe"});
+        left += DrawLegend("Probe density", rows, left) + LegendGap;
+      }
+
+      if (!m_editorRenderer->GetProbeStatusRows().empty())
+      {
+        LegendRowArray rows;
+        for (const EditorRenderer::ProbeStatusRow& row : m_editorRenderer->GetProbeStatusRows())
+        {
+          rows.push_back(
+              {ImGui::ColorConvertFloat4ToU32(ImVec4(row.color.x, row.color.y, row.color.z, 1.0f)), row.name});
+        }
+        DrawLegend("Probe status", rows, left);
+      }
+    }
+
+    float EditorViewport::DrawLegend(const char* title, const LegendRowArray& rows, float left) const
+    {
       const float lineHeight = ImGui::GetTextLineHeightWithSpacing();
       const float swatch     = ImGui::GetTextLineHeight();
       const float padding    = 6.0f;
-      float textWidth        = ImGui::CalcTextSize("Probe density").x;
+      float textWidth        = ImGui::CalcTextSize(title).x;
       for (const auto& row : rows)
       {
         textWidth = glm::max(textWidth, swatch + padding + ImGui::CalcTextSize(row.second.c_str()).x);
@@ -1253,11 +1276,11 @@ namespace ToolKit
       // Lower left, above the status bar.
       constexpr float StatusBarClearance = 34.0f;
       const ImVec2 size(textWidth + 2.0f * padding, lineHeight * (float) (rows.size() + 1) + 2.0f * padding);
-      const ImVec2 origin(m_contentAreaMin.x + padding, m_contentAreaMax.y - StatusBarClearance - size.y);
+      const ImVec2 origin(left, m_contentAreaMax.y - StatusBarClearance - size.y);
 
       ImDrawList* drawList = ImGui::GetWindowDrawList();
       drawList->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(20, 20, 20, 190), 4.0f);
-      drawList->AddText(ImVec2(origin.x + padding, origin.y + padding), IM_COL32(230, 230, 230, 255), "Probe density");
+      drawList->AddText(ImVec2(origin.x + padding, origin.y + padding), IM_COL32(230, 230, 230, 255), title);
       for (size_t index = 0; index < rows.size(); ++index)
       {
         const float y = origin.y + padding + lineHeight * (float) (index + 1);
@@ -1268,11 +1291,13 @@ namespace ToolKit
                           IM_COL32(230, 230, 230, 255),
                           rows[index].second.c_str());
       }
+
+      return size.x;
     }
 
     void EditorViewport::DrawOverlays()
     {
-      DrawProbeDensityLegend();
+      DrawProbeLegends();
 
       if (GetApp()->m_showOverlayUI)
       {
