@@ -320,7 +320,13 @@ namespace ToolKit
 
           Ray ray                  = vp->RayFromMousePosition();
           EditorScenePtr currScene = GetApp()->GetCurrentScene();
-          EditorScene::PickData pd = currScene->PickObject(ray, m_ignoreList, {}, true);
+
+          // An icon under the mouse is what gets selected, also with a mesh nearer than it.
+          EditorScene::PickData pd = currScene->PickBillboard(ray, m_ignoreList);
+          if (pd.entity == nullptr)
+          {
+            pd = currScene->PickObject(ray, m_ignoreList, {}, true);
+          }
           m_pickData.push_back(pd);
 
           if (GetApp()->m_showPickingDebug)

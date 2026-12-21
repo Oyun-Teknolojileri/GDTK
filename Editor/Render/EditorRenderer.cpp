@@ -478,7 +478,7 @@ namespace ToolKit
                             app->m_perFrameDebugObjects.end());
 
       // Billboard pass.
-      m_billboardPass->m_params.Billboards = scene->GetBillboards();
+      m_billboardPass->m_params.Billboards = scene->GetBillboards(m_camera);
       m_billboardPass->m_params.Billboards.push_back(app->m_origin);
       m_billboardPass->m_params.Billboards.push_back(app->m_cursor);
       m_billboardPass->m_params.Viewport   = m_params.Viewport;

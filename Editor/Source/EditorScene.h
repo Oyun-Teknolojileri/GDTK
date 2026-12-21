@@ -83,14 +83,21 @@ namespace ToolKit
 
       // Pick operations
       PickData PickObject(const Ray& ray,
-                          const IDArray& ignoreList      = {},
+                          const IDArray& ignoreList       = {},
                           const EntityPtrArray& extraList = {},
-                          bool includeEditorOverlays     = false) override;
+                          bool includeEditorOverlays      = false) override;
 
       void PickObject(const Frustum& frustum,
                       PickDataArray& pickedObjects,
                       const IDArray& ignoreList       = {},
                       const EntityPtrArray& extraList = {}) override;
+
+      /**
+       * Picks the front most billboard under the ray, whatever geometry is before it: the icons are drawn
+       * over the scene. Skips those whose entity is in the ignore list.
+       * @return The entity the billboard stands for, null when the ray hits none.
+       */
+      PickData PickBillboard(const Ray& ray, const IDArray& ignoreList = {});
 
       // Gizmo operations
       //////////////////////////////////////////
@@ -101,8 +108,11 @@ namespace ToolKit
       /** If there is an associated gizmo with the entity, removes the gizmo. */
       void RemoveBillboard(EntityPtr entity);
 
-      /** Returns all entity billboards in the scene. */
-      EntityPtrArray GetBillboards();
+      /**
+       * Returns all entity billboards in the scene, the one whose entity is nearest to the camera first.
+       * They are all placed at one depth, so this order is what tells which is in front.
+       */
+      EntityPtrArray GetBillboards(const CameraPtr& cam) const;
       EntityPtr GetBillboard(EntityPtr entity);
 
       /**

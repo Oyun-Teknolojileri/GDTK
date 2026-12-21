@@ -13,7 +13,10 @@
 #include "OutlinerWindow.h"
 #include "Prefab.h"
 
+#include <Camera.h>
+#include <DirectionComponent.h>
 #include <LightProbe.h>
+#include <MathUtil.h>
 #include <ProbeZone.h>
 #include <ReflectionProbe.h>
 
@@ -462,6 +465,40 @@ namespace ToolKit
       return pdata;
     }
 
+    Scene::PickData EditorScene::PickBillboard(const Ray& ray, const IDArray& ignoreList)
+    {
+      PickData pdata;
+      EditorViewportPtr vp = GetApp()->GetActiveViewport();
+      CameraPtr cam        = vp != nullptr ? vp->GetCamera() : nullptr;
+      if (cam == nullptr)
+      {
+        return pdata;
+      }
+
+      UpdateBillboardsForPicking();
+
+      for (const EntityPtr& ntt : GetBillboards(cam))
+      {
+        // A billboard behind the camera keeps a stale transform and must not be hit.
+        const Billboard* billboard = static_cast<Billboard*>(ntt.get());
+        if (billboard->IsBehindCamera() || billboard->m_entity == nullptr ||
+            contains(ignoreList, billboard->m_entity->GetIdVal()))
+        {
+          continue;
+        }
+
+        float dist = TK_FLT_MAX;
+        if (RayEntityIntersection(ray, ntt, dist) && dist > 0.0f)
+        {
+          pdata.entity  = billboard->m_entity;
+          pdata.pickPos = PointOnRay(ray, dist);
+          break;
+        }
+      }
+
+      return pdata;
+    }
+
     void EditorScene::PickObject(const Frustum& frustum,
                                  PickDataArray& pickedObjects,
                                  const IDArray& ignoreList,
@@ -589,7 +626,19 @@ namespace ToolKit
       }
     }
 
-    EntityPtrArray EditorScene::GetBillboards() { return m_billboards; }
+    EntityPtrArray EditorScene::GetBillboards(const CameraPtr& cam) const
+    {
+      const Vec3 position  = cam->m_node->GetTranslation();
+      const Vec3 direction = cam->GetComponent<DirectionComponent>()->GetDirection();
+      auto depthFn         = [&position, &direction](const EntityPtr& billboard) -> float
+      { return glm::dot(static_cast<Billboard*>(billboard.get())->m_worldLocation - position, direction); };
+
+      EntityPtrArray sorted = m_billboards;
+      std::stable_sort(sorted.begin(),
+                       sorted.end(),
+                       [&depthFn](const EntityPtr& a, const EntityPtr& b) -> bool { return depthFn(a) < depthFn(b); });
+      return sorted;
+    }
 
     EntityPtr EditorScene::GetBillboard(EntityPtr entity)
     {
