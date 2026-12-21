@@ -87,11 +87,8 @@ namespace ToolKit
         {
           m_gizmo->LookAt(vp->GetCamera(), vp->GetBillboardScale());
 
-          AxisLabel hit = m_gizmo->HitTest(vp->RayFromMousePosition());
-          if (hit != AxisLabel::None)
-          {
-            m_gizmo->m_lastHovered = hit;
-          }
+          // Kept until the next frame: the handles may be made again when the frame is drawn.
+          m_gizmo->m_lastHovered = m_gizmo->HitTest(vp->RayFromMousePosition());
         }
         m_gizmo->Update(deltaTime);
         GetApp()->m_gizmo = m_gizmo;
@@ -205,8 +202,7 @@ namespace ToolKit
           bb.max = offset + half;
           return bb;
         };
-        ctx.GetWorldTransform = [ntt]()
-        { return ntt->m_node->GetTransform(TransformationSpace::TS_WORLD); };
+        ctx.GetWorldTransform = [ntt]() { return ntt->m_node->GetTransform(TransformationSpace::TS_WORLD); };
         ctx.GetSize           = [probeComp]() { return probeComp->GetSizeVal(); };
         ctx.GetPositionOffset = [probeComp]() { return probeComp->GetPositionOffsetVal(); };
         ctx.SetSize           = [probeComp](const Vec3& s) { probeComp->SetSizeVal(s); };

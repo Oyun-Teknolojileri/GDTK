@@ -40,7 +40,10 @@ namespace ToolKit
      * yet, whose bounding box is still inverted. The extent a face drag is divided by has to be
      * checked before it is used.
      */
-    constexpr float g_boxEditMinExtent = 0.0001f;
+    constexpr float g_boxEditMinExtent    = 0.0001f;
+
+    /** Edge of a box edit handle on the screen, in pixels, whatever its distance to the camera. */
+    constexpr float g_boxEditHandlePixels = 14.0f;
 
     // BoxEditGizmo
     //////////////////////////////////////////
@@ -89,14 +92,25 @@ namespace ToolKit
      private:
       void GenerateHandles();
 
+      /**
+       * World space edge of a handle at `position` that covers g_boxEditHandlePixels on the screen of
+       * the view the last LookAt was made for; zero for a position behind its camera.
+       */
+      float GetHandleSizeAt(const Vec3& position) const;
+
      public:
-      float m_handleSize = 0.15f;
       std::function<void()> m_preRenderCallback; //!< Called in LookAt before rendering to sync target box.
 
      private:
       BoundingBox m_targetBox;
-      Mat4 m_worldTransform = Mat4(1.0f);
-      bool m_handlesDirty   = true;
+      Mat4 m_worldTransform     = Mat4(1.0f);
+      bool m_handlesDirty       = true;
+
+      // The view the handles are sized for, taken in LookAt.
+      Vec3 m_viewPosition       = ZERO;
+      Vec3 m_viewDirection      = Vec3(0.0f, 0.0f, -1.0f);
+      float m_worldPerPixel     = 0.01f; //!< At unit depth in perspective, at any depth in orthographic.
+      bool m_viewIsOrthographic = false;
     };
 
     typedef std::shared_ptr<BoxEditGizmo> BoxEditGizmoPtr;

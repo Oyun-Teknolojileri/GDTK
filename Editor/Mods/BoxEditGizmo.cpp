@@ -7,9 +7,8 @@
 
 #include "BoxEditGizmo.h"
 
-#include "App.h"
-#include "EditorViewport.h"
-
+#include <Camera.h>
+#include <DirectionComponent.h>
 #include <Material.h>
 #include <MathUtil.h>
 #include <Mesh.h>
@@ -70,7 +69,14 @@ namespace ToolKit
       return BoxFace::None;
     }
 
-    void BoxEditGizmo::SetWorldTransform(const Mat4& transform) { m_worldTransform = transform; }
+    void BoxEditGizmo::SetWorldTransform(const Mat4& transform)
+    {
+      if (transform != m_worldTransform)
+      {
+        m_worldTransform = transform;
+        m_handlesDirty   = true;
+      }
+    }
 
     const Mat4& BoxEditGizmo::GetWorldTransform() const { return m_worldTransform; }
 
@@ -138,6 +144,24 @@ namespace ToolKit
         m_preRenderCallback();
       }
 
+      // The handles are sized per view, so another viewport or a moved camera makes them anew. The
+      // scale is the viewport height in perspective and the world size of a pixel in orthographic.
+      const bool orthographic = cam->IsOrtographic();
+      const Vec3 position     = cam->m_node->GetTranslation();
+      const Vec3 direction    = cam->GetComponent<DirectionComponent>()->GetDirection();
+      const float worldPerPixel =
+          orthographic ? windowHeight : 2.0f * glm::tan(cam->Fov() * 0.5f) / glm::max(windowHeight, 1.0f);
+
+      if (position != m_viewPosition || direction != m_viewDirection || worldPerPixel != m_worldPerPixel ||
+          orthographic != m_viewIsOrthographic)
+      {
+        m_viewPosition       = position;
+        m_viewDirection      = direction;
+        m_worldPerPixel      = worldPerPixel;
+        m_viewIsOrthographic = orthographic;
+        m_handlesDirty       = true;
+      }
+
       if (m_handlesDirty)
       {
         GenerateHandles();
@@ -150,26 +174,29 @@ namespace ToolKit
 
     void BoxEditGizmo::Update(float deltaTime) { GenerateHandles(); }
 
+    float BoxEditGizmo::GetHandleSizeAt(const Vec3& position) const
+    {
+      if (m_viewIsOrthographic)
+      {
+        return g_boxEditHandlePixels * m_worldPerPixel;
+      }
+
+      // Depth along the view direction, not the distance: that is what the projection divides by.
+      const float depth = glm::dot(position - m_viewPosition, m_viewDirection);
+      return glm::max(depth, 0.0f) * g_boxEditHandlePixels * m_worldPerPixel;
+    }
+
     void BoxEditGizmo::GenerateHandles()
     {
-      Vec3 boxCenter   = m_targetBox.GetCenter();
-      Vec3 boxSize     = m_targetBox.max - m_targetBox.min;
-      Vec3 halfSize    = boxSize * 0.5f;
+      Vec3 boxCenter = m_targetBox.GetCenter();
+      Vec3 boxSize   = m_targetBox.max - m_targetBox.min;
+      Vec3 halfSize  = boxSize * 0.5f;
 
-      // Transform box center to world space.
-      Vec3 worldCenter = Vec3(m_worldTransform * Vec4(boxCenter, 1.0f));
-
-      // Compute handle size based on camera distance.
-      float handleDim  = m_handleSize;
-      if (EditorViewportPtr vp = GetApp()->GetActiveViewport())
+      // Rotation of the box without its scale, which would stretch the handles.
+      Mat3 rotation  = Mat3(m_worldTransform);
+      for (int axis = 0; axis < 3; axis++)
       {
-        CameraPtr cam = vp->GetCamera();
-        if (cam)
-        {
-          float dist = glm::length(cam->m_node->GetTranslation() - worldCenter);
-          handleDim  = dist * 0.015f;
-          handleDim  = glm::clamp(handleDim, 0.05f, 0.5f);
-        }
+        rotation[axis] /= glm::max(glm::length(rotation[axis]), g_boxEditMinExtent);
       }
 
       // Local-space face center offsets from box center.
@@ -202,7 +229,14 @@ namespace ToolKit
         }
 
         // Transform face center to world space.
-        Vec3 worldFaceCenter = Vec3(m_worldTransform * Vec4(boxCenter + localOffsets[i], 1.0f));
+        Vec3 worldFaceCenter  = Vec3(m_worldTransform * Vec4(boxCenter + localOffsets[i], 1.0f));
+
+        const float handleDim = GetHandleSizeAt(worldFaceCenter);
+        if (handleDim <= 0.0f)
+        {
+          m_handles[i]->m_mesh = nullptr;
+          continue;
+        }
 
         GizmoHandle::Params p;
         p.axis      = static_cast<AxisLabel>(i);
@@ -222,8 +256,7 @@ namespace ToolKit
         }
         else if (m_lastHovered == p.axis)
         {
-          p.color       = g_selectHighLightSecondaryColor;
-          m_lastHovered = AxisLabel::None;
+          p.color = g_selectHighLightSecondaryColor;
         }
         else
         {
@@ -241,8 +274,6 @@ namespace ToolKit
         mesh->m_material = material;
 
         // Rotate and translate vertices to world space.
-        // Extract rotation from world transform (no scale, no translation).
-        Mat3 rotation    = Mat3(m_worldTransform);
         mesh->UnInit();
         for (Vertex& v : mesh->m_clientSideVertices)
         {
