@@ -48,7 +48,8 @@ namespace ToolKit
     {
       /**
        * A voxel grid of the scene (ProbeVoxels.h): a probe in a voxel a triangle touches, or in empty
-       * space the sky does not reach, is dropped. Nothing is moved.
+       * space the sky does not reach, is measured from the nearest open voxel on its own side, and
+       * dropped when there is none in reach.
        */
       Voxels,
       /** The validity rays below, with relocation and the contact steps. */
@@ -57,15 +58,23 @@ namespace ToolKit
 
     struct ProbeLeakParams
     {
-      /** Which test places the probes. The fields after voxelSize are read by the ray test alone. */
+      /** Which test places the probes. The fields after voxelPushMax are read by the ray test alone. */
       ProbePlacementMode placement = ProbePlacementMode::Voxels;
 
       /**
-       * Edge of a placement voxel, in world units: a probe in a voxel a triangle touches is dropped,
+       * Edge of a placement voxel, in world units: no probe is measured in a voxel a triangle touches,
        * so it is also the margin a probe keeps from a surface, up to a voxel diagonal. Grown on a box
        * that would need too many of them, which widens that margin.
        */
       float voxelSize              = 0.1f;
+
+      /**
+       * How far from its lattice position a probe the grid rejects may be measured, in cells; zero drops
+       * it. Half a cell is where the next lattice position is as near. voxelPushMax bounds it in world
+       * units, since light half a coarse cell away says nothing about the lattice position.
+       */
+      float voxelPush              = 0.5f;
+      float voxelPushMax           = 0.5f;
 
       /**
        * Rays cast per probe, spread evenly over the sphere by a fibonacci sequence.

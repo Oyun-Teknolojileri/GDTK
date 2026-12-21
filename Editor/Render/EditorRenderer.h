@@ -122,9 +122,15 @@ namespace ToolKit
       LightProbeVisualPassPtr m_probeVisual  = nullptr;
       LightProbeVisualPassPtr m_voxelVisual  = nullptr;
 
-      /** The drawable voxels of one block of the placement grid, as voxel visual table entries. */
+      /**
+       * One block of the placement grid with a surface or the edge of an interior in it. Its drawable
+       * voxels, as voxel visual table entries, are made when it is first drawn: a large scene has far
+       * more of them than the view ever shows.
+       */
       struct VoxelChunk
       {
+        UVec3 block = UVec3(0);
+        bool built  = false;
         BoundingBox box;
         std::vector<Vec4> surface;
         std::vector<Vec4> interior;
@@ -133,6 +139,9 @@ namespace ToolKit
       /** The grid the chunks were built from; rebuilt when the volume holds another one. */
       std::shared_ptr<const LightProbeBake::ProbeVoxelGrid> m_voxelGrid;
       std::vector<VoxelChunk> m_voxelChunks;
+
+      /** Makes a chunk's drawable voxels, once. */
+      static void BuildVoxelChunk(const LightProbeBake::ProbeVoxelGrid& grid, VoxelChunk& chunk);
 
       /** What the voxel table holds, to skip the upload while nothing changed. */
       Vec3 m_voxelEye             = Vec3(0.0f);

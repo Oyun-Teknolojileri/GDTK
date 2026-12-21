@@ -1471,20 +1471,29 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   rays above with a grid built once per bake. `ProbeVoxelGrid` marks every voxel a triangle touches
   (conservative separating axis test, materials that pass light left out) and floods the empty
   voxels from the grid's top layer, which is raised over the geometry in the box's footprint; empty
-  space the fill does not reach is Interior - inside a closed mesh, a thick wall, the ground. Two
-  bits a voxel; `voxelSize` 0.1 m, grown on a box that would need more than 2^29 voxels (0.55 m on
-  the 432 m battle royale box). A fill that reaches under a tenth of the empty space is taken as a
-  closed sky and makes every empty voxel open. The voxel a probe's lattice position falls in decides
-  alone: a probe in a Surface or an Interior voxel is dropped and nothing is moved, so the voxel edge
-  is also the margin a probe keeps from a mesh. The base
+  space the fill does not reach is Interior - inside a closed mesh, a thick wall, the ground. The grid
+  is sparse: blocks of 8x8x8 voxels, where a block no triangle touches is one table entry (all Open or
+  all Interior) and only a block with a surface keeps two bits a voxel; the fill walks blocks and
+  spreads inside them with bit operations. `voxelSize` 0.1 m, grown only when the grid would take
+  more than `maxBytes` (1 GB): Lucy's 216 m Battle box at 0.1 m is 4.4 billion voxels in 56 MB, built
+  in 0.6 s. A fill that reaches under a tenth of the empty space is taken as a
+  closed sky and makes every empty voxel open. A probe whose lattice position falls in a Surface or an
+  Interior voxel is measured from the nearest Open voxel on its own side, at most half a cell and
+  0.5 m away (`ProbeVoxelGrid::FindPush`, `voxelPush`, `voxelPushMax`), so the voxel edge is also the
+  margin a probe keeps from a mesh. Its own side is the voxel it sees; a probe inside geometry sees
+  none and is pushed only when the open voxels around it hang together, as over a floor or a stair,
+  never out of a wall with air on both sides. A probe with nowhere to go is dropped. The value stays at
+  the lattice position, so a pushed probe's visibility is walked from there
+  (`BuildPushedProbeVisibility`). Without the push a cell whose eight probes were all in or beside a
+  stair read the sky. The base
   bake's grid is handed to every refinement region (`BakeRequest::voxels`, `BakeResult::voxels`).
-  `ProbeBake --placement rays|voxels --voxel-size` switches and tunes it. Measured on
+  `ProbeBake --placement rays|voxels --voxel-size --voxel-push` switches and tunes it. Before the push and the sparse grid, which kept 0.1 m voxels off a box this size, measured on
   the battle royale harness (9 m base, 3 levels, 60 MB, graded against `refwide`): rays 8.72% of the
   faces read wrong, voxels 12.67%, most of the gap at the 1 m and 0.33 m levels where the 0.55 m
   voxels seal passages narrower than about two voxels; on a cropped box at 0.11 m voxels the level 3
   gap is 10.5% against 12.8%. The editor volume has `VoxelPlacement`, `PlacementVoxelSize`, a
   Voxelize button and a voxel view (`VisualiseVoxels` grey surface skin, `VisualiseVoxelInterior`
-  red interior skin; `EditorRenderer::GatherProbeVoxels`, `probeVoxelVisVert.shader`).
+  red interior skin; `EditorRenderer::GatherProbeVoxels`, which makes a block's voxels when it is first drawn, `probeVoxelVisVert.shader`).
 
   A brick earns a pool slot only when a probe the bake measured lies in its slab, its one probe
   border included (`BrickNeedsSlot` in `ProbeBrickPool.cpp`): a brick whose probes are all in a

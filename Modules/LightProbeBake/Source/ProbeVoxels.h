@@ -23,9 +23,15 @@
  *  - Interior: an empty voxel the fill did not reach - inside a closed mesh, a thick wall, the
  *    ground. Watertightness is not needed: a hole wider than a voxel only lets the fill in.
  *
- * A probe in anything but an Open voxel is dropped: it stands in or right next to geometry, where the
- * light it would measure leaks into the side of the surface that reads it. The grid lives only while
+ * A probe in anything but an Open voxel stands in or right next to geometry. It is measured from the
+ * nearest open voxel on its own side when there is one in reach (FindPush) and dropped when there is
+ * not, or its light would leak into the other side of the surface. The grid lives only while
  * the bake runs (and in the editor's debug view); nothing of it is written to the pool.
+ *
+ * Stored sparsely, in blocks of 8x8x8 voxels: a block no triangle touches is all Open or all Interior
+ * and takes one table entry, only a block with a surface in it keeps its voxels. The cost follows the
+ * surface of the scene rather than the volume of its box, which is what keeps a voxel at a wall's
+ * thickness on a box hundreds of metres wide.
  */
 
 #include "BakeScene.h"
@@ -37,6 +43,12 @@ namespace ToolKit
 {
   namespace LightProbeBake
   {
+
+    /**
+     * True when no surface stands between two points. Surfaces light passes through do not count, nor
+     * does anything within `endSlack` of `to`.
+     */
+    bool SegmentIsClear(const BakeScene& scene, const Vec3& from, const Vec3& to, float endSlack);
 
     /** What a voxel holds. */
     enum class VoxelState : uint8
@@ -59,17 +71,20 @@ namespace ToolKit
         Vec3 boxMin               = Vec3(0.0f);
         Vec3 boxMax               = Vec3(0.0f);
 
-        /** Edge of one voxel, in world units. Grown when the box would need more than maxVoxels. */
+        /** Edge of one voxel, in world units. Grown when the grid would need more than maxBytes. */
         float voxelSize           = 0.1f;
 
-        /** Most voxels the grid may hold; two bits each. */
-        uint64 maxVoxels          = 1ull << 29;
+        /** Most memory the grid may take, half of it for the block table and half for the voxels. */
+        uint64 maxBytes           = 1ull << 30;
 
         /** Polled between the steps. May be null. */
         std::atomic<bool>* cancel = nullptr;
 
         /** Whether the build reports its size and timings in the log. */
         bool verbose              = true;
+
+        /** Whether the build runs on the engine's worker pool. False works without a running engine. */
+        bool parallel             = true;
       };
 
       /**
@@ -82,7 +97,46 @@ namespace ToolKit
       /** State of the voxel holding a world position. Outside the grid is Open. */
       VoxelState Classify(const Vec3& world) const;
 
+      /** Where a probe standing in a voxel that is not Open can be measured. */
+      struct PushResult
+      {
+        enum class Kind : uint8
+        {
+          /** No open voxel in reach, or none that is known to be on the probe's own side. */
+          None,
+          /** The probe stands in air too close to a surface; it sees the new position. */
+          SameSide,
+          /** The probe stands inside geometry with open space on one side of it only. */
+          Buried
+        };
 
+        Kind kind     = Kind::None;
+        /** Centre of the open voxel to measure at. */
+        Vec3 position = Vec3(0.0f);
+      };
+
+      /**
+       * Nearest open voxel a probe at `world` may be measured at instead, within `reach`.
+       *
+       * The light it finds there is read by the pixels around `world`, so it must never come from the
+       * far side of a wall. A probe in the air takes the nearest open voxel it sees. A probe inside
+       * geometry sees none; it is pushed out only when the open voxels around it hang together, as they
+       * do over a floor or a stair. Where they fall into two groups the probe is in a wall between two
+       * spaces and there is no right side to take.
+       */
+      PushResult FindPush(const BakeScene& scene, const Vec3& world, float reach) const;
+
+      /** Voxels along the edge of a block. */
+      static constexpr uint BlockSize = 8;
+
+      /** Blocks along each axis; Dims() is BlockSize times this. */
+      const UVec3& BlockDims() const { return m_blockDims; }
+
+      /** Whether every voxel of a block has the same state, and which. A block with a surface is not uniform. */
+      bool IsUniformBlock(const UVec3& block, VoxelState& state) const;
+
+      /** Bytes the table and the voxels take. */
+      uint64 MemoryUsage() const;
 
       /** State of a voxel by its coordinates, which must be inside Dims(). */
       VoxelState At(uint x, uint y, uint z) const;
@@ -116,28 +170,51 @@ namespace ToolKit
       double m_seconds       = 0.0;
 
      private:
-      size_t WordIndex(uint x, uint y, uint z) const { return ((size_t) z * m_dims.y + y) * m_rowWords + (x >> 6); }
-
-      static uint64 Bit(uint x) { return 1ull << (x & 63u); }
-
-      bool Test(const std::vector<uint64>& bits, uint x, uint y, uint z) const
+      /**
+       * The voxels of a block with a surface in it: a word per z layer, bit y * BlockSize + x.
+       * A voxel in neither mask is Interior.
+       */
+      struct Block
       {
-        return (bits[WordIndex(x, y, z)] & Bit(x)) != 0;
+        /** Voxels a triangle touches. */
+        uint64 surface[BlockSize] = {};
+        /** Empty voxels the sky reaches. */
+        uint64 open[BlockSize]    = {};
+      };
+
+      /** Table values of the uniform blocks; anything above is an index into m_blocks past them. */
+      static constexpr uint OpenBlock       = 0;
+      static constexpr uint InteriorBlock   = 1;
+      static constexpr uint FirstMixedBlock = 2;
+
+      size_t BlockIndex(const UVec3& block) const
+      {
+        return ((size_t) block.z * m_blockDims.y + block.y) * m_blockDims.x + block.x;
       }
+
+      /**
+       * Marks the voxels the triangles touch.
+       * @return False when the blocks would take more than `maxBlocks`, with the marking left unfinished.
+       */
+      bool MarkSurfaces(const BakeScene& scene, const Params& params, size_t maxBlocks);
+
+      /** Opens the empty voxels the sky reaches from the top layer. False when it was cancelled. */
+      bool FloodOpen(const Params& params);
+
+      /** Spreads a block's open voxels through its empty ones. */
+      static void FloodBlock(Block& block);
 
      private:
       Vec3 m_origin     = Vec3(0.0f);
       UVec3 m_dims      = UVec3(0);
+      UVec3 m_blockDims = UVec3(0);
       float m_voxelSize = 0.0f;
 
-      /** 64 bit words per row along x; rows start on a word, so a z slab owns its words. */
-      uint m_rowWords   = 0;
+      /** What each block of the grid is, x fastest. */
+      std::vector<uint> m_table;
 
-      /** One bit per voxel a triangle touches. */
-      std::vector<uint64> m_surface;
-
-      /** One bit per empty voxel the sky reaches. */
-      std::vector<uint64> m_open;
+      /** The blocks with a surface in them. */
+      std::vector<Block> m_blocks;
     };
 
     typedef std::shared_ptr<const ProbeVoxelGrid> ProbeVoxelGridPtr;

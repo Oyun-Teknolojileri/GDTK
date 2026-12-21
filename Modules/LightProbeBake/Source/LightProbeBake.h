@@ -220,7 +220,7 @@ namespace ToolKit
       uint buriedLatticeProbes = 0;
       /**
        * Probes the voxel placement dropped: in a voxel a triangle touches, and in empty space the sky
-       * does not reach. Counted into stillInvalidProbes as well.
+       * does not reach, with no open voxel to push them to. Counted into stillInvalidProbes as well.
        */
       uint voxelSurfaceProbes  = 0;
       uint voxelInteriorProbes = 0;

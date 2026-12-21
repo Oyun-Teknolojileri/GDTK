@@ -369,6 +369,65 @@ namespace ToolKit
         return visibility;
       }
 
+      /**
+       * Rewrites the directions of the probes the voxel placement pushed.
+       *
+       * The lookup measures a pixel's offset from the lattice position, so distances cast from the pushed
+       * position would be off by the push. Each direction is walked from the lattice position instead, one
+       * code at a time, asking whether the pushed position sees that point. A point inside geometry holds
+       * no pixel and is passed over; the first one in the open that is hidden ends the direction where the
+       * light was last seen, which is at the probe itself for the far side of the surface it lies in.
+       */
+      void BuildPushedProbeVisibility(const BakeScene& scene,
+                                      const ProbeVoxelGrid& voxels,
+                                      const std::vector<Vec3>& positions,
+                                      const std::vector<Vec3>& tracePositions,
+                                      const std::vector<uint8>& pushKinds,
+                                      const Vec3 worldSteps[3],
+                                      std::atomic<bool>* cancel,
+                                      std::vector<uint>& visibility)
+      {
+        constexpr uint Words = ProbeBrickPool::VisibilityWords;
+
+        using poolstl::iota_iter;
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<size_t>(0),
+                      iota_iter<size_t>(positions.size()),
+                      [&](size_t index)
+                      {
+                        if (pushKinds[index] == (uint8) ProbeVoxelGrid::PushResult::Kind::None ||
+                            (cancel != nullptr && cancel->load()))
+                        {
+                          return;
+                        }
+
+                        uint* words = &visibility[index * Words];
+                        for (uint direction = 0; direction < ProbeVisibilityDirections; ++direction)
+                        {
+                          const glm::ivec3 lattice = ProbeVisibilityStep(direction);
+                          const Vec3 step = worldSteps[0] * (float) lattice.x + worldSteps[1] * (float) lattice.y +
+                                            worldSteps[2] * (float) lattice.z;
+
+                          uint code       = ProbeVisibilityOpen;
+                          uint seen       = 0;
+                          for (uint i = 1; i <= ProbeVisibilitySteps; ++i)
+                          {
+                            const Vec3 point = positions[index] + step * ((float) i / (float) ProbeVisibilitySteps);
+                            if (SegmentIsClear(scene, tracePositions[index], point, 0.0f))
+                            {
+                              seen = i;
+                            }
+                            else if (voxels.Classify(point) == VoxelState::Open)
+                            {
+                              code = seen;
+                              break;
+                            }
+                          }
+                          SetProbeVisibilityCode(words, direction, glm::min(code, ProbeVisibilityOpen));
+                        }
+                      });
+      }
+
       /** Deterministic per probe stream, independent of how the pool split the work. */
       Pcg32 ProbeRng(size_t probeIndex, uint seed)
       {
@@ -736,6 +795,7 @@ namespace ToolKit
       std::atomic<uint> buriedCount {0};
       std::atomic<uint> voxelSurfaceCount {0};
       std::atomic<uint> voxelInteriorCount {0};
+      std::vector<uint8> pushKinds(placeByVoxels ? probeCount : 0, (uint8) ProbeVoxelGrid::PushResult::Kind::None);
 
       // Probes that are still inside geometry after every move the bake was allowed to make. They are
       // not traced and they are not copied over either: the runtime drops a probe it has no value for
@@ -960,10 +1020,10 @@ namespace ToolKit
 
                         if (placeByVoxels)
                         {
-                          // The voxel the lattice position falls in decides alone, and nothing is moved:
-                          // a probe in a voxel a triangle touches, or in space sealed off from the sky,
-                          // holds no value and the runtime drops it. A brick left with no measured probe
-                          // gets no pool slot (BrickNeedsSlot).
+                          // A probe in a voxel a triangle touches, or in space sealed off from the sky,
+                          // is measured from the nearest open voxel on its own side. With none in reach
+                          // it holds no value and the runtime drops it. A brick left with no measured
+                          // probe gets no pool slot (BrickNeedsSlot).
                           //
                           // A probe far from every surface is asked too. The middle of a thick wall or of
                           // a sealed room is farther than the trace distance from any face, and the fill
@@ -971,7 +1031,21 @@ namespace ToolKit
                           // lit a character standing beside it. Dropped, it is walled off and the fill
                           // leaves it empty.
                           const VoxelState state = voxels->Classify(positions[index]);
-                          if (state != VoxelState::Open)
+                          ProbeVoxelGrid::PushResult push;
+                          if (state != VoxelState::Open && !farFromGeometry)
+                          {
+                            const float reach =
+                                glm::min(request.leak.voxelPush * smallestCell, request.leak.voxelPushMax);
+                            push = voxels->FindPush(scene, positions[index], reach);
+                          }
+
+                          if (push.kind != ProbeVoxelGrid::PushResult::Kind::None)
+                          {
+                            tracePosition    = push.position;
+                            pushKinds[index] = (uint8) push.kind;
+                            relocatedCount.fetch_add(1);
+                          }
+                          else if (state != VoxelState::Open)
                           {
                             acceptable         = false;
                             leftInvalid[index] = 1;
@@ -1135,9 +1209,11 @@ namespace ToolKit
 
       if (request.verbose && placeByVoxels)
       {
-        TK_LOG("Probe bake: voxel placement at %.3f dropped %u probes (%.1f%% of the grid) near a surface and %u "
-               "(%.1f%%) inside geometry.",
+        TK_LOG("Probe bake: voxel placement at %.3f pushed %u probes (%.1f%% of the grid) into the open and dropped "
+               "%u (%.1f%%) near a surface and %u (%.1f%%) inside geometry.",
                voxels->VoxelSize(),
+               result.relocatedProbes,
+               percent(result.relocatedProbes),
                result.voxelSurfaceProbes,
                percent(result.voxelSurfaceProbes),
                result.voxelInteriorProbes,
@@ -1193,6 +1269,17 @@ namespace ToolKit
             glm::min(glm::length(worldSteps[0]), glm::min(glm::length(worldSteps[1]), glm::length(worldSteps[2])));
         data.visibility =
             BuildProbeVisibility(scene, tracePositions, data.surface, leftInvalid, worldSteps, contact, request.cancel);
+        if (voxels != nullptr)
+        {
+          BuildPushedProbeVisibility(scene,
+                                     *voxels,
+                                     positions,
+                                     tracePositions,
+                                     pushKinds,
+                                     worldSteps,
+                                     request.cancel,
+                                     data.visibility);
+        }
       }
 
       DenoiseProbes(data, request.denoiseIterations, neighbourVisible);

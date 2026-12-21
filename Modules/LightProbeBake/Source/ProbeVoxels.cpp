@@ -23,9 +23,6 @@ namespace ToolKit
   {
     namespace
     {
-      /** Z layers one surface job owns. Rows start on a word, so no two jobs write the same word. */
-      constexpr uint SlabLayers        = 8;
-
       /**
        * How far the grid may rise over the box to put its top layer above the geometry there, in world
        * units. A tower far taller than this keeps its top in the grid's top layer, which only takes a
@@ -46,9 +43,17 @@ namespace ToolKit
       /** Box grown by this fraction of a voxel in the overlap test, so a face on a voxel boundary marks both. */
       constexpr float OverlapSlack     = 1.0e-3f;
 
-      /** Bits of one coordinate in a packed flood fill entry. */
-      constexpr uint PackBits          = 21;
-      constexpr uint64 PackMask        = (1ull << PackBits) - 1ull;
+      /** Most voxels along one axis, so a voxel coordinate stays far inside an int. */
+      constexpr uint MaxGridDim        = 1u << 20;
+
+      /** Blocks flooded between two looks at the cancel flag. */
+      constexpr size_t FloodCancelStep = 1u << 16;
+
+      /** The lowest and the highest x of every row of a block's layer. */
+      constexpr uint64 FirstColumn     = 0x0101010101010101ull;
+      constexpr uint64 LastColumn      = FirstColumn << 7;
+
+      constexpr uint64 RowMask         = 0xffull;
 
       double SecondsSince(std::chrono::steady_clock::time_point start)
       {
@@ -97,21 +102,113 @@ namespace ToolKit
         return glm::abs(d) <= r;
       }
 
-      uint64 Pack(uint x, uint y, uint z)
-      {
-        return (uint64) x | ((uint64) y << PackBits) | ((uint64) z << (2 * PackBits));
-      }
-
-      uint64 PopCount(const std::vector<uint64>& bits)
+      uint64 PopCount(const uint64 (&words)[ProbeVoxelGrid::BlockSize])
       {
         uint64 count = 0;
-        for (const uint64 word : bits)
+        for (const uint64 word : words)
         {
           count += std::bitset<64>(word).count();
         }
         return count;
       }
+
+      /**
+       * One face of a block's mask as 64 bits. Faces are -x, +x, -y, +y, -z, +z. The bit order inside a
+       * face is the same on both sides of it, so one block's face lands on its neighbour's.
+       */
+      uint64 ReadFace(const uint64 (&words)[ProbeVoxelGrid::BlockSize], int face)
+      {
+        constexpr uint Size = ProbeVoxelGrid::BlockSize;
+        const uint side     = (face & 1) != 0 ? Size - 1 : 0;
+        if (face >= 4)
+        {
+          return words[side];
+        }
+
+        uint64 bits = 0;
+        for (uint z = 0; z < Size; ++z)
+        {
+          if (face >= 2)
+          {
+            bits |= ((words[z] >> (side * Size)) & RowMask) << (z * Size);
+            continue;
+          }
+
+          for (uint y = 0; y < Size; ++y)
+          {
+            bits |= ((words[z] >> (y * Size + side)) & 1ull) << (z * Size + y);
+          }
+        }
+        return bits;
+      }
+
+      /** Sets the voxels of a face from bits in the order ReadFace gives them. */
+      void OrFace(uint64 (&words)[ProbeVoxelGrid::BlockSize], int face, uint64 bits)
+      {
+        constexpr uint Size = ProbeVoxelGrid::BlockSize;
+        const uint side     = (face & 1) != 0 ? Size - 1 : 0;
+        if (face >= 4)
+        {
+          words[side] |= bits;
+          return;
+        }
+
+        for (uint z = 0; z < Size; ++z)
+        {
+          if (face >= 2)
+          {
+            words[z] |= ((bits >> (z * Size)) & RowMask) << (side * Size);
+            continue;
+          }
+
+          for (uint y = 0; y < Size; ++y)
+          {
+            words[z] |= ((bits >> (z * Size + y)) & 1ull) << (y * Size + side);
+          }
+        }
+      }
+
+      /** Voxels past the reach of a push in which open space may still join up around geometry. */
+      constexpr int PushJoinVoxels    = 2;
+
+      /** Nearest open voxels a probe looks for a clear line to before it counts as buried. */
+      constexpr size_t PushSightTests = 32;
+
+      /** How close to the probe, in voxels, a hit is the face the probe itself lies on. */
+      constexpr float PushFaceSlack   = 0.01f;
     } // namespace
+
+    bool SegmentIsClear(const BakeScene& scene, const Vec3& from, const Vec3& to, float endSlack)
+    {
+      constexpr int MaxWalkSteps = 16;
+      constexpr float WalkStep   = 1.0e-4f;
+
+      const float length         = glm::distance(from, to) - endSlack;
+      if (length <= 0.0f)
+      {
+        return true;
+      }
+
+      const Vec3 direction = glm::normalize(to - from);
+      float start          = 0.0f;
+      for (int walk = 0; walk < MaxWalkSteps && start < length; ++walk)
+      {
+        RayHit hit;
+        if (!scene.bvh.Intersect(from + direction * start, direction, length - start, hit))
+        {
+          return true;
+        }
+
+        const uint group = scene.bvh.Triangles()[hit.triangle].group;
+        if (group >= scene.materialsPassingLight.size() || scene.materialsPassingLight[group] == 0)
+        {
+          return false;
+        }
+        start += hit.t + WalkStep;
+      }
+
+      return true;
+    }
 
     bool ProbeVoxelGrid::Build(const BakeScene& scene, const Params& params, String& error)
     {
@@ -149,43 +246,126 @@ namespace ToolKit
       // One layer of air over all of it, for the seeds.
       boxMax.y           += params.voxelSize;
 
-      const Vec3 size     = boxMax - params.boxMin;
-      float voxel         = params.voxelSize;
-      UVec3 dims          = UVec3(glm::ceil(size / voxel));
-      const auto product  = [](const UVec3& d) { return (uint64) d.x * (uint64) d.y * (uint64) d.z; };
-      while (product(dims) > params.maxVoxels || glm::any(glm::greaterThan(dims, UVec3((uint) PackMask))))
+      const Vec3 size          = boxMax - params.boxMin;
+      const size_t maxEntries  = (size_t) (params.maxBytes / 2 / sizeof(uint));
+      const size_t maxBlocks   = (size_t) (params.maxBytes / 2 / sizeof(Block));
+      const auto cancelled     = [&params]() { return params.cancel != nullptr && params.cancel->load(); };
+
+      m_origin                 = params.boxMin;
+      m_voxelSize              = params.voxelSize;
+      while (true)
       {
-        voxel *= CoarsenStep;
-        dims   = UVec3(glm::ceil(size / voxel));
+        // Whole blocks: the last ones reach a little past the box, which is only more of the scene.
+        m_dims               = glm::max(UVec3(glm::ceil(size / m_voxelSize)), UVec3(1));
+        m_blockDims          = (m_dims + UVec3(BlockSize - 1)) / BlockSize;
+        m_dims               = m_blockDims * BlockSize;
+
+        const uint64 entries = (uint64) m_blockDims.x * m_blockDims.y * m_blockDims.z;
+        const bool fits      = entries <= maxEntries && glm::all(glm::lessThanEqual(m_dims, UVec3(MaxGridDim)));
+        const bool marked    = fits && MarkSurfaces(scene, params, maxBlocks);
+        if (cancelled())
+        {
+          error = "The voxel grid build was cancelled.";
+          return false;
+        }
+
+        if (marked)
+        {
+          break;
+        }
+        m_voxelSize *= CoarsenStep;
       }
 
-      if (voxel != params.voxelSize)
+      if (m_voxelSize != params.voxelSize)
       {
-        TK_WRN("Probe voxels: %.2f x %.2f x %.2f at %.3f would be over %llu voxels; voxels grown to %.3f.",
+        TK_WRN("Probe voxels: %.2f x %.2f x %.2f at %.3f would take over %.0f MB; voxels grown to %.3f.",
                size.x,
                size.y,
                size.z,
                params.voxelSize,
-               (unsigned long long) params.maxVoxels,
-               voxel);
+               (double) params.maxBytes / (1024.0 * 1024.0),
+               m_voxelSize);
       }
 
-      m_origin           = params.boxMin;
-      m_dims             = glm::max(dims, UVec3(1));
-      m_voxelSize        = voxel;
-      m_rowWords         = (m_dims.x + 63u) / 64u;
+      const double surfaceSeconds = SecondsSince(startTime);
 
-      const size_t words = (size_t) m_rowWords * m_dims.y * m_dims.z;
-      m_surface.assign(words, 0ull);
-      m_open.assign(words, 0ull);
+      if (!FloodOpen(params))
+      {
+        error = "The voxel grid build was cancelled.";
+        return false;
+      }
 
-      const auto cancelled = [&params]() { return params.cancel != nullptr && params.cancel->load(); };
+      constexpr uint64 BlockVoxels = (uint64) BlockSize * BlockSize * BlockSize;
+      const auto countStates       = [&]()
+      {
+        m_openCount    = BlockVoxels * (uint64) std::count(m_table.begin(), m_table.end(), OpenBlock);
+        m_surfaceCount = 0;
+        for (const Block& block : m_blocks)
+        {
+          m_openCount    += PopCount(block.open);
+          m_surfaceCount += PopCount(block.surface);
+        }
+      };
+      countStates();
 
-      // Surface: every triangle marks the voxels it overlaps. The triangles are binned into z slabs
-      // first and each slab is one job, which keeps the jobs from writing the same words.
-      const uint slabCount = (m_dims.z + SlabLayers - 1) / SlabLayers;
-      std::vector<std::vector<uint>> slabs(slabCount);
-      const Vec3 gridMax = m_origin + Vec3(m_dims) * voxel;
+      const uint64 total = BlockVoxels * (uint64) m_table.size();
+      const uint64 empty = total - m_surfaceCount;
+      if (empty > 0 && (double) m_openCount < MinOpenFraction * (double) empty)
+      {
+        // The sky is closed over the scene; every empty voxel is taken as open instead.
+        const double reached = 100.0 * (double) m_openCount / (double) empty;
+        m_skyClosed          = true;
+        std::replace(m_table.begin(), m_table.end(), InteriorBlock, OpenBlock);
+        for (Block& block : m_blocks)
+        {
+          for (uint z = 0; z < BlockSize; ++z)
+          {
+            block.open[z] = ~block.surface[z];
+          }
+        }
+        countStates();
+
+        TK_WRN("Probe voxels: the fill from the top of the grid reached %.1f%% of the empty space, so the sky "
+               "is taken to be closed over the scene and no voxel counts as inside geometry.",
+               reached);
+      }
+
+      m_interiorCount = total - m_surfaceCount - m_openCount;
+      m_seconds       = SecondsSince(startTime);
+
+      if (params.verbose)
+      {
+        TK_LOG("Probe voxels: %ux%ux%u at %.3f (%.1f MB, %zu of %zu blocks hold a surface), %llu surface, %llu open, "
+               "%llu interior; surface %.2f s, fill %.2f s.",
+               m_dims.x,
+               m_dims.y,
+               m_dims.z,
+               m_voxelSize,
+               (double) MemoryUsage() / (1024.0 * 1024.0),
+               m_blocks.size(),
+               m_table.size(),
+               (unsigned long long) m_surfaceCount,
+               (unsigned long long) m_openCount,
+               (unsigned long long) m_interiorCount,
+               surfaceSeconds,
+               m_seconds - surfaceSeconds);
+      }
+
+      return true;
+    }
+
+    bool ProbeVoxelGrid::MarkSurfaces(const BakeScene& scene, const Params& params, size_t maxBlocks)
+    {
+      m_blocks.clear();
+      m_table.assign((size_t) m_blockDims.x * m_blockDims.y * m_blockDims.z, InteriorBlock);
+
+      // The triangles are binned into the block layers along z they reach. A layer is one job, which
+      // makes its own blocks, so no two jobs write the same block or table entry.
+      const uint layerCount = m_blockDims.z;
+      const float voxel     = m_voxelSize;
+      const float blockEdge = voxel * (float) BlockSize;
+      const Vec3 gridMax    = m_origin + Vec3(m_dims) * voxel;
+      std::vector<std::vector<uint>> layers(layerCount);
       for (size_t index = 0; index < scene.triangles.size(); ++index)
       {
         const Triangle& tri = scene.triangles[index];
@@ -201,201 +381,236 @@ namespace ToolKit
           continue;
         }
 
-        const int z0 = glm::clamp((int) glm::floor((lo.z - m_origin.z) / voxel) - 1, 0, (int) m_dims.z - 1);
-        const int z1 = glm::clamp((int) glm::floor((hi.z - m_origin.z) / voxel) + 1, 0, (int) m_dims.z - 1);
-        for (int slab = z0 / (int) SlabLayers; slab <= z1 / (int) SlabLayers; ++slab)
+        const int last = (int) m_dims.z - 1;
+        const int z0   = glm::clamp((int) glm::floor((lo.z - m_origin.z) / voxel) - 1, 0, last) / (int) BlockSize;
+        const int z1   = glm::clamp((int) glm::floor((hi.z - m_origin.z) / voxel) + 1, 0, last) / (int) BlockSize;
+        for (int layer = z0; layer <= z1; ++layer)
         {
-          slabs[slab].push_back((uint) index);
+          layers[layer].push_back((uint) index);
         }
       }
 
+      const Vec3 voxelHalf = Vec3(voxel * 0.5f * (1.0f + OverlapSlack));
+      const Vec3 blockHalf = Vec3(blockEdge * 0.5f + voxel * OverlapSlack);
+      std::vector<std::vector<Block>> layerBlocks(layerCount);
+      std::atomic<size_t> blockCount {0};
+
+      const auto markLayer = [&](uint layer)
       {
-        using poolstl::iota_iter;
-        const Vec3 half = Vec3(voxel * 0.5f * (1.0f + OverlapSlack));
-
-        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
-                      iota_iter<uint>(0),
-                      iota_iter<uint>(slabCount),
-                      [&](uint slab)
-                      {
-                        if (cancelled())
-                        {
-                          return;
-                        }
-
-                        const int slabLo = (int) (slab * SlabLayers);
-                        const int slabHi = glm::min(slabLo + (int) SlabLayers, (int) m_dims.z) - 1;
-
-                        for (const uint index : slabs[slab])
-                        {
-                          const Triangle& tri = scene.triangles[index];
-                          const Vec3 lo       = glm::min(tri.p0, glm::min(tri.p1, tri.p2));
-                          const Vec3 hi       = glm::max(tri.p0, glm::max(tri.p1, tri.p2));
-
-                          // A voxel's box is grown by the slack, so a face on a boundary reaches into the
-                          // voxel on its other side too; the range is one voxel wider for it.
-                          IVec4 from, to;
-                          for (int axis = 0; axis < 3; ++axis)
-                          {
-                            from[axis] = (int) glm::floor((lo[axis] - m_origin[axis]) / voxel) - 1;
-                            to[axis]   = (int) glm::floor((hi[axis] - m_origin[axis]) / voxel) + 1;
-                            from[axis] = glm::clamp(from[axis], 0, (int) m_dims[axis] - 1);
-                            to[axis]   = glm::clamp(to[axis], 0, (int) m_dims[axis] - 1);
-                          }
-                          from.z = glm::max(from.z, slabLo);
-                          to.z   = glm::min(to.z, slabHi);
-
-                          for (int z = from.z; z <= to.z; ++z)
-                          {
-                            for (int y = from.y; y <= to.y; ++y)
-                            {
-                              for (int x = from.x; x <= to.x; ++x)
-                              {
-                                uint64& word = m_surface[WordIndex(x, y, z)];
-                                if ((word & Bit(x)) != 0)
-                                {
-                                  continue;
-                                }
-
-                                const Vec3 centre = Centre(x, y, z);
-                                if (TriangleBoxOverlap(half, tri.p0 - centre, tri.p1 - centre, tri.p2 - centre))
-                                {
-                                  word |= Bit(x);
-                                }
-                              }
-                            }
-                          }
-                        }
-                      });
-      }
-
-      if (cancelled())
-      {
-        error = "The voxel grid build was cancelled.";
-        return false;
-      }
-
-      const double surfaceSeconds = SecondsSince(startTime);
-
-      // Open: a breadth first fill over the empty voxels from the top layer, one wavefront at a time.
-      std::vector<uint64> front;
-      std::vector<uint64> next;
-      {
-        const uint top = m_dims.y - 1;
-        for (uint z = 0; z < m_dims.z; ++z)
+        std::vector<Block>& blocks = layerBlocks[layer];
+        for (const uint index : layers[layer])
         {
-          for (uint x = 0; x < m_dims.x; ++x)
+          if (blockCount.load(std::memory_order_relaxed) > maxBlocks ||
+              (params.cancel != nullptr && params.cancel->load()))
           {
-            if (!Test(m_surface, x, top, z))
+            return;
+          }
+
+          const Triangle& tri = scene.triangles[index];
+          const Vec3 lo       = glm::min(tri.p0, glm::min(tri.p1, tri.p2));
+          const Vec3 hi       = glm::max(tri.p0, glm::max(tri.p1, tri.p2));
+
+          // A voxel's box is grown by the slack, so a face on a boundary reaches into the voxel on its
+          // other side too; the range is one voxel wider for it.
+          glm::ivec3 from, to;
+          for (int axis = 0; axis < 3; ++axis)
+          {
+            const int last = (int) m_dims[axis] - 1;
+            from[axis]     = glm::clamp((int) glm::floor((lo[axis] - m_origin[axis]) / voxel) - 1, 0, last);
+            to[axis]       = glm::clamp((int) glm::floor((hi[axis] - m_origin[axis]) / voxel) + 1, 0, last);
+          }
+
+          // Whole blocks are ruled out first: a large slanted triangle passes few of its box's voxels.
+          for (int by = from.y / (int) BlockSize; by <= to.y / (int) BlockSize; ++by)
+          {
+            for (int bx = from.x / (int) BlockSize; bx <= to.x / (int) BlockSize; ++bx)
             {
-              m_open[WordIndex(x, top, z)] |= Bit(x);
-              front.push_back(Pack(x, top, z));
+              const glm::ivec3 first = glm::ivec3(bx, by, (int) layer) * (int) BlockSize;
+              const Vec3 blockCentre = m_origin + Vec3(first) * voxel + Vec3(blockEdge * 0.5f);
+              if (!TriangleBoxOverlap(blockHalf, tri.p0 - blockCentre, tri.p1 - blockCentre, tri.p2 - blockCentre))
+              {
+                continue;
+              }
+
+              uint& entry         = m_table[BlockIndex(UVec3((uint) bx, (uint) by, layer))];
+              const glm::ivec3 v0 = glm::max(from, first);
+              const glm::ivec3 v1 = glm::min(to, first + (int) BlockSize - 1);
+              for (int z = v0.z; z <= v1.z; ++z)
+              {
+                for (int y = v0.y; y <= v1.y; ++y)
+                {
+                  for (int x = v0.x; x <= v1.x; ++x)
+                  {
+                    const uint word  = (uint) (z - first.z);
+                    const uint64 bit = 1ull << ((uint) (y - first.y) * BlockSize + (uint) (x - first.x));
+                    if (entry >= FirstMixedBlock && (blocks[entry - FirstMixedBlock].surface[word] & bit) != 0)
+                    {
+                      continue;
+                    }
+
+                    const Vec3 centre = Centre((uint) x, (uint) y, (uint) z);
+                    if (!TriangleBoxOverlap(voxelHalf, tri.p0 - centre, tri.p1 - centre, tri.p2 - centre))
+                    {
+                      continue;
+                    }
+
+                    if (entry < FirstMixedBlock)
+                    {
+                      // An index into the layer's own blocks until the layers are joined below.
+                      entry = (uint) blocks.size() + FirstMixedBlock;
+                      blocks.emplace_back();
+                      blockCount.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    blocks[entry - FirstMixedBlock].surface[word] |= bit;
+                  }
+                }
+              }
             }
           }
         }
-      }
-
-      const auto visit = [&](uint x, uint y, uint z)
-      {
-        const size_t word = WordIndex(x, y, z);
-        const uint64 bit  = Bit(x);
-        if (((m_surface[word] | m_open[word]) & bit) == 0)
-        {
-          m_open[word] |= bit;
-          next.push_back(Pack(x, y, z));
-        }
       };
 
-      while (!front.empty())
+      using poolstl::iota_iter;
+      if (params.parallel)
       {
-        if (cancelled())
-        {
-          error = "The voxel grid build was cancelled.";
-          return false;
-        }
-
-        next.clear();
-        for (const uint64 packed : front)
-        {
-          const uint x = (uint) (packed & PackMask);
-          const uint y = (uint) ((packed >> PackBits) & PackMask);
-          const uint z = (uint) ((packed >> (2 * PackBits)) & PackMask);
-
-          if (x > 0)
-          {
-            visit(x - 1, y, z);
-          }
-          if (x + 1 < m_dims.x)
-          {
-            visit(x + 1, y, z);
-          }
-          if (y > 0)
-          {
-            visit(x, y - 1, z);
-          }
-          if (y + 1 < m_dims.y)
-          {
-            visit(x, y + 1, z);
-          }
-          if (z > 0)
-          {
-            visit(x, y, z - 1);
-          }
-          if (z + 1 < m_dims.z)
-          {
-            visit(x, y, z + 1);
-          }
-        }
-        front.swap(next);
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<uint>(0),
+                      iota_iter<uint>(layerCount),
+                      markLayer);
+      }
+      else
+      {
+        std::for_each(iota_iter<uint>(0), iota_iter<uint>(layerCount), markLayer);
       }
 
-      const uint64 total = (uint64) m_dims.x * m_dims.y * m_dims.z;
-      m_surfaceCount     = PopCount(m_surface);
-      m_openCount        = PopCount(m_open);
-
-      const uint64 empty = total - m_surfaceCount;
-      if (empty > 0 && (double) m_openCount < MinOpenFraction * (double) empty)
+      if (blockCount.load() > maxBlocks)
       {
-        // The sky is closed over the scene; every empty voxel is taken as open instead.
-        m_skyClosed         = true;
-        const uint tailBits = m_dims.x & 63u;
-        const uint64 tail   = tailBits == 0 ? ~0ull : (1ull << tailBits) - 1ull;
-        for (size_t row = 0; row < (size_t) m_dims.y * m_dims.z; ++row)
-        {
-          for (uint w = 0; w < m_rowWords; ++w)
-          {
-            const size_t word = row * m_rowWords + w;
-            const uint64 mask = w + 1 == m_rowWords ? tail : ~0ull;
-            m_open[word]      = ~m_surface[word] & mask;
-          }
-        }
-        m_openCount = empty;
-
-        TK_WRN("Probe voxels: the fill from the top of the grid reached %.1f%% of the empty space, so the sky "
-               "is taken to be closed over the scene and no voxel counts as inside geometry.",
-               100.0 * (double) PopCount(m_open) / (double) empty);
+        return false;
       }
 
-      m_interiorCount = total - m_surfaceCount - m_openCount;
-      m_seconds       = SecondsSince(startTime);
-
-      if (params.verbose)
+      m_blocks.reserve(blockCount.load());
+      const size_t layerEntries = (size_t) m_blockDims.x * m_blockDims.y;
+      for (uint layer = 0; layer < layerCount; ++layer)
       {
-        TK_LOG("Probe voxels: %ux%ux%u at %.3f (%.1f MB), %llu surface, %llu open, %llu interior; surface %.2f s, "
-               "fill %.2f s.",
-               m_dims.x,
-               m_dims.y,
-               m_dims.z,
-               m_voxelSize,
-               (double) (2 * words * sizeof(uint64)) / (1024.0 * 1024.0),
-               (unsigned long long) m_surfaceCount,
-               (unsigned long long) m_openCount,
-               (unsigned long long) m_interiorCount,
-               surfaceSeconds,
-               m_seconds - surfaceSeconds);
+        const uint offset = (uint) m_blocks.size();
+        for (size_t i = 0; i < layerEntries; ++i)
+        {
+          uint& entry = m_table[(size_t) layer * layerEntries + i];
+          if (entry >= FirstMixedBlock)
+          {
+            entry += offset;
+          }
+        }
+        m_blocks.insert(m_blocks.end(), layerBlocks[layer].begin(), layerBlocks[layer].end());
+        layerBlocks[layer] = std::vector<Block>();
       }
 
       return true;
+    }
+
+    void ProbeVoxelGrid::FloodBlock(Block& block)
+    {
+      bool changed = true;
+      while (changed)
+      {
+        changed = false;
+        for (uint z = 0; z < BlockSize; ++z)
+        {
+          const uint64 open  = block.open[z];
+          uint64 grown       = open | ((open & ~LastColumn) << 1) | ((open & ~FirstColumn) >> 1);
+          grown             |= (open << BlockSize) | (open >> BlockSize);
+          grown             |= z > 0 ? block.open[z - 1] : 0ull;
+          grown             |= z + 1 < BlockSize ? block.open[z + 1] : 0ull;
+          grown             &= ~block.surface[z];
+          if (grown != open)
+          {
+            block.open[z] = grown;
+            changed       = true;
+          }
+        }
+      }
+    }
+
+    bool ProbeVoxelGrid::FloodOpen(const Params& params)
+    {
+      constexpr int FaceCount = 6;
+      constexpr int TopFace   = 3;
+
+      // Light entering a block through a face opens what it can reach there; a block that gained open
+      // voxels is queued to pass them on. An empty block opens whole from any voxel of it.
+      std::vector<UVec3> queue;
+      const auto enter = [&](const UVec3& at, int face, uint64 light)
+      {
+        uint& entry = m_table[BlockIndex(at)];
+        if (light == 0 || entry == OpenBlock)
+        {
+          return;
+        }
+
+        if (entry == InteriorBlock)
+        {
+          entry = OpenBlock;
+          queue.push_back(at);
+          return;
+        }
+
+        Block& block        = m_blocks[entry - FirstMixedBlock];
+        const uint64 gained = light & ~ReadFace(block.surface, face) & ~ReadFace(block.open, face);
+        if (gained != 0)
+        {
+          OrFace(block.open, face, gained);
+          FloodBlock(block);
+          queue.push_back(at);
+        }
+      };
+
+      for (uint z = 0; z < m_blockDims.z; ++z)
+      {
+        for (uint x = 0; x < m_blockDims.x; ++x)
+        {
+          enter(UVec3(x, m_blockDims.y - 1, z), TopFace, ~0ull);
+        }
+      }
+
+      size_t steps = 0;
+      while (!queue.empty())
+      {
+        if (++steps % FloodCancelStep == 0 && params.cancel != nullptr && params.cancel->load())
+        {
+          return false;
+        }
+
+        const UVec3 at = queue.back();
+        queue.pop_back();
+        const uint entry = m_table[BlockIndex(at)];
+        for (int face = 0; face < FaceCount; ++face)
+        {
+          const int axis = face / 2;
+          const bool up  = (face & 1) != 0;
+          if (up ? at[axis] + 1 >= m_blockDims[axis] : at[axis] == 0)
+          {
+            continue;
+          }
+
+          UVec3 next = at;
+          next[axis] = up ? at[axis] + 1 : at[axis] - 1;
+          enter(next, face ^ 1, entry == OpenBlock ? ~0ull : ReadFace(m_blocks[entry - FirstMixedBlock].open, face));
+        }
+      }
+
+      return true;
+    }
+
+    bool ProbeVoxelGrid::IsUniformBlock(const UVec3& block, VoxelState& state) const
+    {
+      const uint entry = m_table[BlockIndex(block)];
+      state            = entry == OpenBlock ? VoxelState::Open : VoxelState::Interior;
+      return entry < FirstMixedBlock;
+    }
+
+    uint64 ProbeVoxelGrid::MemoryUsage() const
+    {
+      return (uint64) m_table.size() * sizeof(uint) + (uint64) m_blocks.size() * sizeof(Block);
     }
 
     VoxelState ProbeVoxelGrid::Classify(const Vec3& world) const
@@ -417,11 +632,122 @@ namespace ToolKit
 
     VoxelState ProbeVoxelGrid::At(uint x, uint y, uint z) const
     {
-      if (Test(m_surface, x, y, z))
+      const uint entry = m_table[BlockIndex(UVec3(x, y, z) / BlockSize)];
+      if (entry < FirstMixedBlock)
+      {
+        return entry == OpenBlock ? VoxelState::Open : VoxelState::Interior;
+      }
+
+      const Block& block = m_blocks[entry - FirstMixedBlock];
+      const uint64 bit   = 1ull << ((y % BlockSize) * BlockSize + x % BlockSize);
+      if ((block.surface[z % BlockSize] & bit) != 0)
       {
         return VoxelState::Surface;
       }
-      return Test(m_open, x, y, z) ? VoxelState::Open : VoxelState::Interior;
+      return (block.open[z % BlockSize] & bit) != 0 ? VoxelState::Open : VoxelState::Interior;
+    }
+
+    ProbeVoxelGrid::PushResult ProbeVoxelGrid::FindPush(const BakeScene& scene, const Vec3& world, float reach) const
+    {
+      PushResult result;
+      const Vec3 local = (world - m_origin) / m_voxelSize;
+      if (Empty() || reach <= 0.0f || glm::any(glm::lessThan(local, Vec3(0.0f))) ||
+          glm::any(glm::greaterThanEqual(local, Vec3(m_dims))))
+      {
+        return result;
+      }
+
+      // The block of voxels around the probe. It is wider than the reach so that open space which joins
+      // around the end of a wall or a post counts as one.
+      const int radius      = (int) glm::ceil(reach / m_voxelSize) + PushJoinVoxels;
+      const glm::ivec3 cell = glm::ivec3(local);
+      const glm::ivec3 lo   = glm::max(cell - radius, glm::ivec3(0));
+      const glm::ivec3 hi   = glm::min(cell + radius, glm::ivec3(m_dims) - 1);
+      const glm::ivec3 size = hi - lo + 1;
+      const auto indexOf    = [&](const glm::ivec3& p)
+      { return ((p.z - lo.z) * size.y + p.y - lo.y) * size.x + p.x - lo.x; };
+
+      struct Candidate
+      {
+        float distance;
+        glm::ivec3 voxel;
+      };
+
+      std::vector<Candidate> candidates;
+      for (int z = lo.z; z <= hi.z; ++z)
+      {
+        for (int y = lo.y; y <= hi.y; ++y)
+        {
+          for (int x = lo.x; x <= hi.x; ++x)
+          {
+            const float distance = glm::distance(Centre(x, y, z), world);
+            if (distance <= reach && At(x, y, z) == VoxelState::Open)
+            {
+              candidates.push_back({distance, glm::ivec3(x, y, z)});
+            }
+          }
+        }
+      }
+
+      if (candidates.empty())
+      {
+        return result;
+      }
+
+      // Stable, so probes at equal distances take the same voxel in every bake.
+      std::stable_sort(candidates.begin(),
+                       candidates.end(),
+                       [](const Candidate& a, const Candidate& b) { return a.distance < b.distance; });
+
+      const size_t sightTests = glm::min(candidates.size(), PushSightTests);
+      for (size_t i = 0; i < sightTests; ++i)
+      {
+        // Cast from the open end: a probe lying on a face starts on it and a ray may miss that hit.
+        const glm::ivec3& v = candidates[i].voxel;
+        const Vec3 centre   = Centre(v.x, v.y, v.z);
+        if (SegmentIsClear(scene, centre, world, PushFaceSlack * m_voxelSize))
+        {
+          result.kind     = PushResult::Kind::SameSide;
+          result.position = centre;
+          return result;
+        }
+      }
+
+      // Buried. Walk the open voxels of the block from the nearest candidate; one it does not reach is
+      // on another side of the geometry.
+      std::vector<uint8> reached((size_t) size.x * size.y * size.z, 0);
+      std::vector<glm::ivec3> stack  = {candidates.front().voxel};
+      reached[indexOf(stack.back())] = 1;
+      while (!stack.empty())
+      {
+        const glm::ivec3 from = stack.back();
+        stack.pop_back();
+        for (int face = 0; face < 6; ++face)
+        {
+          glm::ivec3 to  = from;
+          to[face / 2]  += (face & 1) != 0 ? 1 : -1;
+          if (glm::any(glm::lessThan(to, lo)) || glm::any(glm::greaterThan(to, hi)) || reached[indexOf(to)] != 0 ||
+              At(to.x, to.y, to.z) != VoxelState::Open)
+          {
+            continue;
+          }
+          reached[indexOf(to)] = 1;
+          stack.push_back(to);
+        }
+      }
+
+      for (const Candidate& candidate : candidates)
+      {
+        if (reached[indexOf(candidate.voxel)] == 0)
+        {
+          return result;
+        }
+      }
+
+      const glm::ivec3& nearest = candidates.front().voxel;
+      result.kind               = PushResult::Kind::Buried;
+      result.position           = Centre(nearest.x, nearest.y, nearest.z);
+      return result;
     }
 
     Vec3 ProbeVoxelGrid::Centre(uint x, uint y, uint z) const

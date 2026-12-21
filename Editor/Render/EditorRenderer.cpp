@@ -754,8 +754,8 @@ namespace ToolKit
 
     namespace
     {
-      /** Voxels per chunk edge in the voxel view: the unit it culls and sorts. */
-      constexpr uint VoxelChunkSize    = 16;
+      /** Chunks whose voxels are made together, on the worker pool, while the view fills its table. */
+      constexpr size_t VoxelChunkBatch = 512;
 
       /** Most voxels the view draws in a frame, the nearest chunks in view first. */
       constexpr size_t MaxVoxelMarkers = 300000;
@@ -821,85 +821,61 @@ namespace ToolKit
         return;
       }
 
-      // The chunks hold every voxel worth drawing once: a surface voxel with an open neighbour, and an
-      // interior voxel with a neighbour that is not interior. Both are the skins the eye reads; the
-      // voxels behind them would only cost the cap.
+      // The chunks with something to draw: the blocks a surface passes through, and the interior blocks
+      // beside one that is not all interior.
       const bool rebuilt = grid != m_voxelGrid;
       if (rebuilt)
       {
-        m_voxelGrid             = grid;
-        const UVec3 dims        = grid->Dims();
-        const UVec3 chunkDims   = (dims + UVec3(VoxelChunkSize - 1)) / VoxelChunkSize;
-        const size_t chunkCount = (size_t) chunkDims.x * chunkDims.y * chunkDims.z;
-        const float radius      = grid->VoxelSize() * VoxelMarkerScale;
+        m_voxelGrid           = grid;
+        const UVec3 dims      = grid->BlockDims();
+        const float blockEdge = grid->VoxelSize() * (float) LightProbeBake::ProbeVoxelGrid::BlockSize;
+        m_voxelChunks.clear();
 
-        m_voxelChunks.assign(chunkCount, VoxelChunk());
+        const auto isShown = [&](const UVec3& block) -> bool
+        {
+          VoxelState state = VoxelState::Open;
+          if (!grid->IsUniformBlock(block, state))
+          {
+            return true;
+          }
 
-        using poolstl::iota_iter;
-        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
-                      iota_iter<size_t>(0),
-                      iota_iter<size_t>(chunkCount),
-                      [&](size_t index)
-                      {
-                        VoxelChunk& chunk = m_voxelChunks[index];
-                        const UVec3 c(index % chunkDims.x,
-                                      (index / chunkDims.x) % chunkDims.y,
-                                      index / ((size_t) chunkDims.x * chunkDims.y));
-                        const UVec3 from = c * VoxelChunkSize;
-                        const UVec3 to   = glm::min(from + UVec3(VoxelChunkSize), dims);
+          for (int face = 0; face < 6 && state == VoxelState::Interior; ++face)
+          {
+            const int axis = face / 2;
+            const bool up  = (face & 1) != 0;
+            if (up ? block[axis] + 1 >= dims[axis] : block[axis] == 0)
+            {
+              continue;
+            }
 
-                        const auto state = [&](int x, int y, int z, VoxelState outside) -> VoxelState
-                        {
-                          if (x < 0 || y < 0 || z < 0 || x >= (int) dims.x || y >= (int) dims.y || z >= (int) dims.z)
-                          {
-                            return outside;
-                          }
-                          return grid->At((uint) x, (uint) y, (uint) z);
-                        };
+            UVec3 next           = block;
+            next[axis]           = up ? block[axis] + 1 : block[axis] - 1;
+            VoxelState nextState = VoxelState::Open;
+            if (!grid->IsUniformBlock(next, nextState) || nextState != state)
+            {
+              return true;
+            }
+          }
+          return false;
+        };
 
-                        for (uint z = from.z; z < to.z; ++z)
-                        {
-                          for (uint y = from.y; y < to.y; ++y)
-                          {
-                            for (uint x = from.x; x < to.x; ++x)
-                            {
-                              const VoxelState self = grid->At(x, y, z);
-                              if (self == VoxelState::Open)
-                              {
-                                continue;
-                              }
-
-                              const int ix = (int) x, iy = (int) y, iz = (int) z;
-                              const VoxelState around[6] = {state(ix - 1, iy, iz, self),
-                                                            state(ix + 1, iy, iz, self),
-                                                            state(ix, iy - 1, iz, self),
-                                                            state(ix, iy + 1, iz, self),
-                                                            state(ix, iy, iz - 1, self),
-                                                            state(ix, iy, iz + 1, self)};
-
-                              bool skin                  = false;
-                              for (const VoxelState neighbour : around)
-                              {
-                                skin = skin || (self == VoxelState::Surface ? neighbour == VoxelState::Open
-                                                                            : neighbour != VoxelState::Interior);
-                              }
-
-                              if (!skin)
-                              {
-                                continue;
-                              }
-
-                              const Vec3 centre       = grid->Centre(x, y, z);
-                              std::vector<Vec4>& list = self == VoxelState::Surface ? chunk.surface : chunk.interior;
-                              list.push_back(Vec4(centre, radius));
-                              list.push_back(
-                                  Vec4(self == VoxelState::Surface ? VoxelSurfaceColor : VoxelInteriorColor, 1.0f));
-                              chunk.box.UpdateBoundary(centre - Vec3(radius));
-                              chunk.box.UpdateBoundary(centre + Vec3(radius));
-                            }
-                          }
-                        }
-                      });
+        for (uint z = 0; z < dims.z; ++z)
+        {
+          for (uint y = 0; y < dims.y; ++y)
+          {
+            for (uint x = 0; x < dims.x; ++x)
+            {
+              if (isShown(UVec3(x, y, z)))
+              {
+                VoxelChunk chunk;
+                chunk.block   = UVec3(x, y, z);
+                chunk.box.min = grid->Origin() + Vec3(chunk.block) * blockEdge;
+                chunk.box.max = chunk.box.min + Vec3(blockEdge);
+                m_voxelChunks.push_back(std::move(chunk));
+              }
+            }
+          }
+        }
       }
 
       // The table is rebuilt only when the view moved enough to change what is nearest.
@@ -924,8 +900,7 @@ namespace ToolKit
       for (size_t index = 0; index < m_voxelChunks.size(); ++index)
       {
         const VoxelChunk& chunk = m_voxelChunks[index];
-        const bool any          = ((layers & 1) && !chunk.surface.empty()) || ((layers & 2) && !chunk.interior.empty());
-        if (!any || FrustumBoxIntersection(frustum, chunk.box) == IntersectResult::Outside)
+        if (FrustumBoxIntersection(frustum, chunk.box) == IntersectResult::Outside)
         {
           continue;
         }
@@ -935,22 +910,86 @@ namespace ToolKit
       }
       std::sort(visible.begin(), visible.end());
 
-      for (const auto& entry : visible)
+      // Two table entries a voxel.
+      constexpr size_t MaxEntries = MaxVoxelMarkers * 2;
+      for (size_t first = 0; first < visible.size() && samples.size() < MaxEntries; first += VoxelChunkBatch)
       {
-        const VoxelChunk& chunk = m_voxelChunks[entry.second];
-        if ((layers & 1) != 0)
-        {
-          samples.insert(samples.end(), chunk.surface.begin(), chunk.surface.end());
-        }
-        if ((layers & 2) != 0)
-        {
-          samples.insert(samples.end(), chunk.interior.begin(), chunk.interior.end());
-        }
+        const size_t last = glm::min(first + VoxelChunkBatch, visible.size());
 
-        // Two table entries a voxel.
-        if (samples.size() >= MaxVoxelMarkers * 2)
+        using poolstl::iota_iter;
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<size_t>(first),
+                      iota_iter<size_t>(last),
+                      [&](size_t index) { BuildVoxelChunk(*grid, m_voxelChunks[visible[index].second]); });
+
+        for (size_t index = first; index < last && samples.size() < MaxEntries; ++index)
         {
-          break;
+          const VoxelChunk& chunk = m_voxelChunks[visible[index].second];
+          if ((layers & 1) != 0)
+          {
+            samples.insert(samples.end(), chunk.surface.begin(), chunk.surface.end());
+          }
+          if ((layers & 2) != 0)
+          {
+            samples.insert(samples.end(), chunk.interior.begin(), chunk.interior.end());
+          }
+        }
+      }
+    }
+
+    void EditorRenderer::BuildVoxelChunk(const LightProbeBake::ProbeVoxelGrid& grid, VoxelChunk& chunk)
+    {
+      using LightProbeBake::VoxelState;
+
+      if (chunk.built)
+      {
+        return;
+      }
+      chunk.built       = true;
+
+      // A surface voxel with an open neighbour, and an interior voxel with one that is not interior: both
+      // are the skins the eye reads, the voxels behind them would only cost the cap.
+      const auto isSkin = [&](const UVec3& voxel, VoxelState self) -> bool
+      {
+        for (int face = 0; face < 6; ++face)
+        {
+          const int axis = face / 2;
+          const bool up  = (face & 1) != 0;
+          if (up ? voxel[axis] + 1 >= grid.Dims()[axis] : voxel[axis] == 0)
+          {
+            continue;
+          }
+
+          UVec3 next             = voxel;
+          next[axis]             = up ? voxel[axis] + 1 : voxel[axis] - 1;
+          const VoxelState other = grid.At(next.x, next.y, next.z);
+          if (self == VoxelState::Surface ? other == VoxelState::Open : other != VoxelState::Interior)
+          {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const float radius = grid.VoxelSize() * VoxelMarkerScale;
+      const UVec3 from   = chunk.block * LightProbeBake::ProbeVoxelGrid::BlockSize;
+      const UVec3 to     = from + UVec3(LightProbeBake::ProbeVoxelGrid::BlockSize);
+      for (uint z = from.z; z < to.z; ++z)
+      {
+        for (uint y = from.y; y < to.y; ++y)
+        {
+          for (uint x = from.x; x < to.x; ++x)
+          {
+            const VoxelState self = grid.At(x, y, z);
+            if (self == VoxelState::Open || !isSkin(UVec3(x, y, z), self))
+            {
+              continue;
+            }
+
+            std::vector<Vec4>& list = self == VoxelState::Surface ? chunk.surface : chunk.interior;
+            list.push_back(Vec4(grid.Centre(x, y, z), radius));
+            list.push_back(Vec4(self == VoxelState::Surface ? VoxelSurfaceColor : VoxelInteriorColor, 1.0f));
+          }
         }
       }
     }

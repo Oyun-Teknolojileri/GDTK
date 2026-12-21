@@ -622,6 +622,96 @@ namespace ToolKit
         }
       }
 
+      // 10b. The voxel placement's push. A probe in a solid floor comes out on top of it, one in the air
+      // beside a wall stays on its side, and one inside a wall with air on both sides is not moved.
+      {
+        std::vector<Triangle> triangles;
+        const auto addBox = [&](const Vec3& lo, const Vec3& hi)
+        {
+          for (int axis = 0; axis < 3; ++axis)
+          {
+            for (int side = 0; side < 2; ++side)
+            {
+              const int u = (axis + 1) % 3;
+              const int w = (axis + 2) % 3;
+              Vec3 corners[4];
+              for (int i = 0; i < 4; ++i)
+              {
+                corners[i][axis] = side == 0 ? lo[axis] : hi[axis];
+                corners[i][u]    = (i == 1 || i == 2) ? hi[u] : lo[u];
+                corners[i][w]    = i >= 2 ? hi[w] : lo[w];
+              }
+
+              Triangle tri;
+              tri.n0       = Vec3(0.0f);
+              tri.n0[axis] = side == 0 ? -1.0f : 1.0f;
+              tri.n1       = tri.n0;
+              tri.n2       = tri.n0;
+              tri.p0       = corners[0];
+              tri.p1       = corners[1];
+              tri.p2       = corners[2];
+              triangles.push_back(tri);
+              tri.p1 = corners[2];
+              tri.p2 = corners[3];
+              triangles.push_back(tri);
+            }
+          }
+        };
+
+        // A 2 m thick floor with its top at 0, and a 0.1 m wall standing on it at x = 0.
+        addBox(Vec3(-4.0f, -2.0f, -4.0f), Vec3(4.0f, 0.0f, 4.0f));
+        addBox(Vec3(-0.05f, 0.0f, -4.0f), Vec3(0.05f, 3.0f, 4.0f));
+
+        BakeScene scene;
+        scene.materials.push_back(SurfaceMaterial());
+        scene.SetTriangles(std::move(triangles));
+
+        ProbeVoxelGrid grid;
+        ProbeVoxelGrid::Params gridParams;
+        gridParams.boxMin   = Vec3(-4.03f, -2.03f, -4.03f);
+        gridParams.boxMax   = Vec3(4.03f, 4.0f, 4.03f);
+        gridParams.verbose  = false;
+        gridParams.parallel = false;
+        String error;
+        const bool built  = grid.Build(scene, gridParams, error);
+
+        using Kind        = ProbeVoxelGrid::PushResult::Kind;
+        const float reach = 0.5f;
+
+        const struct
+        {
+          const char* name;
+          Vec3 position;
+          Kind kind;
+          int axis;
+          float least;
+        } cases[] = {
+            {"in the floor",               Vec3(2.0f,  -0.2f, 0.3f), Kind::Buried,   1, 0.0f },
+            {"deep in the floor",          Vec3(2.0f,  -1.0f, 0.3f), Kind::None,     1, 0.0f },
+            {"in the air beside the wall", Vec3(0.07f, 1.5f,  0.3f), Kind::SameSide, 0, 0.07f},
+            {"inside the wall",            Vec3(0.01f, 1.5f,  0.3f), Kind::None,     0, 0.0f },
+        };
+
+        for (const auto& test : cases)
+        {
+          const ProbeVoxelGrid::PushResult push = grid.FindPush(scene, test.position, reach);
+          const bool placed = push.kind == Kind::None || (push.position[test.axis] > test.least &&
+                                                          grid.Classify(push.position) == VoxelState::Open &&
+                                                          glm::distance(push.position, test.position) <= reach);
+          if (!built || push.kind != test.kind || !placed)
+          {
+            printf("[selftest] FAIL: push, %s: kind %d (want %d) at %.3f %.3f %.3f\n",
+                   test.name,
+                   (int) push.kind,
+                   (int) test.kind,
+                   push.position.x,
+                   push.position.y,
+                   push.position.z);
+            failures++;
+          }
+        }
+      }
+
       // 11. The directional term. Every probe carries the same light, with a red L1 pointing down +x
       // at a quarter of the largest a non negative light can have. A face looking +x has to read
       // 1 + 2 * 0.25 of the DC term, one looking -x 1 - 2 * 0.25, and green, which has no L1, the DC
@@ -1025,6 +1115,8 @@ namespace ToolKit
       printf("                     triangle touches or in empty space the sky does not reach; rays runs the\n");
       printf("                     validity rays with relocation.\n");
       printf("  --voxel-size <m>   Edge of a placement voxel. Default 0.1, grown on a box too large for it.\n");
+      printf("  --voxel-push <c>   Furthest a probe in a wall or right beside one is moved into the open, in\n");
+      printf("                     cells. Default 0.5, 0 drops it.\n");
       printf("  --visibility <0|1> Whether the bake casts the probes' 26 direction neighbour visibility and\n");
       printf("                     --inspect / --pick weigh taps by it, as the runtime does (1, default).\n");
       printf("                     0 bakes and reads plain trilinear, to measure what it buys; a\n");
@@ -1870,6 +1962,15 @@ namespace ToolKit
           return 1;
         }
         request.leak.voxelSize = size;
+      }
+      else if (flag == "--voxel-push")
+      {
+        const char* value = next("--voxel-push");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        request.leak.voxelPush = (float) std::atof(value);
       }
       else if (flag == "--voxel-probes")
       {
