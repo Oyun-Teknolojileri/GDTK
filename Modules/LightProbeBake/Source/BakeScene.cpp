@@ -13,6 +13,7 @@
 #include "FileManager.h"
 #include "GradientSky.h"
 #include "Image.h"
+#include "Ktx2Texture.h"
 #include "Light.h"
 #include "Material.h"
 #include "MaterialComponent.h"
@@ -36,61 +37,9 @@ namespace ToolKit
       /** Lights fainter than this contribute nothing worth a shadow ray. */
       constexpr float MinLightIntensity = 1e-5f;
 
-      /**
-       * Mean colour of a texture, in the linear space the GPU samples it in.
-       *
-       * A probe can not resolve what a map paints over a surface, only the radiance that surface
-       * carries per unit area, which is the map's mean. Textures load as sRGB (FormatSRGB8_A8 is
-       * the default, and the GPU linearizes it on sample), so the mean is taken after the same
-       * conversion: a mostly black emissive map with a few bright panes would otherwise average
-       * far brighter than it renders.
-       */
-      bool AverageTextureColor(const TexturePtr& texture, Vec3& out)
+      /** Mean linear colour of 8 bit sRGB texels with the given channel count. */
+      Vec3 AverageSrgb8(const ubyte* pixels, size_t texelCount, int channels)
       {
-        if (texture == nullptr)
-        {
-          return false;
-        }
-
-        // The bake runs headless, so the pixels are asked for explicitly: a material that was
-        // never drawn has not touched its textures yet.
-        if (texture->m_image == nullptr && texture->m_imagef == nullptr &&
-            texture->m_compressedLevels.empty())
-        {
-          texture->Load();
-        }
-
-        const size_t texelCount = (size_t) texture->m_width * (size_t) texture->m_height;
-        if (texelCount == 0)
-        {
-          return false;
-        }
-
-        // A component count below three means a grey map; replicate the first channel rather than
-        // reading past the pixel.
-        const int channels = glm::max(texture->m_numChannels, 1);
-        Vec3 sum(0.0f);
-
-        if (texture->m_imagef != nullptr)
-        {
-          for (size_t i = 0; i < texelCount; ++i)
-          {
-            const float* pixel = texture->m_imagef + i * channels;
-            sum += Vec3(pixel[0],
-                        channels > 1 ? pixel[1] : pixel[0],
-                        channels > 2 ? pixel[2] : pixel[0]);
-          }
-          out = sum / (float) texelCount;
-          return true;
-        }
-
-        if (texture->m_image == nullptr)
-        {
-          // Block compressed levels have no CPU side pixels to average; the caller falls back to
-          // the material's colour, which is what an untextured material contributes anyway.
-          return false;
-        }
-
         // 8 bit sRGB to linear, once per byte value: a pow() per channel per texel is otherwise
         // the entire cost of this function on a 2k map.
         static float srgbToLinear[256];
@@ -105,16 +54,90 @@ namespace ToolKit
           tableBuilt = true;
         }
 
+        Vec3 sum(0.0f);
         for (size_t i = 0; i < texelCount; ++i)
         {
-          const ubyte* pixel = texture->m_image + i * channels;
+          const ubyte* pixel = pixels + i * channels;
           sum += Vec3(srgbToLinear[pixel[0]],
                       srgbToLinear[channels > 1 ? pixel[1] : pixel[0]],
                       srgbToLinear[channels > 2 ? pixel[2] : pixel[0]]);
         }
 
-        out = sum / (float) texelCount;
-        return true;
+        return sum / (float) texelCount;
+      }
+
+      /** Channels every 8 bit decode below is asked for, whatever the file stores. */
+      constexpr int Rgba8Channels = 4;
+
+      /**
+       * Mean colour of a texture, in the linear space the GPU samples it in.
+       *
+       * A probe can not resolve what a map paints over a surface, only the radiance that surface
+       * carries per unit area, which is the map's mean. Textures load as sRGB (FormatSRGB8_A8 is
+       * the default, and the GPU linearizes it on sample), so the mean is taken after the same
+       * conversion: a mostly black emissive map with a few bright panes would otherwise average
+       * far brighter than it renders.
+       *
+       * The pixels are decoded from the file, not taken from the texture object: Texture::Init
+       * drops the CPU side pixels once they are on the GPU while the texture stays loaded, so a
+       * map the editor already drew has nothing left to average, and a KTX2 map that went up block
+       * compressed never had pixels. Decoding the file works for every case and leaves the shared
+       * texture alone. Only the base level of a KTX2 container is used: the encoder filters its
+       * mips in sRGB space, which would bias the mean.
+       */
+      bool AverageTextureColor(const TexturePtr& texture, Vec3& out)
+      {
+        if (texture == nullptr || texture->GetFile().empty())
+        {
+          return false;
+        }
+
+        std::vector<ubyte> file;
+        if (!GetFileManager()->ReadFileBuffer(texture->GetFile(), file) || file.empty())
+        {
+          return false;
+        }
+
+        if (IsKtx2Data(file.data(), file.size()))
+        {
+          std::vector<TextureLevel> levels;
+          if (!Ktx2DecodeRgba8(file.data(), file.size(), levels) || levels.empty())
+          {
+            return false;
+          }
+
+          const TextureLevel& base = levels.front();
+          const size_t texelCount  = (size_t) base.Width * (size_t) base.Height;
+          if (texelCount == 0 || base.Data.size() < texelCount * Rgba8Channels)
+          {
+            return false;
+          }
+
+          out = AverageSrgb8(base.Data.data(), texelCount, Rgba8Channels);
+          return true;
+        }
+
+        // stb fills every texel with the requested component count; the count it reports back is
+        // the file's own and is not the stride.
+        int width          = 0;
+        int height         = 0;
+        int fileComponents = 0;
+        ubyte* pixels =
+            ImageLoadFromMemory(file.data(), (int) file.size(), &width, &height, &fileComponents, Rgba8Channels);
+        if (pixels == nullptr)
+        {
+          return false;
+        }
+
+        const size_t texelCount = (size_t) glm::max(width, 0) * (size_t) glm::max(height, 0);
+        const bool valid        = texelCount > 0;
+        if (valid)
+        {
+          out = AverageSrgb8(pixels, texelCount, Rgba8Channels);
+        }
+
+        ImageFree(pixels);
+        return valid;
       }
 
       /**
@@ -234,24 +257,33 @@ namespace ToolKit
         // mirrors that instead of adding the two. This is what makes a night city work: the lit
         // windows live in an emissive map next to a black EmissiveColor, and reading the colour
         // alone traced a city with no light in it.
-        Vec3 average;
-        if (AverageTextureColor(material->GetDiffuseTextureVal(), average))
+        // The choice is made on whether a map is assigned, as the shader makes it. Falling back to
+        // the colour when a map is there but unreadable quietly traces a value the frame never
+        // shows (a white EmissiveColor under a KTX2 emissive map washed a whole dungeon out), so
+        // that case is reported by name.
+        auto pick = [&material](const TexturePtr& texture, const Vec3& color, const char* slot) -> Vec3
         {
-          surface.albedo = average;
-        }
-        else
-        {
-          surface.albedo = material->GetColorVal();
-        }
+          if (texture == nullptr)
+          {
+            return color;
+          }
 
-        if (AverageTextureColor(material->GetEmissiveTextureVal(), average))
-        {
-          surface.emissive = average;
-        }
-        else
-        {
-          surface.emissive = material->GetEmissiveColorVal();
-        }
+          Vec3 average;
+          if (AverageTextureColor(texture, average))
+          {
+            return average;
+          }
+
+          TK_WRN("Probe bake material '%s': the %s map '%s' could not be read, its colour is used "
+                 "instead and the bake will not match the frame.",
+                 material->GetFile().c_str(),
+                 slot,
+                 texture->GetFile().c_str());
+          return color;
+        };
+
+        surface.albedo   = pick(material->GetDiffuseTextureVal(), material->GetColorVal(), "diffuse");
+        surface.emissive = pick(material->GetEmissiveTextureVal(), material->GetEmissiveColorVal(), "emissive");
 
         // The frame draws a blended material over what is behind it, so a glass facade is not a
         // wall: light goes through it in the bake too. Additive materials (a glow, a light cone)

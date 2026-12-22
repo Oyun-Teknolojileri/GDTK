@@ -1563,7 +1563,9 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   from `Color` / `EmissiveColor` otherwise, which is the same either/or `defaultFragment.shader` does.
   Reading the colours alone traced a city with no light in it: a night scene keeps its window glow in
   an emissive map next to a black `EmissiveColor`, and a textured wall keeps a white `Color` next to
-  a dark map.
+  a dark map. The mean is decoded from the map's file (KTX2 through `Ktx2DecodeRgba8`, anything else
+  through stb), never from the `Texture` object: `Texture::Init` drops the CPU pixels after upload and
+  a block compressed KTX2 never had any. A map that is assigned but unreadable is reported by name.
 
   A blended material (`Material::IsTranslucent`: glass, water, an additive glow) does not block a
   path in the tracer - the ray carries on from the hit point and the surface still emits - and the
