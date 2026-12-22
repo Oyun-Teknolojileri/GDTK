@@ -68,6 +68,14 @@ namespace ToolKit
       float voxelPushMax   = 0.5f;
 
       /**
+       * Voxels a refinement level's cell has to span. A push reaches half a cell, so against voxels as
+       * wide as the cell it finds nothing and the level loses the probes along every surface. A region
+       * whose cells are too small for the base grid gets a finer grid of its own (BuildRegion), its
+       * voxels never wider than voxelSize; zero places every level by the base grid.
+       */
+      float voxelsPerCell  = 3.0f;
+
+      /**
        * How close to a probe, in cells, a face is the one it was placed on. The neighbour visibility
        * walks past such a face, or a probe resting on a floor would hide everything level with it.
        */
@@ -124,6 +132,15 @@ namespace ToolKit
        * @return False with `error` filled when the box is empty or the build was cancelled.
        */
       bool Build(const BakeScene& scene, const Params& params, String& error);
+
+      /**
+       * Voxelizes a small box of a scene `coarse` already covers, with finer voxels. The box is too
+       * small to see the sky, so the fill starts from the space `coarse` holds open and never enters
+       * what it holds interior: a crack only the finer voxels resolve does not open a solid. Runs on the
+       * calling thread, for many regions side by side, and reports nothing.
+       * @return False with `error` filled when the box is empty or the build was cancelled.
+       */
+      bool BuildRegion(const BakeScene& scene, const Params& params, const ProbeVoxelGrid& coarse, String& error);
 
       /** State of the voxel holding a world position. Outside the grid is Open. */
       VoxelState Classify(const Vec3& world) const;
@@ -231,9 +248,16 @@ namespace ToolKit
 
       /**
        * Marks the voxels the triangles touch.
+       * @param candidates The triangles to look at, null for all of the scene's.
        * @return False when the blocks would take more than `maxBlocks`, with the marking left unfinished.
        */
-      bool MarkSurfaces(const BakeScene& scene, const Params& params, size_t maxBlocks);
+      bool MarkSurfaces(const BakeScene& scene,
+                        const Params& params,
+                        size_t maxBlocks,
+                        const UIntArray* candidates = nullptr);
+
+      /** Fills the counts of each state from the blocks. */
+      void CountStates();
 
       /** Opens the empty voxels the sky reaches from the top layer. False when it was cancelled. */
       bool FloodOpen(const Params& params);

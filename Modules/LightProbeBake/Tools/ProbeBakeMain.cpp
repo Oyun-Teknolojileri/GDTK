@@ -739,6 +739,58 @@ namespace ToolKit
           }
         }
 
+        // A finer grid over part of the scene takes over what the whole grid knows about the sky and the
+        // lights. The box covers a wall and the inside of the room, or the ground, and nothing outside.
+        const struct
+        {
+          const char* name;
+          Vec3 boxMin;
+          Vec3 boxMax;
+          Vec3 position;
+          VoxelState state;
+        } regions[] = {
+            {"beside the wall of the lit room",
+             Vec3(-5.3f, 0.3f,  -4.5f),
+             Vec3(-4.5f, 1.0f, -3.8f),
+             Vec3(-4.95f, 0.6f,   -4.0f),
+             VoxelState::Open    },
+            {"inside the wall of the lit room",
+             Vec3(-5.3f, 0.3f,  -4.5f),
+             Vec3(-4.5f, 1.0f, -3.8f),
+             Vec3(-5.05f, 0.6f,   -4.0f),
+             VoxelState::Interior},
+            {"beside the wall of the dark room",
+             Vec3(-4.9f, 0.3f,  2.5f),
+             Vec3(-4.2f, 1.0f, 3.2f),
+             Vec3(-4.6f,  0.6f,   3.0f),
+             VoxelState::Interior},
+            {"in the ground",
+             Vec3(-0.4f, -0.5f, -0.4f),
+             Vec3(0.4f,  0.3f, 0.4f),
+             Vec3(0.0f,   -0.05f, 0.0f),
+             VoxelState::Interior},
+        };
+
+        for (const auto& test : regions)
+        {
+          ProbeVoxelGrid region;
+          ProbeVoxelGrid::Params regionParams;
+          regionParams.boxMin    = test.boxMin;
+          regionParams.boxMax    = test.boxMax;
+          regionParams.voxelSize = 0.02f;
+          const bool regionBuilt = built && region.BuildRegion(scene, regionParams, grid, error);
+          const VoxelState state = region.Classify(test.position);
+          if (!regionBuilt || state != test.state)
+          {
+            printf("[selftest] FAIL: voxel region, %s: state %d (want %d)%s\n",
+                   test.name,
+                   (int) state,
+                   (int) test.state,
+                   regionBuilt ? "" : " - the region did not build");
+            failures++;
+          }
+        }
+
         if (built && grid.m_litSeeds != 2)
         {
           printf("[selftest] FAIL: lit rooms: %llu lights opened a room the sky does not reach (want 2).\n",
@@ -1201,6 +1253,9 @@ namespace ToolKit
       printf("  --voxel-size <m>   Edge of a placement voxel. Default 0.1, grown on a box too large for it.\n");
       printf("  --voxel-push <c>   Furthest a probe in a wall or right beside one is moved into the open, in\n");
       printf("                     cells. Default 0.5, 0 drops it.\n");
+      printf("  --voxels-per-cell <n>\n");
+      printf("                     Voxels a refinement level's cell spans at least; a level too fine for\n");
+      printf("                     --voxel-size gets finer ones. Default 3, 0 keeps the base grid.\n");
       printf("  --visibility <0|1> Whether the bake casts the probes' 26 direction neighbour visibility and\n");
       printf("                     --inspect / --pick weigh taps by it, as the runtime does (1, default).\n");
       printf("                     0 bakes and reads plain trilinear, to measure what it buys; a\n");
@@ -2014,6 +2069,15 @@ namespace ToolKit
           return 1;
         }
         request.placement.voxelPush = (float) std::atof(value);
+      }
+      else if (flag == "--voxels-per-cell")
+      {
+        const char* value = next("--voxels-per-cell");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        request.placement.voxelsPerCell = (float) std::atof(value);
       }
       else if (flag == "--voxel-probes")
       {

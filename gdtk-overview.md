@@ -1461,8 +1461,12 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   the lattice position, so a pushed probe's visibility is walked from there
   (`BuildPushedProbeVisibility`). Without the push a cell whose eight probes were all in or beside a
   stair read the sky. The base
-  bake's grid is handed to every refinement region (`BakeRequest::voxels`, `BakeResult::voxels`).
-  `ProbeBake --voxel-size --voxel-push` tunes it. The editor volume has `PlacementVoxelSize`, a
+  bake's grid is handed to every refinement region (`BakeRequest::voxels`, `BakeResult::voxels`). A
+  region whose cell spans fewer than `voxelsPerCell` (3) of its voxels builds a finer grid over its own
+  box (`ProbeVoxelGrid::BuildRegion`), since a push of half a cell finds nothing among voxels as wide as
+  the cell. That grid is filled from the space the base grid holds open and kept out of what it holds
+  interior. The voxel view still shows the base grid.
+  `ProbeBake --voxel-size --voxel-push --voxels-per-cell` tunes it. The editor volume has `PlacementVoxelSize`, a
   Voxelize button and a voxel view (`VisualizeVoxels` grey surface skin, `VisualizeVoxelInterior`
   red interior skin; `EditorRenderer::GatherProbeVoxels`, which makes a block's voxels when it is first drawn, `probeVoxelVisVert.shader`).
 

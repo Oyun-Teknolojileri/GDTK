@@ -677,6 +677,24 @@ namespace ToolKit
       // builds it over the probes it decides about - the drawn box and a cell around it, the probes
       // past that are neither traced nor slotted.
       ProbeVoxelGridPtr voxels = request.voxels;
+
+      // World bounds of a box given in the volume's space.
+      const auto voxelBox      = [&](const Vec3& localMin, const Vec3& localMax, ProbeVoxelGrid::Params& params)
+      {
+        params.boxMin = Vec3(FLT_MAX);
+        params.boxMax = Vec3(-FLT_MAX);
+        for (int corner = 0; corner < 8; ++corner)
+        {
+          const Vec3 local((corner & 1) ? localMax.x : localMin.x,
+                           (corner & 2) ? localMax.y : localMin.y,
+                           (corner & 4) ? localMax.z : localMin.z);
+          const Vec3 world = Vec3(request.volumeTransform * Vec4(local, 1.0f));
+          params.boxMin    = glm::min(params.boxMin, world);
+          params.boxMax    = glm::max(params.boxMax, world);
+        }
+        params.cancel = request.cancel;
+      };
+
       if (voxels == nullptr)
       {
         Vec3 localMin = request.boxMin;
@@ -688,19 +706,8 @@ namespace ToolKit
         }
 
         ProbeVoxelGrid::Params voxelParams;
-        voxelParams.boxMin = Vec3(FLT_MAX);
-        voxelParams.boxMax = Vec3(-FLT_MAX);
-        for (int corner = 0; corner < 8; ++corner)
-        {
-          const Vec3 local((corner & 1) ? localMax.x : localMin.x,
-                           (corner & 2) ? localMax.y : localMin.y,
-                           (corner & 4) ? localMax.z : localMin.z);
-          const Vec3 world   = Vec3(request.volumeTransform * Vec4(local, 1.0f));
-          voxelParams.boxMin = glm::min(voxelParams.boxMin, world);
-          voxelParams.boxMax = glm::max(voxelParams.boxMax, world);
-        }
+        voxelBox(localMin, localMax, voxelParams);
         voxelParams.voxelSize = request.placement.voxelSize;
-        voxelParams.cancel    = request.cancel;
         voxelParams.verbose   = request.verbose;
 
         auto grid             = std::make_shared<ProbeVoxelGrid>();
@@ -709,6 +716,23 @@ namespace ToolKit
           return false;
         }
         voxels = grid;
+      }
+      else if (request.placement.voxelsPerCell > 0.0f)
+      {
+        // A refinement region. A cell around it is voxelized too: the visibility of a pushed probe asks
+        // about the points on its way to the next one.
+        ProbeVoxelGrid::Params voxelParams;
+        voxelParams.voxelSize = glm::min(request.placement.voxelSize, smallestCell / request.placement.voxelsPerCell);
+        if (voxelParams.voxelSize < voxels->VoxelSize())
+        {
+          voxelBox(request.boxMin - cellSize, request.boxMax + cellSize, voxelParams);
+          auto grid = std::make_shared<ProbeVoxelGrid>();
+          if (!grid->BuildRegion(scene, voxelParams, *voxels, result.error))
+          {
+            return false;
+          }
+          voxels = grid;
+        }
       }
       result.voxels     = voxels;
 

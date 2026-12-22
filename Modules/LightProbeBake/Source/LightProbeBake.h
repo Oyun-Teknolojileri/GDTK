@@ -125,7 +125,8 @@ namespace ToolKit
 
       /**
        * The placement voxel grid, shared by many traces of one snapshot: the refinement hands every
-       * region the grid the base bake built. Null builds one over the box.
+       * region the grid the base bake built. Null builds one over the box. A bake with cells too small
+       * for this one builds a finer grid over its box from it (ProbePlacementParams::voxelsPerCell).
        */
       ProbeVoxelGridPtr voxels   = nullptr;
 
@@ -160,14 +161,14 @@ namespace ToolKit
 
       String error;
       /** Probes the trace actually sampled. */
-      uint validProbes         = 0;
+      uint validProbes           = 0;
       /** Probes left at zero: the way to the neighbour they would copy crosses geometry, or the
        *  grid holds no traced probe at all. The pool records them as uncovered probes. */
-      uint invalidProbes       = 0;
+      uint invalidProbes         = 0;
       /** Probes the bake skipped - inside geometry, or outside the drawn box - that took the
        *  coefficients of a traced neighbour they can see. They keep a validity mask of zero, the
        *  mask records what was traced, and the brick pool keeps them as covered fill probes. */
-      uint filledProbes        = 0;
+      uint filledProbes          = 0;
       /**
        * Probes the voxel placement measured from the nearest open voxel instead of their lattice
        * position, which stood in or right beside geometry.
@@ -180,10 +181,10 @@ namespace ToolKit
       uint droppedSurfaceProbes  = 0;
       uint droppedInteriorProbes = 0;
       /** The placement grid the trace used. */
-      ProbeVoxelGridPtr voxels = nullptr;
-      double seconds           = 0.0;
+      ProbeVoxelGridPtr voxels   = nullptr;
+      double seconds             = 0.0;
       /** What traced the paths: the GPU's GL_RENDERER string, or "CPU". */
-      String device            = "CPU";
+      String device              = "CPU";
     };
 
     /**

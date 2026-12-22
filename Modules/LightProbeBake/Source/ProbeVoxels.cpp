@@ -308,7 +308,7 @@ namespace ToolKit
       }
 
       // One layer of air over all of it, for the seeds.
-      boxMax.y           += params.voxelSize;
+      boxMax.y                += params.voxelSize;
 
       const Vec3 size          = boxMax - params.boxMin;
       const size_t maxEntries  = (size_t) (params.maxBytes / 2 / sizeof(uint));
@@ -359,21 +359,9 @@ namespace ToolKit
         return false;
       }
 
-      constexpr uint64 BlockVoxels = (uint64) BlockSize * BlockSize * BlockSize;
-      const auto countStates       = [&]()
-      {
-        m_openCount    = BlockVoxels * (uint64) std::count(m_table.begin(), m_table.end(), OpenBlock);
-        m_surfaceCount = 0;
-        for (const Block& block : m_blocks)
-        {
-          m_openCount    += PopCount(block.open);
-          m_surfaceCount += PopCount(block.surface);
-        }
-      };
-      countStates();
+      CountStates();
 
-      const uint64 total = BlockVoxels * (uint64) m_table.size();
-      const uint64 empty = total - m_surfaceCount;
+      const uint64 empty = m_openCount + m_interiorCount;
       if (empty > 0 && (double) m_openCount < MinOpenFraction * (double) empty)
       {
         // The sky is closed over the scene; every empty voxel is taken as open instead.
@@ -387,15 +375,14 @@ namespace ToolKit
             block.open[z] = ~block.surface[z];
           }
         }
-        countStates();
+        CountStates();
 
         TK_WRN("Probe voxels: the fill from the top of the grid reached %.1f%% of the empty space, so the sky "
                "is taken to be closed over the scene and no voxel counts as inside geometry.",
                reached);
       }
 
-      m_interiorCount = total - m_surfaceCount - m_openCount;
-      m_seconds       = SecondsSince(startTime);
+      m_seconds = SecondsSince(startTime);
 
       if (params.verbose)
       {
@@ -419,7 +406,188 @@ namespace ToolKit
       return true;
     }
 
-    bool ProbeVoxelGrid::MarkSurfaces(const BakeScene& scene, const Params& params, size_t maxBlocks)
+    void ProbeVoxelGrid::CountStates()
+    {
+      constexpr uint64 BlockVoxels = (uint64) BlockSize * BlockSize * BlockSize;
+
+      m_openCount                  = BlockVoxels * (uint64) std::count(m_table.begin(), m_table.end(), OpenBlock);
+      m_surfaceCount               = 0;
+      for (const Block& block : m_blocks)
+      {
+        m_openCount    += PopCount(block.open);
+        m_surfaceCount += PopCount(block.surface);
+      }
+      m_interiorCount = BlockVoxels * (uint64) m_table.size() - m_surfaceCount - m_openCount;
+    }
+
+    bool ProbeVoxelGrid::BuildRegion(const BakeScene& scene,
+                                     const Params& params,
+                                     const ProbeVoxelGrid& coarse,
+                                     String& error)
+    {
+      const auto startTime = std::chrono::steady_clock::now();
+
+      *this                = ProbeVoxelGrid {};
+
+      if (glm::any(glm::lessThanEqual(params.boxMax - params.boxMin, Vec3(0.0f))) || params.voxelSize <= 0.0f)
+      {
+        error = "The voxel region has an empty box or voxel size.";
+        return false;
+      }
+
+      // The voxels a push looks at around a probe on the edge of the box.
+      const Vec3 margin       = Vec3(params.voxelSize * (float) (PushJoinVoxels + 1));
+      const Vec3 size         = params.boxMax - params.boxMin + margin * 2.0f;
+      const Vec3 dims         = glm::ceil(size / params.voxelSize);
+      const double tableBytes = (double) dims.x * dims.y * dims.z / (double) (BlockSize * BlockSize * BlockSize) *
+                                (double) (sizeof(Block) + sizeof(uint));
+      if (glm::any(glm::greaterThan(dims, Vec3((float) MaxGridDim))) || tableBytes > (double) params.maxBytes)
+      {
+        error = "The voxel region is too large for its voxel size.";
+        return false;
+      }
+
+      m_origin    = params.boxMin - margin;
+      m_voxelSize = params.voxelSize;
+      m_blockDims = (UVec3(dims) + UVec3(BlockSize - 1)) / BlockSize;
+      m_dims      = m_blockDims * BlockSize;
+
+      UIntArray candidates;
+      const Vec3 slack = Vec3(m_voxelSize);
+      scene.bvh.TrianglesInBox(m_origin - slack, m_origin + Vec3(m_dims) * m_voxelSize + slack, candidates);
+
+      Params serial   = params;
+      serial.parallel = false;
+      if (!MarkSurfaces(scene, serial, m_table.max_size(), &candidates) ||
+          (params.cancel != nullptr && params.cancel->load()))
+      {
+        error = "The voxel region build was cancelled.";
+        return false;
+      }
+
+      // The coarse voxel each layer of voxel centres falls in, per axis; -1 outside the coarse grid.
+      std::vector<int> coarseOf[3];
+      for (int axis = 0; axis < 3; ++axis)
+      {
+        coarseOf[axis].resize(m_dims[axis]);
+        for (uint i = 0; i < m_dims[axis]; ++i)
+        {
+          const float world = m_origin[axis] + ((float) i + 0.5f) * m_voxelSize;
+          const int at      = (int) glm::floor((world - coarse.m_origin[axis]) / coarse.m_voxelSize);
+          coarseOf[axis][i] = at >= 0 && at < (int) coarse.m_dims[axis] ? at : -1;
+        }
+      }
+
+      // Space past the coarse grid is unknown: the fill may enter it but does not start there.
+      const auto coarseAt = [&](uint x, uint y, uint z) -> VoxelState
+      {
+        const int cx = coarseOf[0][x];
+        const int cy = coarseOf[1][y];
+        const int cz = coarseOf[2][z];
+        return cx < 0 || cy < 0 || cz < 0 ? VoxelState::Surface : coarse.At((uint) cx, (uint) cy, (uint) cz);
+      };
+
+      // What the coarse grid holds interior is marked as surface while the fill runs, which walls it off.
+      struct Barrier
+      {
+        size_t block;
+        uint64 words[BlockSize];
+      };
+
+      std::vector<Barrier> barriers;
+      std::vector<UVec3> queue;
+      for (uint bz = 0; bz < m_blockDims.z; ++bz)
+      {
+        for (uint by = 0; by < m_blockDims.y; ++by)
+        {
+          for (uint bx = 0; bx < m_blockDims.x; ++bx)
+          {
+            const UVec3 at             = UVec3(bx, by, bz);
+            const UVec3 first          = at * BlockSize;
+            uint64 open[BlockSize]     = {};
+            uint64 interior[BlockSize] = {};
+            for (uint z = 0; z < BlockSize; ++z)
+            {
+              for (uint y = 0; y < BlockSize; ++y)
+              {
+                for (uint x = 0; x < BlockSize; ++x)
+                {
+                  const VoxelState state  = coarseAt(first.x + x, first.y + y, first.z + z);
+                  const uint64 bit        = 1ull << (y * BlockSize + x);
+                  open[z]                |= state == VoxelState::Open ? bit : 0ull;
+                  interior[z]            |= state == VoxelState::Interior ? bit : 0ull;
+                }
+              }
+            }
+
+            uint& entry           = m_table[BlockIndex(at)];
+            const bool anyOpen    = PopCount(open) > 0;
+            const bool anyBarrier = PopCount(interior) > 0;
+            if (entry == InteriorBlock)
+            {
+              if (!anyBarrier)
+              {
+                // Empty through and through: any open voxel opens all of it.
+                if (anyOpen)
+                {
+                  entry = OpenBlock;
+                  queue.push_back(at);
+                }
+                continue;
+              }
+
+              entry = (uint) m_blocks.size() + FirstMixedBlock;
+              m_blocks.emplace_back();
+            }
+
+            const size_t blockIndex = entry - FirstMixedBlock;
+            Block& block            = m_blocks[blockIndex];
+            Barrier barrier         = {blockIndex, {}};
+            for (uint z = 0; z < BlockSize; ++z)
+            {
+              barrier.words[z]  = interior[z] & ~block.surface[z];
+              block.surface[z] |= barrier.words[z];
+              block.open[z]     = open[z] & ~block.surface[z];
+            }
+
+            if (anyBarrier)
+            {
+              barriers.push_back(barrier);
+            }
+
+            if (anyOpen)
+            {
+              FloodBlock(block);
+              queue.push_back(at);
+            }
+          }
+        }
+      }
+
+      if (!Spread(queue, params))
+      {
+        error = "The voxel region build was cancelled.";
+        return false;
+      }
+
+      for (const Barrier& barrier : barriers)
+      {
+        for (uint z = 0; z < BlockSize; ++z)
+        {
+          m_blocks[barrier.block].surface[z] &= ~barrier.words[z];
+        }
+      }
+
+      CountStates();
+      m_skyClosed = coarse.m_skyClosed;
+      m_seconds   = SecondsSince(startTime);
+      return true;
+    }
+
+    bool ProbeVoxelGrid::MarkSurfaces(const BakeScene& scene,
+                                      const Params& params,
+                                      size_t maxBlocks,
+                                      const UIntArray* candidates)
     {
       m_blocks.clear();
       m_table.assign((size_t) m_blockDims.x * m_blockDims.y * m_blockDims.z, InteriorBlock);
@@ -431,8 +599,10 @@ namespace ToolKit
       const float blockEdge = voxel * (float) BlockSize;
       const Vec3 gridMax    = m_origin + Vec3(m_dims) * voxel;
       std::vector<std::vector<uint>> layers(layerCount);
-      for (size_t index = 0; index < scene.triangles.size(); ++index)
+      const size_t triangleCount = candidates != nullptr ? candidates->size() : scene.triangles.size();
+      for (size_t i = 0; i < triangleCount; ++i)
       {
+        const size_t index  = candidates != nullptr ? (*candidates)[i] : i;
         const Triangle& tri = scene.triangles[index];
         if (tri.material < scene.materialsPassingLight.size() && scene.materialsPassingLight[tri.material] != 0)
         {
