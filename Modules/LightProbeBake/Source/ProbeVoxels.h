@@ -12,9 +12,9 @@
  *
  * A voxel occupancy grid of the bake snapshot, for deciding where a probe may stand.
  *
- * The ray test in ProbeValidity.h asks every probe on its own what it sees, through thresholds on a
- * sample of rays; a probe in the middle of a rock or under the terrain sees open space all around and
- * passes. The grid answers the same question once for the whole volume and the same way every time:
+ * Asking every probe on its own what it sees, through thresholds on a sample of rays, passes a probe
+ * in the middle of a rock or under the terrain: it sees open space all around. The grid answers the
+ * question once for the whole volume and the same way every time:
  *
  *  - Surface: a voxel a triangle touches. Conservative, so a wall thinner than a voxel still fills
  *    the voxels it passes through, and a gap narrower than one is closed.
@@ -46,6 +46,33 @@ namespace ToolKit
 {
   namespace LightProbeBake
   {
+
+    /**
+     * How the bake places its probes, with the values a bake uses unless it is told otherwise.
+     */
+    struct ProbePlacementParams
+    {
+      /**
+       * Edge of a placement voxel, in world units: no probe is measured in a voxel a triangle touches,
+       * so it is also the margin a probe keeps from a surface, up to a voxel diagonal. Grown on a box
+       * that would need too many of them, which widens that margin.
+       */
+      float voxelSize      = 0.1f;
+
+      /**
+       * How far from its lattice position a probe the grid rejects may be measured, in cells; zero drops
+       * it. Half a cell is where the next lattice position is as near. voxelPushMax bounds it in world
+       * units, since light half a coarse cell away says nothing about the lattice position.
+       */
+      float voxelPush      = 0.5f;
+      float voxelPushMax   = 0.5f;
+
+      /**
+       * How close to a probe, in cells, a face is the one it was placed on. The neighbour visibility
+       * walks past such a face, or a probe resting on a floor would hide everything level with it.
+       */
+      float surfaceContact = 0.05f;
+    };
 
     /**
      * True when no surface stands between two points. Surfaces light passes through do not count, nor

@@ -557,7 +557,6 @@ namespace ToolKit
                 showEditorRow(&editorVolume->ParamVisualizeProbeSize());
 
                 // Probe placement by voxels, and the view of the grid it uses.
-                showEditorRow(&editorVolume->ParamVoxelPlacement());
                 showEditorRow(&editorVolume->ParamVisualizeVoxels());
                 showEditorRow(&editorVolume->ParamVisualizeVoxelInterior());
                 showEditorRow(&editorVolume->ParamPlacementVoxelSize());

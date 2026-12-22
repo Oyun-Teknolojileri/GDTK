@@ -148,7 +148,8 @@ namespace ToolKit
                                         "VisualiseDensity",
                                         "VisualiseProbeDensity",
                                         "VisualiseVoxels",
-                                        "VisualiseVoxelInterior"};
+                                        "VisualiseVoxelInterior",
+                                        "VoxelPlacement"};
 
     for (int i = (int) block.m_variants.size() - 1; i >= 0; --i)
     {

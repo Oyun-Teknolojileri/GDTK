@@ -24,7 +24,6 @@
 #include "Logger.h"
 #include "PathTracer.h"
 #include "ProbeRefine.h"
-#include "ProbeValidity.h"
 #include "RenderSystem.h"
 #include "Scene.h"
 #include "Sh.h"
@@ -532,97 +531,7 @@ namespace ToolKit
         }
       }
 
-      // 10. A lattice point lying on a face is on the surface, not inside the solid behind it: it is
-      // moved out to the side the face looks at and kept, not dropped as buried. A point a quarter
-      // of a cell inside still crosses the face on its way out and stays buried. A 1.2 x 3 x 1.2
-      // box on a 0.4 grid puts lattice points exactly on its faces - Lucy's pillars.
-      {
-        const Vec3 lo(0.0f, 0.0f, 0.0f);
-        const Vec3 hi(1.2f, 3.0f, 1.2f);
-        std::vector<Triangle> triangles;
-        const auto addQuad = [&](const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, const Vec3& n)
-        {
-          Triangle t;
-          t.p0 = a;
-          t.p1 = b;
-          t.p2 = c;
-          t.n0 = t.n1 = t.n2 = n;
-          triangles.push_back(t);
-          t.p1 = c;
-          t.p2 = d;
-          triangles.push_back(t);
-        };
-
-        addQuad(Vec3(hi.x, lo.y, lo.z),
-                Vec3(hi.x, hi.y, lo.z),
-                Vec3(hi.x, hi.y, hi.z),
-                Vec3(hi.x, lo.y, hi.z),
-                Vec3(1, 0, 0));
-        addQuad(Vec3(lo.x, lo.y, lo.z),
-                Vec3(lo.x, lo.y, hi.z),
-                Vec3(lo.x, hi.y, hi.z),
-                Vec3(lo.x, hi.y, lo.z),
-                Vec3(-1, 0, 0));
-        addQuad(Vec3(lo.x, hi.y, lo.z),
-                Vec3(lo.x, hi.y, hi.z),
-                Vec3(hi.x, hi.y, hi.z),
-                Vec3(hi.x, hi.y, lo.z),
-                Vec3(0, 1, 0));
-        addQuad(Vec3(lo.x, lo.y, lo.z),
-                Vec3(hi.x, lo.y, lo.z),
-                Vec3(hi.x, lo.y, hi.z),
-                Vec3(lo.x, lo.y, hi.z),
-                Vec3(0, -1, 0));
-        addQuad(Vec3(lo.x, lo.y, hi.z),
-                Vec3(hi.x, lo.y, hi.z),
-                Vec3(hi.x, hi.y, hi.z),
-                Vec3(lo.x, hi.y, hi.z),
-                Vec3(0, 0, 1));
-        addQuad(Vec3(lo.x, lo.y, lo.z),
-                Vec3(lo.x, hi.y, lo.z),
-                Vec3(hi.x, hi.y, lo.z),
-                Vec3(hi.x, lo.y, lo.z),
-                Vec3(0, 0, -1));
-
-        BakeScene scene;
-        scene.materials.push_back(SurfaceMaterial());
-        scene.SetTriangles(std::move(triangles));
-
-        const float cell = 0.4f;
-        const ProbeLeakParams params;
-
-        const struct
-        {
-          const char* name;
-          Vec3 position;
-          bool buried;
-        } cases[] = {
-            {"on the face",            Vec3(1.2f,           1.5f, 0.6f), false},
-            {"a hair inside the face", Vec3(1.2f - 1.0e-4f, 1.5f, 0.6f), false},
-            {"a quarter cell inside",  Vec3(1.1f,           1.5f, 0.6f), true },
-        };
-
-        for (const auto& test : cases)
-        {
-          const ProbePlacementResult placed = PlaceProbe(scene, test.position, params, cell);
-          const bool kept                   = placed.placement == ProbePlacement::Relocated && !placed.latticeBuried;
-          const bool ok                     = test.buried ? placed.latticeBuried : kept;
-          printf("[selftest] surface contact, %s: placement %d, buried %d, moved to %.3f %.3f %.3f\n",
-                 test.name,
-                 (int) placed.placement,
-                 placed.latticeBuried ? 1 : 0,
-                 placed.position.x,
-                 placed.position.y,
-                 placed.position.z);
-          if (!ok)
-          {
-            printf("[selftest] FAIL: %s should %sbe dropped as buried.\n", test.name, test.buried ? "" : "not ");
-            failures++;
-          }
-        }
-      }
-
-      // 10b. The voxel placement's push. A probe in a solid floor comes out on top of it, one in the air
+      // 10. The voxel placement's push. A probe in a solid floor comes out on top of it, one in the air
       // beside a wall stays on its side, and one inside a wall with air on both sides is not moved.
       {
         std::vector<Triangle> triangles;
@@ -712,7 +621,7 @@ namespace ToolKit
         }
       }
 
-      // 10c. Closed rooms. The sky does not reach into any of them; one with a point light in it and one
+      // 10b. Closed rooms. The sky does not reach into any of them; one with a point light in it and one
       // lit by an emissive panel on its ceiling are open, one with no light stays interior, and so does a
       // solid block whose faces glow outwards, a building with lit windows, and the ground its glowing base
       // lies on.
@@ -1260,10 +1169,6 @@ namespace ToolKit
       printf("  --bounces <n>      Surface bounces per path. Default 4.\n");
       printf("  --box <minx,miny,minz,maxx,maxy,maxz>\n");
       printf("                     World space volume box. Default: the scene bounds, padded.\n");
-      printf("  --placement <voxels|rays>\n");
-      printf("                     How the probes are placed. voxels (default) drops a probe in a voxel a\n");
-      printf("                     triangle touches or in empty space the sky does not reach; rays runs the\n");
-      printf("                     validity rays with relocation.\n");
       printf("  --voxel-size <m>   Edge of a placement voxel. Default 0.1, grown on a box too large for it.\n");
       printf("  --voxel-push <c>   Furthest a probe in a wall or right beside one is moved into the open, in\n");
       printf("                     cells. Default 0.5, 0 drops it.\n");
@@ -1279,9 +1184,6 @@ namespace ToolKit
       printf("                     Cast a ray into the scene instead of baking and print the surface it hits:\n");
       printf("                     point and geometric normal. With --inspect, inspect the pool there too.\n");
       printf("                     Needs --root and --scene, not --out. May repeat.\n");
-      printf("  --place <x,y,z,cell>\n");
-      printf("                     Run the bake's probe placement at a lattice position for a cell size and\n");
-      printf("                     print the verdict. Needs --root and --scene. May repeat.\n");
       printf("  --level-seams <file>\n");
       printf("                     Read a baked .pbs and report how much the light steps across the faces of\n");
       printf("                     its level bricks.\n");
@@ -1744,9 +1646,6 @@ namespace ToolKit
     StringArray whereNames;
     std::vector<std::pair<Vec3, Vec3>> picks;
 
-    /** --place: lattice positions to run the bake's probe placement on, x,y,z,cell each. */
-    std::vector<std::pair<Vec3, float>> placements;
-
     /** Probe spacing to bake at; zero keeps --res. */
     float spacing = 0.0f;
 
@@ -2062,29 +1961,6 @@ namespace ToolKit
         }
         g_inspectDirectional = glm::clamp((float) std::atof(value), 0.0f, 1.0f);
       }
-      else if (flag == "--placement")
-      {
-        const char* value = next("--placement");
-        if (value == nullptr)
-        {
-          return 1;
-        }
-
-        const String mode = value;
-        if (mode == "voxels")
-        {
-          request.leak.placement = LightProbeBake::ProbePlacementMode::Voxels;
-        }
-        else if (mode == "rays")
-        {
-          request.leak.placement = LightProbeBake::ProbePlacementMode::Rays;
-        }
-        else
-        {
-          printf("--placement takes voxels or rays.\n");
-          return 1;
-        }
-      }
       else if (flag == "--voxel-size")
       {
         const char* value = next("--voxel-size");
@@ -2099,7 +1975,7 @@ namespace ToolKit
           printf("--voxel-size takes a positive size in world units.\n");
           return 1;
         }
-        request.leak.voxelSize = size;
+        request.placement.voxelSize = size;
       }
       else if (flag == "--voxel-push")
       {
@@ -2108,7 +1984,7 @@ namespace ToolKit
         {
           return 1;
         }
-        request.leak.voxelPush = (float) std::atof(value);
+        request.placement.voxelPush = (float) std::atof(value);
       }
       else if (flag == "--voxel-probes")
       {
@@ -2193,19 +2069,6 @@ namespace ToolKit
           return 1;
         }
         picks.push_back({origin, glm::normalize(direction)});
-      }
-      else if (flag == "--place")
-      {
-        const char* value = next("--place");
-        Vec3 position(0.0f);
-        float cell = 0.0f;
-        if (value == nullptr || std::sscanf(value, "%f,%f,%f,%f", &position.x, &position.y, &position.z, &cell) != 4 ||
-            cell <= 0.0f)
-        {
-          printf("--place expects x,y,z,cell with a positive cell.\n");
-          return 1;
-        }
-        placements.push_back({position, cell});
       }
       else if (flag == "--where")
       {
@@ -2319,7 +2182,7 @@ namespace ToolKit
       return MeasureLevelSeams(pool);
     }
 
-    if (!inspectFile.empty() && picks.empty() && placements.empty() && voxelProbes.empty())
+    if (!inspectFile.empty() && picks.empty() && voxelProbes.empty())
     {
       ProbeBrickPool pool;
       if (!LoadProbeBrickPool(inspectFile, pool))
@@ -2425,8 +2288,7 @@ namespace ToolKit
     }
 
     if (resourceRoot.empty() || sceneFile.empty() ||
-        (outFile.empty() && lightmapFile.empty() && picks.empty() && placements.empty() && whereNames.empty() &&
-         voxelProbes.empty()))
+        (outFile.empty() && lightmapFile.empty() && picks.empty() && whereNames.empty() && voxelProbes.empty()))
     {
       PrintUsage();
       return 1;
@@ -2557,51 +2419,6 @@ namespace ToolKit
         }
       }
 
-      if (placements.empty())
-      {
-        return 0;
-      }
-    }
-
-    if (!placements.empty())
-    {
-      LightProbeBake::BakeScene bakeScene;
-      String error;
-      if (!LightProbeBake::BuildBakeScene(scene.get(), bakeScene, error))
-      {
-        printf("The scene does not flatten: %s\n", error.c_str());
-        return 1;
-      }
-
-      const LightProbeBake::ProbeLeakParams leak;
-      for (const std::pair<Vec3, float>& placement : placements)
-      {
-        const LightProbeBake::ProbePlacementResult placed =
-            LightProbeBake::PlaceProbe(bakeScene, placement.first, leak, placement.second);
-        const LightProbeBake::ProbeValidity& validity = placed.validity;
-        const char* verdict = placed.placement == LightProbeBake::ProbePlacement::Valid       ? "valid"
-                              : placed.placement == LightProbeBake::ProbePlacement::Relocated ? "relocated"
-                                                                                              : "invalid";
-        printf("Place (%.3f %.3f %.3f) cell %.3f: %s%s, moved %.3f in %d moves to (%.3f %.3f %.3f). Validity there: "
-               "back face ratio %.2f, enclosed %d, nearest front %.3f, nearest back %.3f, open %.2f.\n",
-               placement.first.x,
-               placement.first.y,
-               placement.first.z,
-               placement.second,
-               verdict,
-               placed.latticeBuried ? " (lattice buried, dropped)" : "",
-               glm::length(placed.offset),
-               placed.moves,
-               placed.position.x,
-               placed.position.y,
-               placed.position.z,
-               validity.backfaceRatio,
-               validity.enclosed ? 1 : 0,
-               validity.nearestFrontDistance,
-               validity.nearestBackfaceDistance,
-               validity.openFraction);
-      }
-
       return 0;
     }
 
@@ -2628,7 +2445,7 @@ namespace ToolKit
       LightProbeBake::ProbeVoxelGrid::Params params;
       params.boxMin    = voxelBoxMin;
       params.boxMax    = voxelBoxMax;
-      params.voxelSize = request.leak.voxelSize;
+      params.voxelSize = request.placement.voxelSize;
       if (!grid.Build(bakeScene, params, error))
       {
         printf("Voxel grid: %s\n", error.c_str());

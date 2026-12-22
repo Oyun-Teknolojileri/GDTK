@@ -19,7 +19,7 @@ Modules/LightProbeBake/
     GpuPathTracer.h/.cpp    the same transport in a compute shader, OpenGL 4.3 device
     GpuVulkan.cpp           Vulkan device of the GPU tracer
     GpuTraceDevice.h        the per API device interface
-    ProbeValidity.h/.cpp    which probe positions can measure light (no probes in walls)
+    ProbeVoxels.h/.cpp      voxel grid the probes are placed by (no probes in walls)
     ProbeRefine.h/.cpp      where the volume needs a finer lattice (varying density levels)
     Sh.h                    real spherical harmonics, L1 / L2, in the shader's basis order
   Shaders/GpuTrace.comp     GPU tracer kernels, one GLSL source for both APIs

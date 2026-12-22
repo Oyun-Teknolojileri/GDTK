@@ -17,7 +17,6 @@
 
 #include "BakeScene.h"
 #include "ProbeBrickPool.h"
-#include "ProbeValidity.h"
 #include "ProbeVolume.h"
 #include "ProbeVoxels.h"
 
@@ -93,14 +92,8 @@ namespace ToolKit
        */
       ProbeVolumeQuality quality = ProbeVolumeQuality::L1;
 
-      /**
-       * Tuning of the leak fix: probe validity, relocation and the fill.
-       *
-       * One struct for all three so a bake can be retuned from one place - see ProbeValidity.h for
-       * what each field does. The defaults are the values a bake runs with, and they are what a
-       * caller that leaves this alone gets.
-       */
-      ProbeLeakParams leak;
+      /** How the probes are placed by the voxel grid; see ProbeVoxels.h. */
+      ProbePlacementParams placement;
 
       /**
        * Whether the bake casts the 26 direction neighbour visibility the shader weighs its taps with
@@ -132,8 +125,7 @@ namespace ToolKit
 
       /**
        * The placement voxel grid, shared by many traces of one snapshot: the refinement hands every
-       * region the grid the base bake built. Null builds one over the box when leak.placement asks for
-       * voxels.
+       * region the grid the base bake built. Null builds one over the box.
        */
       ProbeVoxelGridPtr voxels   = nullptr;
 
@@ -177,42 +169,17 @@ namespace ToolKit
        *  mask records what was traced, and the brick pool keeps them as covered fill probes. */
       uint filledProbes        = 0;
       /**
-       * Probes the validity test rejected at their lattice position: buried in geometry (most of
-       * the sphere is the back of a surface) or closer to a front face than minFrontDistance. They
-       * are not traced there, and what the bake does with them next decides whether they end up
-       * relocated, filled or left at zero.
-       *
-       * Reported separately from invalidProbes, which counts the ones a bake could not fix.
+       * Probes the voxel placement measured from the nearest open voxel instead of their lattice
+       * position, which stood in or right beside geometry.
        */
-      uint badProbes           = 0;
+      uint pushedProbes          = 0;
       /**
-       * Of badProbes, the ones the bake moved to a position light can be measured at. Their
-       * coefficients come from that position while they occupy their lattice texel.
+       * Probes the voxel placement dropped, with no open voxel to push them to: in a voxel a triangle
+       * touches, and in empty space no light reaches. They hold no value and the runtime drops them.
        */
-      uint relocatedProbes     = 0;
-      /**
-       * Of badProbes, the ones no move within maxRelocation could fix. Nothing is traced for them and
-       * they are not copied over either, so they hold zero and are recorded as walled off: the
-       * runtime drops them through the coverage layer instead of reading them as black.
-       */
-      uint stillInvalidProbes  = 0;
-      /**
-       * Of badProbes, the ones a move could relocate but whose LATTICE cell is still inside geometry
-       * - a solid thinner than a cell, which a probe can only leave by crossing to its far side.
-       *
-       * The relocated measurement belongs to that far side, so it is not written into the near
-       * side's cell: the probe holds nothing and the runtime drops it, exactly as for
-       * stillInvalidProbes. Kept as its own count because the cause is different - these were
-       * fixable except that the fix would have measured the wrong side.
-       */
-      uint buriedLatticeProbes = 0;
-      /**
-       * Probes the voxel placement dropped: in a voxel a triangle touches, and in empty space the sky
-       * does not reach, with no open voxel to push them to. Counted into stillInvalidProbes as well.
-       */
-      uint voxelSurfaceProbes  = 0;
-      uint voxelInteriorProbes = 0;
-      /** The placement grid the trace used, or null when it placed by rays. */
+      uint droppedSurfaceProbes  = 0;
+      uint droppedInteriorProbes = 0;
+      /** The placement grid the trace used. */
       ProbeVoxelGridPtr voxels = nullptr;
       double seconds           = 0.0;
       /** What traced the paths: the GPU's GL_RENDERER string, or "CPU". */

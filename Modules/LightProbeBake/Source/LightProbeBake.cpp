@@ -10,7 +10,6 @@
 #include "GpuPathTracer.h"
 #include "GpuTraceDevice.h"
 #include "PathTracer.h"
-#include "ProbeValidity.h"
 #include "Scene.h"
 #include "Sh.h"
 #include "Threads.h"
@@ -286,7 +285,7 @@ namespace ToolKit
        * The 26 direction distances of every probe (ProbeVolumeData::visibility): how far along the
        * lattice step to each neighbour the first surface stands, as a fraction of that step.
        *
-       * Cast from the position the probe was traced at, as the six bit record is: a relocated probe
+       * Cast from the position the probe was traced at, as the six bit record is: a pushed probe
        * sees from where it measured light, and its buried lattice position would see nothing but the
        * solid. The direction is still the lattice step, because the shader measures the pixel's offset
        * from the lattice probe along the same steps.
@@ -677,9 +676,8 @@ namespace ToolKit
       // The placement grid. A caller that traces many regions of one snapshot hands one in; a lone bake
       // builds it over the probes it decides about - the drawn box and a cell around it, the probes
       // past that are neither traced nor slotted.
-      const bool placeByVoxels = request.leak.placement == ProbePlacementMode::Voxels;
-      ProbeVoxelGridPtr voxels = placeByVoxels ? request.voxels : nullptr;
-      if (placeByVoxels && voxels == nullptr)
+      ProbeVoxelGridPtr voxels = request.voxels;
+      if (voxels == nullptr)
       {
         Vec3 localMin = request.boxMin;
         Vec3 localMax = request.boxMax;
@@ -701,7 +699,7 @@ namespace ToolKit
           voxelParams.boxMin = glm::min(voxelParams.boxMin, world);
           voxelParams.boxMax = glm::max(voxelParams.boxMax, world);
         }
-        voxelParams.voxelSize = request.leak.voxelSize;
+        voxelParams.voxelSize = request.placement.voxelSize;
         voxelParams.cancel    = request.cancel;
         voxelParams.verbose   = request.verbose;
 
@@ -753,14 +751,12 @@ namespace ToolKit
       data.valid.assign(probeCount, 1);
 
       std::atomic<size_t> completed {0};
-      std::atomic<uint> relocatedCount {0};
-      std::atomic<uint> unplaceableCount {0};
-      std::atomic<uint> buriedCount {0};
-      std::atomic<uint> voxelSurfaceCount {0};
-      std::atomic<uint> voxelInteriorCount {0};
-      std::vector<uint8> pushKinds(placeByVoxels ? probeCount : 0, (uint8) ProbeVoxelGrid::PushResult::Kind::None);
+      std::atomic<uint> pushedCount {0};
+      std::atomic<uint> droppedSurfaceCount {0};
+      std::atomic<uint> droppedInteriorCount {0};
+      std::vector<uint8> pushKinds(probeCount, (uint8) ProbeVoxelGrid::PushResult::Kind::None);
 
-      // Probes that are still inside geometry after every move the bake was allowed to make. They are
+      // Probes the placement found in or beside geometry with nowhere to be pushed to. They are
       // not traced and they are not copied over either: the runtime drops a probe it has no value for
       // through the coverage layer, which is the standard answer - a zero read as black would darken
       // the cell, and a copy taken through the wall is the leak itself.
@@ -770,7 +766,7 @@ namespace ToolKit
       // probes that were not traced.
       std::vector<ProbeBakeStatus> status(probeCount, ProbeBakeStatus::Traced);
 
-      // The lattice positions are the grid the runtime interpolates, but a relocated probe measures
+      // The lattice positions are the grid the runtime interpolates, but a pushed probe measures
       // light somewhere else. The neighbour visibility has to be cast from the position the probe
       // was actually traced at, or a probe pushed out of a solid keeps the all-blocked mask of its
       // buried lattice position and the shader snaps a face onto empty texels again.
@@ -811,153 +807,6 @@ namespace ToolKit
         }
       };
 
-      // Placement on the GPU when there is one: every validity test of it - the lattice positions near
-      // a surface, then each relocation round, then the contact steps - runs as one batch of rays, and
-      // the CPU only applies PlaceProbe's rules between the batches (ProbePlacementState). On a refined
-      // bake more than half of the tested probes are rejected, and their relocation tests, run one
-      // probe at a time on the CPU, were most of the bake.
-      std::vector<uint> gpuPlacementRow;
-      std::vector<ProbePlacementResult> gpuPlaced;
-      if (!placeByVoxels && gpuTracer != nullptr && !(request.cancel != nullptr && request.cancel->load()))
-      {
-        using poolstl::iota_iter;
-
-        String gpuError;
-        const auto testOnGpu = [&](const std::vector<Vec3>& points, std::vector<ProbeValidity>& out) -> bool
-        {
-          std::vector<GpuTexel> items(points.size());
-          for (size_t i = 0; i < points.size(); ++i)
-          {
-            items[i].origin = points[i];
-            items[i].reach  = EnclosureDistance(smallestCell);
-            items[i].normal = Vec3(glm::max(request.leak.visibilityDistance, 0.0f) * smallestCell, 0.0f, 0.0f);
-          }
-
-          std::vector<float> rows;
-          if (!gpuTracer->EvaluatePlacement(items, request.leak.rayCount, request.cancel, rows, gpuError))
-          {
-            return false;
-          }
-
-          out.resize(points.size());
-          for (size_t i = 0; i < points.size(); ++i)
-          {
-            out[i] = ProbeValidityFromGpu(&rows[i * GpuPlacementFloats], request.leak, smallestCell);
-          }
-          return true;
-        };
-
-        std::vector<Vec3> lattice;
-        gpuPlacementRow.assign(probeCount, UINT32_MAX);
-        for (size_t index = 0; index < probeCount; ++index)
-        {
-          if (data.inBox[index] != 0)
-          {
-            gpuPlacementRow[index] = (uint) lattice.size();
-            lattice.push_back(positions[index]);
-          }
-        }
-
-        std::vector<ProbeValidity> tests;
-        std::vector<ProbePlacementState> states(lattice.size());
-        bool ok = testOnGpu(lattice, tests);
-        if (ok)
-        {
-          for (size_t i = 0; i < states.size(); ++i)
-          {
-            BeginPlacement(states[i], lattice[i], tests[i], request.leak);
-          }
-        }
-
-        // Relocation rounds: each takes the next move of every probe still being moved. Every round
-        // either finishes a probe or counts one of its iterations, so the loop ends.
-        std::vector<uint> pending;
-        std::vector<Vec3> points;
-        while (ok)
-        {
-          pending.clear();
-          points.clear();
-          for (size_t i = 0; i < states.size(); ++i)
-          {
-            Vec3 point(0.0f);
-            if (states[i].stage == ProbePlacementState::Stage::Relocate &&
-                NextRelocation(states[i], request.leak, smallestCell, point))
-            {
-              pending.push_back((uint) i);
-              points.push_back(point);
-            }
-          }
-
-          if (pending.empty())
-          {
-            break;
-          }
-
-          ok = testOnGpu(points, tests);
-          if (ok)
-          {
-            std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
-                          iota_iter<size_t>(0),
-                          iota_iter<size_t>(pending.size()),
-                          [&](size_t k)
-                          { ApplyRelocation(scene, states[pending[k]], tests[k], request.leak, smallestCell); });
-          }
-        }
-
-        // The contact steps of the probes no move could save.
-        if (ok)
-        {
-          std::vector<std::vector<Vec3>> contact(states.size());
-          std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
-                        iota_iter<size_t>(0),
-                        iota_iter<size_t>(states.size()),
-                        [&](size_t i)
-                        {
-                          if (states[i].stage == ProbePlacementState::Stage::Contact)
-                          {
-                            ContactCandidates(scene, states[i], request.leak, smallestCell, contact[i]);
-                          }
-                        });
-
-          std::vector<size_t> first(states.size(), 0);
-          points.clear();
-          for (size_t i = 0; i < states.size(); ++i)
-          {
-            first[i] = points.size();
-            points.insert(points.end(), contact[i].begin(), contact[i].end());
-          }
-
-          ok = points.empty() || testOnGpu(points, tests);
-          if (ok)
-          {
-            for (size_t i = 0; i < states.size(); ++i)
-            {
-              if (states[i].stage == ProbePlacementState::Stage::Contact)
-              {
-                ApplyContact(states[i], contact[i], &tests[first[i]]);
-              }
-            }
-          }
-        }
-
-        if (ok)
-        {
-          gpuPlaced.resize(states.size());
-          for (size_t i = 0; i < states.size(); ++i)
-          {
-            gpuPlaced[i] = states[i].result;
-          }
-        }
-        else
-        {
-          if (!(request.cancel != nullptr && request.cancel->load()))
-          {
-            TK_WRN("Probe bake: GPU placement test failed (%s), placing on the CPU.", gpuError.c_str());
-          }
-          gpuPlacementRow.clear();
-        }
-      }
-
       {
         using poolstl::iota_iter;
 
@@ -980,11 +829,10 @@ namespace ToolKit
                         // Where this probe is traced. A rejected probe is pushed out to a nearby
                         // position light can be measured at and traced there, while its coefficients
                         // stay in this probe's own texel: the hardware filter interpolates lattice
-                        // positions whatever the bake did, so maxRelocation bounds the error that
+                        // positions whatever the bake did, so the push reach bounds the error that
                         // costs.
                         Vec3 tracePosition    = positions[index];
 
-                        if (placeByVoxels)
                         {
                           // A probe in a voxel a triangle touches, or in space sealed off from the sky,
                           // is measured from the nearest open voxel on its own side. With none in reach
@@ -998,7 +846,7 @@ namespace ToolKit
                           if (state != VoxelState::Open && !outsideBox)
                           {
                             const float reach =
-                                glm::min(request.leak.voxelPush * smallestCell, request.leak.voxelPushMax);
+                                glm::min(request.placement.voxelPush * smallestCell, request.placement.voxelPushMax);
                             push = voxels->FindPush(scene, positions[index], reach);
                           }
 
@@ -1007,7 +855,7 @@ namespace ToolKit
                             tracePosition    = push.position;
                             pushKinds[index] = (uint8) push.kind;
                             status[index]    = ProbeBakeStatus::Pushed;
-                            relocatedCount.fetch_add(1);
+                            pushedCount.fetch_add(1);
                           }
                           else if (state != VoxelState::Open)
                           {
@@ -1015,55 +863,7 @@ namespace ToolKit
                             leftInvalid[index] = 1;
                             status[index]      = state == VoxelState::Surface ? ProbeBakeStatus::DroppedSurface
                                                                               : ProbeBakeStatus::DroppedInterior;
-                            (state == VoxelState::Surface ? voxelSurfaceCount : voxelInteriorCount).fetch_add(1);
-                          }
-                        }
-                        else if (!outsideBox)
-                        {
-                          // One call decides the whole thing: the enclosure pre-check, the validity
-                          // rays, and the moves that look for a position close enough to the cell.
-                          const ProbePlacementResult placed =
-                              !gpuPlacementRow.empty() && gpuPlacementRow[index] != UINT32_MAX
-                                  ? gpuPlaced[gpuPlacementRow[index]]
-                                  : PlaceProbe(scene, positions[index], request.leak, smallestCell);
-
-                          switch (placed.placement)
-                          {
-                            case ProbePlacement::Valid:
-                              break;
-                            case ProbePlacement::Relocated:
-                              if (placed.latticeBuried)
-                              {
-                                // The lattice cell is inside the solid, so the light measured at
-                                // the pushed out position belongs to the OTHER side of the surface
-                                // the probe crossed. Covering that cell hands the near side the far
-                                // side's light: the shader picks the texel whenever its mask says a
-                                // face sits between the two probes and the surface normal is
-                                // perpendicular to the crossing axis, which is exactly a floor
-                                // beside a wall thinner than a cell. Drop the probe instead, the way
-                                // a blocked one is dropped - the side that was measured has a probe
-                                // of its own to answer with.
-                                acceptable         = false;
-                                leftInvalid[index] = 1;
-                                status[index]      = ProbeBakeStatus::DroppedInterior;
-                                buriedCount.fetch_add(1);
-                              }
-                              else
-                              {
-                                tracePosition = placed.position;
-                                status[index] = ProbeBakeStatus::Pushed;
-                                relocatedCount.fetch_add(1);
-                              }
-                              break;
-                            case ProbePlacement::Invalid:
-                              // Still buried after every move it was allowed: no position here can be
-                              // measured, so the probe holds no value at all. Nothing is traced for
-                              // it.
-                              acceptable         = false;
-                              leftInvalid[index] = 1;
-                              status[index]      = ProbeBakeStatus::DroppedInterior;
-                              unplaceableCount.fetch_add(1);
-                              break;
+                            (state == VoxelState::Surface ? droppedSurfaceCount : droppedInteriorCount).fetch_add(1);
                           }
                         }
 
@@ -1166,59 +966,24 @@ namespace ToolKit
         return false;
       }
 
-      result.voxelSurfaceProbes  = voxelSurfaceCount.load();
-      result.voxelInteriorProbes = voxelInteriorCount.load();
-      result.relocatedProbes     = relocatedCount.load();
-      result.stillInvalidProbes  = unplaceableCount.load() + result.voxelSurfaceProbes + result.voxelInteriorProbes;
-      result.buriedLatticeProbes = buriedCount.load();
-      result.badProbes           = result.relocatedProbes + result.stillInvalidProbes + result.buriedLatticeProbes;
+      result.pushedProbes          = pushedCount.load();
+      result.droppedSurfaceProbes  = droppedSurfaceCount.load();
+      result.droppedInteriorProbes = droppedInteriorCount.load();
 
-      const auto percent         = [probeCount](uint count) -> double
+      const auto percent           = [probeCount](uint count) -> double
       { return probeCount > 0 ? 100.0 * (double) count / (double) probeCount : 0.0; };
 
-      if (request.verbose && placeByVoxels)
+      if (request.verbose)
       {
         TK_LOG("Probe bake: voxel placement at %.3f pushed %u probes (%.1f%% of the grid) into the open and dropped "
                "%u (%.1f%%) near a surface and %u (%.1f%%) inside geometry.",
                voxels->VoxelSize(),
-               result.relocatedProbes,
-               percent(result.relocatedProbes),
-               result.voxelSurfaceProbes,
-               percent(result.voxelSurfaceProbes),
-               result.voxelInteriorProbes,
-               percent(result.voxelInteriorProbes));
-      }
-
-      if (request.verbose && !placeByVoxels)
-      {
-        TK_LOG("Probe bake: %u of %zu probes (%.1f%%) hold a position light can not be measured at: "
-               "%d rays, back face threshold %.2f, front face distance %.2f cells.",
-               result.badProbes,
-               probeCount,
-               percent(result.badProbes),
-               request.leak.rayCount,
-               request.leak.backfaceThreshold,
-               request.leak.minFrontDistance);
-      }
-
-      if (request.verbose && !placeByVoxels)
-      {
-        TK_LOG("Probe bake: pushed %u of them (%.1f%% of the grid) out of the geometry and traced them "
-               "there; %u (%.1f%% of the grid) had no position light can be measured at and are left "
-               "without a value, for the runtime to drop.",
-               result.relocatedProbes,
-               percent(result.relocatedProbes),
-               result.stillInvalidProbes,
-               percent(result.stillInvalidProbes));
-      }
-
-      if (request.verbose && !placeByVoxels)
-      {
-        TK_LOG("Probe bake: %u of them (%.1f%% of the grid) sat inside geometry in a cell a solid "
-               "thinner than a cell could not be pushed out of, so their far side measurement is "
-               "dropped rather than written into the near side's cell.",
-               result.buriedLatticeProbes,
-               percent(result.buriedLatticeProbes));
+               result.pushedProbes,
+               percent(result.pushedProbes),
+               result.droppedSurfaceProbes,
+               percent(result.droppedSurfaceProbes),
+               result.droppedInteriorProbes,
+               percent(result.droppedInteriorProbes));
       }
 
       // The six bit neighbour record keeps the denoise from blending
@@ -1234,21 +999,18 @@ namespace ToolKit
                                     Vec3(request.volumeTransform * Vec4(0.0f, cellSize.y, 0.0f, 0.0f)),
                                     Vec3(request.volumeTransform * Vec4(0.0f, 0.0f, cellSize.z, 0.0f))};
         const float contact =
-            request.leak.surfaceContact *
+            request.placement.surfaceContact *
             glm::min(glm::length(worldSteps[0]), glm::min(glm::length(worldSteps[1]), glm::length(worldSteps[2])));
         data.visibility =
             BuildProbeVisibility(scene, tracePositions, data.inBox, leftInvalid, worldSteps, contact, request.cancel);
-        if (voxels != nullptr)
-        {
-          BuildPushedProbeVisibility(scene,
-                                     *voxels,
-                                     positions,
-                                     tracePositions,
-                                     pushKinds,
-                                     worldSteps,
-                                     request.cancel,
-                                     data.visibility);
-        }
+        BuildPushedProbeVisibility(scene,
+                                   *voxels,
+                                   positions,
+                                   tracePositions,
+                                   pushKinds,
+                                   worldSteps,
+                                   request.cancel,
+                                   data.visibility);
       }
 
       DenoiseProbes(data, request.denoiseIterations, neighbourVisible);

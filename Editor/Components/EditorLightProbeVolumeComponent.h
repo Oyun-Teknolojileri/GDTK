@@ -75,7 +75,7 @@ namespace ToolKit
       LightProbeBake::ProbeVoxelGridPtr GetVoxels() const;
 
       /** Placement settings the bake and RequestVoxelize take. */
-      LightProbeBake::ProbeLeakParams GetPlacementParams() const;
+      LightProbeBake::ProbePlacementParams GetPlacementParams() const;
 
      protected:
       void ParameterConstructor() override;
@@ -152,12 +152,6 @@ namespace ToolKit
        * nothing while off.
        */
       TKDeclareParam(bool, VisualizeProbeDensity);
-
-      /**
-       * Places the probes by a voxel grid of the scene instead of the validity rays: a probe in a
-       * voxel a triangle touches, or in empty space the sky does not reach, is dropped. On by default.
-       */
-      TKDeclareParam(bool, VoxelPlacement);
 
       /**
        * Edge of a placement voxel, in world units. It is also the margin a probe keeps from a

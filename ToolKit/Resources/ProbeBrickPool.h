@@ -620,7 +620,7 @@ namespace ToolKit
     static constexpr int MaxTaps = 8;
 
     int count                    = 0;
-    /** World positions of the lattice probes, not of the positions a relocated probe was traced at. */
+    /** World positions of the lattice probes, not of the positions a pushed probe was traced at. */
     Vec3 positions[MaxTaps];
     float weights[MaxTaps];
     /** What the neighbour visibility made of each tap, 0..1, already folded into `weights`. */

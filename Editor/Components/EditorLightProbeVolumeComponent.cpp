@@ -101,9 +101,7 @@ namespace ToolKit
                                    false,
                                    true);
 
-      VoxelPlacement_Define(true, LightProbeVolumeCategory.Name, LightProbeVolumeCategory.Priority, false, true);
-
-      PlacementVoxelSize_Define(LightProbeBake::ProbeLeakParams().voxelSize,
+      PlacementVoxelSize_Define(LightProbeBake::ProbePlacementParams().voxelSize,
                                 LightProbeVolumeCategory.Name,
                                 LightProbeVolumeCategory.Priority,
                                 false,
@@ -119,11 +117,9 @@ namespace ToolKit
                                     true);
     }
 
-    LightProbeBake::ProbeLeakParams EditorLightProbeVolumeComponent::GetPlacementParams() const
+    LightProbeBake::ProbePlacementParams EditorLightProbeVolumeComponent::GetPlacementParams() const
     {
-      LightProbeBake::ProbeLeakParams params;
-      params.placement = GetVoxelPlacementVal() ? LightProbeBake::ProbePlacementMode::Voxels
-                                                : LightProbeBake::ProbePlacementMode::Rays;
+      LightProbeBake::ProbePlacementParams params;
       params.voxelSize = glm::max(GetPlacementVoxelSizeVal(), 0.001f);
       return params;
     }
@@ -320,7 +316,7 @@ namespace ToolKit
       // L1: the runtime reads four coefficients, and a quadratic bake measured no visible
       // difference on top of them for a 2.25x larger file.
       request.quality           = ProbeVolumeQuality::L1;
-      request.leak              = GetPlacementParams();
+      request.placement         = GetPlacementParams();
       request.cancel            = &m_cancel;
       // The bar shows the step in flight and the status names it, so a bake with levels does not
       // sit at a full bar while the levels trace: step 1 is the lattice, each level is a scan and a

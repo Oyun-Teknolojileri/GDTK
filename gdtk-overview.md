@@ -1315,7 +1315,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   `EncodeProbeVisibility`; 15 is open, 0..14 a hit at that fifteenth of the step). The bake casts the
   26 rays per surface probe from the position it was traced at, along the lattice steps
   (`BuildProbeVisibility` in `LightProbeBake.cpp`), walks past the face a contact probe rests on
-  (`ProbeLeakParams::surfaceContact`) and past materials that pass light. The lookup tests the
+  (`ProbePlacementParams::surfaceContact`) and past materials that pass light. The lookup tests the
   surface point itself (`ProbeVisibilityNormalBias` is 0: along the normal, a foot's sole or a hand on
   a wall moved through the surface it touches), projects its offset from each tap onto the cube of that probe's neighbours, blends the four steps around it as
   inverse distances - exact for a plane, which is why the set is 26 and not the 8 octant diagonals -
@@ -1419,57 +1419,22 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   replaced `VisualiseGIPath`, which coloured the exits of the wall snap and the cell and ring
   fallbacks; those are gone (see the normal offset below).
 
-  Being far from a surface is not the only reason a probe is not worth tracing. The cells are laid
-  out without looking at the geometry, so a probe can land inside a wall, and light measured there is
-  light the wall never receives - which the trilinear filter then spreads over the whole cell. That is
-  the wall leak, and it is fixed in the three stages the standard probe pipeline uses.
+  The cells are laid out without looking at the geometry, so a probe can land inside a wall, and light
+  measured there is light the wall never receives - which the trilinear filter then spreads over the
+  whole cell. That is the wall leak. The bake places the probes by a voxel grid of the scene, below.
+  (A ray test per probe used to do it, `ProbeValidity.h` with relocation and a GPU batch of it; it
+  passed a probe in the middle of a rock, which sees open space all around, and it is gone, with
+  `ProbeBake --placement` / `--place` and the editor's `VoxelPlacement`, which an old scene drops on
+  load.)
 
-  `ProbeValidity.h` finds the buried probes. `ProbeLeakParams` holds the thresholds (96 fibonacci
-  rays, the back of a surface seen by more than 0.25 of them, a front face closer than 0.15 of a cell)
-  and `EvaluateProbeValidity` casts them through the same `TriangleBvh` the tracer uses, walking past the
-  materials that pass light. It keeps the nearest front and back hit rather than only the verdict,
-  because the next stage moves the probe through the surface it found. The enclosure
-  pre-check (`IsProbeEnclosed`, six axis rays) stays the latch for a probe in a wall thinner than a
-  cell, which a sample of the sphere can miss. On `lightroom` at 30x17x34 that is 1491 of 17340
-  probes (8.6%); on the battle royale level at a 0.12 m cell, 67029 of 327700 (20.5%).
+  A probe with no position light can be measured at is not traced, the blocked mask records it as
+  walled off, and the pool writes it uncovered; the shader then drops it and renormalises onto the
+  probes around it that do hold a value (probeGI.shader), so the cell reads as absent rather than as
+  black. Nothing is invented for it: an average of its neighbours would have to come from one side of
+  the wall or the other, and that is the leak the placement removes.
 
-  `PlaceProbe` then pushes each buried probe out of the geometry: it crosses the nearest back face it
-  saw, re-tests, and repeats - crossing a thin wall leaves the probe on top of the face it just came
-  through, which the second move clears by backing off along that face's normal. Every move is
-  bounded by `maxRelocation` cells with `maxRelocationWorld` as a floor, because a wall is
-  centimetres thick while 0.35 of a 0.12 m cell is four: the floor is what makes the push able to
-  cross the wall it is in. The moved probe is traced at the position it ended up at and keeps its own
-  lattice texel, so the error is the bounded offset and not a wrong light across a face.
-
-  A move is only good when the probe stays on the same side of the surface as its lattice cell.
-  Crossing a solid does let a probe leave it, but it leaves through a face and lands on the *far*
-  side, so the light it measures is light the near side never receives - and its lattice texel, still
-  inside the solid, would carry it back. `ProbePlacementResult::latticeBuried` marks exactly that case
-  (the rejection at the lattice position was the enclosure pre-check or a back face majority, not
-  merely a front face standing too close) and the bake drops such a probe instead of covering it;
-  `BakeResult::buriedLatticeProbes` counts them. It matters most where the solid is thinner than a
-  cell, because then no probe plane lands on the far side to answer for it.
-
-  A lattice point lying **on** a face is not buried. Geometry laid out on the probes' own grid (Lucy's
-  1.2 m pillars on a 0.4 m grid) puts whole columns of lattice points exactly on its faces, within
-  float rounding: half the validity rays run into the solid, so the point counted as buried, or - when
-  it sat a hair outside - had no move at all, since a ray does not see the face it starts on and the
-  solid's back is past the clamp. Either way the face lost its own probe column and read as flat
-  strips from the probes at its edges. Now a relocation that leaves through nothing but the face the
-  point touched (`ProbeLeakParams::surfaceContact`, 0.05 cells: a hit closer than that to the start is
-  the face it lay on) keeps the probe covered, and a point within that distance of a surface that found
-  no move steps off along each axis by the front face clearance, taking the most open position that
-  crosses nothing. A point really inside a solid still crosses a face farther in and is still dropped.
-
-  What is left - the probes no move could save, and the buried-lattice ones above - has no position
-  light can be measured at, and that is where the coverage does its work. The probe is not traced,
-  the blocked mask records it as walled off, and the pool writes it uncovered; the shader then drops it
-  and renormalises onto the probes around it that do hold a value (probeGI.shader), so the cell reads
-  as absent rather than as black. Nothing is invented for it: an average of its neighbours would have
-  to come from one side of the wall or the other, and that is the leak this stage removes.
-
-  **Voxel placement** (`ProbeVoxels.h`, `ProbeLeakParams::placement`, the default) replaces the
-  rays above with a grid built once per bake. `ProbeVoxelGrid` marks every voxel a triangle touches
+  **Voxel placement** (`ProbeVoxels.h`, `BakeRequest::placement`, `ProbePlacementParams`) is a grid
+  built once per bake. `ProbeVoxelGrid` marks every voxel a triangle touches
   (conservative separating axis test, materials that pass light left out) and floods the empty
   voxels from the grid's top layer, which is raised over the geometry in the box's footprint. A second
   fill starts from every point and spot light and from the side every emissive face looks at
@@ -1494,11 +1459,7 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   (`BuildPushedProbeVisibility`). Without the push a cell whose eight probes were all in or beside a
   stair read the sky. The base
   bake's grid is handed to every refinement region (`BakeRequest::voxels`, `BakeResult::voxels`).
-  `ProbeBake --placement rays|voxels --voxel-size --voxel-push` switches and tunes it. Before the push and the sparse grid, which kept 0.1 m voxels off a box this size, measured on
-  the battle royale harness (9 m base, 3 levels, 60 MB, graded against `refwide`): rays 8.72% of the
-  faces read wrong, voxels 12.67%, most of the gap at the 1 m and 0.33 m levels where the 0.55 m
-  voxels seal passages narrower than about two voxels; on a cropped box at 0.11 m voxels the level 3
-  gap is 10.5% against 12.8%. The editor volume has `VoxelPlacement`, `PlacementVoxelSize`, a
+  `ProbeBake --voxel-size --voxel-push` tunes it. The editor volume has `PlacementVoxelSize`, a
   Voxelize button and a voxel view (`VisualizeVoxels` grey surface skin, `VisualizeVoxelInterior`
   red interior skin; `EditorRenderer::GatherProbeVoxels`, which makes a block's voxels when it is first drawn, `probeVoxelVisVert.shader`).
 
@@ -1509,10 +1470,8 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   leaves out a level octant whose slab holds no valued probe the same way
   (`ProbeRefineLevel::emptyDropped`), before it counts against the budget.
 
-  `EvaluateProbeValidity` also counts the rays that leave the probe's surroundings at all (no hit,
-  or a hit past `visibilityDistance` cells) while it casts the validity rays, and a relocation keeps
-  the most open of its valid candidates. The bake used to dim a probe by that openness against its
-  six neighbours (`BakeVisibility`); it is gone. A probe in a corner whose rays all stop within a
+  The bake used to dim a probe by how much of its surroundings its rays left against its six
+  neighbours (`BakeVisibility`); it is gone. A probe in a corner whose rays all stop within a
   cell read exactly zero, which split a lit wall into dark and bright patches, and the L1 term now
   carries the near surface correction it approximated. A scene saved with the parameter drops it on
   load (`DropRetiredProbeVolumeParams`) rather than keeping it as custom data.
@@ -1948,18 +1907,8 @@ when SSAO is off.
   has no file yet. Vulkan and GL produce the same result up to float rounding.
 - **Probe bake on the GPU.** `BakeRequest::gpu` puts the probe paths on the same tracer: a
   `PROBE_PASS` kernel traces each accepted probe over the whole sphere and projects onto SH9 as it
-  goes (`GpuPathTracer::TraceProbes`, raw sums back, 4 pi / N and band factors on the CPU). Probe
-  placement runs on the GPU too: every validity test it makes (`EvaluateProbeValidity`: the enclosure
-  axes and the fibonacci sphere) goes out in batches - the lattice positions near a surface, then one
-  batch per relocation round, then the contact steps (`GpuPathTracer::EvaluatePlacement`, the probe
-  kernel dispatched with no samples, 12 floats per position back). Between the batches the CPU
-  applies `PlaceProbe`'s rules through `ProbePlacementState` (`BeginPlacement`, `NextRelocation` /
-  `ApplyRelocation`, `ContactCandidates` / `ApplyContact`); `PlaceProbe` is the same steps with the
-  CPU test between them, so the leak rules have one implementation, and `ProbeValidityFromGpu`
-  classifies a GPU row with the CPU's verdict. On a refined bake more than half of the tested probes
-  are rejected, and their relocation tests were most of the bake: the 3 level refinement of
-  `unity-battle-royale` at 8.1 spacing went from 62 s to 18.5 s (31.5 s with only the lattice test on
-  the GPU). Neighbour visibility, denoise and fill stay on the CPU. `SharedGpuTracer` uploads the
+  goes (`GpuPathTracer::TraceProbes`, raw sums back, 4 pi / N and band factors on the CPU). The voxel
+  placement, neighbour visibility, denoise and fill stay on the CPU. `SharedGpuTracer` uploads the
   snapshot once and serializes traces behind a lock, making the context current around each call,
   because the refinement verifies regions from several threads; the context must therefore be current
   on no thread while a bake runs (the editor's `GpuBakeContext::Create` restores the editor context,
@@ -3446,10 +3395,8 @@ tracks that follow a clip fade (`ApplyParamTracks` gets no blend factor today).
 
 **Diffuse GI / probe volume.** The sparse brick pool replaced the dense `.pgi` path: the bake packs
 `ProbeBrickPool` and the forward pass samples the bordered slabs through the indirection (see 6.3 and
-`light-probe-apv-plan.md`). The push out of geometry is still bounded by `maxRelocationWorld`, so a
-probe buried deeper than the reach keeps the value it measured inside the wall; what it no longer does
-is keep that value when the move crossed to the *other* side of the solid, which is the live case for
-any wall thinner than a cell (see the `latticeBuried` paragraph in 6.3). Denoising can still lift some
+`light-probe-apv-plan.md`). The voxel placement pushes a probe in or beside geometry at most half a cell
+and 0.5 m into the open on its own side and drops it otherwise (see 6.3). Denoising can still lift some
 probes sealed in a closed room. The lookup is the plain normal offset plus trilinear over the covered
 corners (see 6.3); inner corners and walls thinner than the lattice still leak by design, and the
 fine detail there is planned to come from a lightmap, with the refinement as the probe side answer. A bake
