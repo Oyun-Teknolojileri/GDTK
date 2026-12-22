@@ -712,6 +712,132 @@ namespace ToolKit
         }
       }
 
+      // 10c. Closed rooms. The sky does not reach into any of them; one with a point light in it and one
+      // lit by an emissive panel on its ceiling are open, one with no light stays interior, and so does a
+      // solid block whose faces glow outwards, a building with lit windows, and the ground its glowing base
+      // lies on.
+      {
+        std::vector<Triangle> triangles;
+        const auto addBox = [&](const Vec3& lo, const Vec3& hi, uint material)
+        {
+          for (int axis = 0; axis < 3; ++axis)
+          {
+            for (int side = 0; side < 2; ++side)
+            {
+              const int u = (axis + 1) % 3;
+              const int w = (axis + 2) % 3;
+              Vec3 corners[4];
+              for (int i = 0; i < 4; ++i)
+              {
+                corners[i][axis] = side == 0 ? lo[axis] : hi[axis];
+                corners[i][u]    = (i == 1 || i == 2) ? hi[u] : lo[u];
+                corners[i][w]    = i >= 2 ? hi[w] : lo[w];
+              }
+
+              Triangle tri;
+              tri.n0       = Vec3(0.0f);
+              tri.n0[axis] = side == 0 ? -1.0f : 1.0f;
+              tri.n1       = tri.n0;
+              tri.n2       = tri.n0;
+              tri.material = material;
+              tri.p0       = corners[0];
+              tri.p1       = corners[1];
+              tri.p2       = corners[2];
+              triangles.push_back(tri);
+              tri.p1 = corners[2];
+              tri.p2 = corners[3];
+              triangles.push_back(tri);
+            }
+          }
+        };
+
+        constexpr uint Plain    = 0;
+        constexpr uint Glowing  = 1;
+        constexpr float Wall    = 0.1f;
+        constexpr float RoomTop = 2.2f;
+
+        // A room of 2 m inside, walls and a roof of Wall on the ground, its inside starting at `x`, `z`.
+        const auto addRoom      = [&](float x, float z)
+        {
+          const Vec3 lo(x - Wall, 0.0f, z - Wall);
+          const Vec3 hi(x + 2.0f + Wall, RoomTop + Wall, z + 2.0f + Wall);
+          addBox(lo, Vec3(hi.x, hi.y, lo.z + Wall), Plain);
+          addBox(Vec3(lo.x, lo.y, hi.z - Wall), hi, Plain);
+          addBox(lo, Vec3(lo.x + Wall, hi.y, hi.z), Plain);
+          addBox(Vec3(hi.x - Wall, lo.y, lo.z), hi, Plain);
+          addBox(Vec3(lo.x, hi.y - Wall, lo.z), hi, Plain);
+        };
+
+        addBox(Vec3(-6.0f, -1.0f, -6.0f), Vec3(6.0f, 0.0f, 6.0f), Plain);
+        addRoom(-5.0f, -5.0f);
+        addRoom(2.0f, -5.0f);
+        addRoom(-5.0f, 2.0f);
+        // The panel hangs right under the second room's roof.
+        addBox(Vec3(2.8f, RoomTop - 0.05f, -4.2f), Vec3(3.2f, RoomTop, -3.8f), Glowing);
+        addBox(Vec3(2.0f, 0.0f, 2.0f), Vec3(4.0f, 2.0f, 4.0f), Glowing);
+
+        BakeScene scene;
+        scene.materials.push_back(SurfaceMaterial());
+        SurfaceMaterial glow;
+        glow.emissive = Vec3(2.0f);
+        scene.materials.push_back(glow);
+        scene.SetTriangles(std::move(triangles));
+
+        SceneLight lamp;
+        lamp.kind     = LightKind::Point;
+        lamp.position = Vec3(-4.0f, 1.5f, -4.0f);
+        lamp.radius   = 5.0f;
+        scene.lights.push_back(lamp);
+
+        SceneLight sun;
+        sun.kind = LightKind::Directional;
+        scene.lights.push_back(sun);
+
+        ProbeVoxelGrid grid;
+        ProbeVoxelGrid::Params gridParams;
+        gridParams.boxMin   = Vec3(-6.03f, -1.03f, -6.03f);
+        gridParams.boxMax   = Vec3(6.03f, 4.0f, 6.03f);
+        gridParams.verbose  = false;
+        gridParams.parallel = false;
+        String error;
+        const bool built = grid.Build(scene, gridParams, error);
+
+        const struct
+        {
+          const char* name;
+          Vec3 position;
+          VoxelState state;
+        } cases[] = {
+            {"a closed room with a point light",     Vec3(-4.0f, 0.5f,  -4.0f), VoxelState::Open    },
+            {"a closed room with a glowing ceiling", Vec3(3.0f,  0.5f,  -4.0f), VoxelState::Open    },
+            {"a closed room with no light",          Vec3(-4.0f, 0.5f,  3.0f),  VoxelState::Interior},
+            {"inside a block that glows outwards",   Vec3(3.0f,  1.0f,  3.0f),  VoxelState::Interior},
+            {"in the ground under that block",       Vec3(3.0f,  -0.5f, 3.0f),  VoxelState::Interior},
+            {"in the street",                        Vec3(0.0f,  1.0f,  0.0f),  VoxelState::Open    },
+        };
+
+        for (const auto& test : cases)
+        {
+          const VoxelState state = grid.Classify(test.position);
+          if (!built || grid.m_skyClosed || state != test.state)
+          {
+            printf("[selftest] FAIL: lit rooms, %s: state %d (want %d)%s\n",
+                   test.name,
+                   (int) state,
+                   (int) test.state,
+                   built ? "" : " - the grid did not build");
+            failures++;
+          }
+        }
+
+        if (built && grid.m_litSeeds != 2)
+        {
+          printf("[selftest] FAIL: lit rooms: %llu lights opened a room the sky does not reach (want 2).\n",
+                 (unsigned long long) grid.m_litSeeds);
+          failures++;
+        }
+      }
+
       // 11. The directional term. Every probe carries the same light, with a red L1 pointing down +x
       // at a quarter of the largest a non negative light can have. A face looking +x has to read
       // 1 + 2 * 0.25 of the DC term, one looking -x 1 - 2 * 0.25, and green, which has no L1, the DC

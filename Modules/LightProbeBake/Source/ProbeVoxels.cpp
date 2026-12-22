@@ -37,6 +37,18 @@ namespace ToolKit
        */
       constexpr double MinOpenFraction = 0.1;
 
+      /**
+       * Emission below this, in any channel, does not count as a light: a material with a trace of glow
+       * does not light a closed room.
+       */
+      constexpr float MinSeedEmission  = 1.0e-3f;
+
+      /**
+       * Voxels a fill from a light may start away from it: one in the surface voxel of the lamp it hangs
+       * in, or of the panel that glows, starts from the first empty voxel along the way it shines.
+       */
+      constexpr int MaxSeedSteps       = 3;
+
       /** Growth of the voxel edge per step while the grid is over its voxel budget. */
       constexpr float CoarsenStep      = 1.05f;
 
@@ -210,6 +222,58 @@ namespace ToolKit
       return true;
     }
 
+    namespace
+    {
+      /** The way a triangle faces: its winding, turned to agree with its vertex normals. */
+      Vec3 FacingOf(const Triangle& tri)
+      {
+        const Vec3 facing = glm::cross(tri.p1 - tri.p0, tri.p2 - tri.p0);
+        return glm::dot(facing, tri.n0 + tri.n1 + tri.n2) < 0.0f ? -facing : facing;
+      }
+
+      /**
+       * True when one of the six axis rays from `point` first meets the back of a face: the point is
+       * inside a solid, whatever the voxels say. Surfaces that pass light are walked through.
+       */
+      bool InsideSolid(const BakeScene& scene, const Vec3& point)
+      {
+        constexpr int AxisRays     = 6;
+        constexpr int MaxWalkSteps = 16;
+        constexpr float WalkStep   = 1.0e-4f;
+
+        for (int ray = 0; ray < AxisRays; ++ray)
+        {
+          Vec3 direction(0.0f);
+          direction[ray / 2] = (ray & 1) != 0 ? 1.0f : -1.0f;
+
+          float start        = 0.0f;
+          for (int walk = 0; walk < MaxWalkSteps; ++walk)
+          {
+            RayHit hit;
+            if (!scene.bvh.Intersect(point + direction * start, direction, FLT_MAX, hit))
+            {
+              break;
+            }
+
+            const Triangle& tri = scene.triangles[hit.triangle];
+            if (tri.material < scene.materialsPassingLight.size() && scene.materialsPassingLight[tri.material] != 0)
+            {
+              start += hit.t + WalkStep;
+              continue;
+            }
+
+            if (glm::dot(FacingOf(tri), direction) > 0.0f)
+            {
+              return true;
+            }
+            break;
+          }
+        }
+
+        return false;
+      }
+    } // namespace
+
     bool ProbeVoxelGrid::Build(const BakeScene& scene, const Params& params, String& error)
     {
       const auto startTime = std::chrono::steady_clock::now();
@@ -289,7 +353,7 @@ namespace ToolKit
 
       const double surfaceSeconds = SecondsSince(startTime);
 
-      if (!FloodOpen(params))
+      if (!FloodOpen(params) || !FloodFromLights(scene, params))
       {
         error = "The voxel grid build was cancelled.";
         return false;
@@ -336,7 +400,7 @@ namespace ToolKit
       if (params.verbose)
       {
         TK_LOG("Probe voxels: %ux%ux%u at %.3f (%.1f MB, %zu of %zu blocks hold a surface), %llu surface, %llu open, "
-               "%llu interior; surface %.2f s, fill %.2f s.",
+               "%llu interior, %llu lights open space the sky does not reach; surface %.2f s, fill %.2f s.",
                m_dims.x,
                m_dims.y,
                m_dims.z,
@@ -347,6 +411,7 @@ namespace ToolKit
                (unsigned long long) m_surfaceCount,
                (unsigned long long) m_openCount,
                (unsigned long long) m_interiorCount,
+               (unsigned long long) m_litSeeds,
                surfaceSeconds,
                m_seconds - surfaceSeconds);
       }
@@ -531,48 +596,61 @@ namespace ToolKit
       }
     }
 
-    bool ProbeVoxelGrid::FloodOpen(const Params& params)
+    void ProbeVoxelGrid::EnterBlock(const UVec3& at, int face, uint64 light, std::vector<UVec3>& queue)
     {
-      constexpr int FaceCount = 6;
-      constexpr int TopFace   = 3;
-
       // Light entering a block through a face opens what it can reach there; a block that gained open
       // voxels is queued to pass them on. An empty block opens whole from any voxel of it.
-      std::vector<UVec3> queue;
-      const auto enter = [&](const UVec3& at, int face, uint64 light)
+      uint& entry = m_table[BlockIndex(at)];
+      if (light == 0 || entry == OpenBlock)
       {
-        uint& entry = m_table[BlockIndex(at)];
-        if (light == 0 || entry == OpenBlock)
-        {
-          return;
-        }
-
-        if (entry == InteriorBlock)
-        {
-          entry = OpenBlock;
-          queue.push_back(at);
-          return;
-        }
-
-        Block& block        = m_blocks[entry - FirstMixedBlock];
-        const uint64 gained = light & ~ReadFace(block.surface, face) & ~ReadFace(block.open, face);
-        if (gained != 0)
-        {
-          OrFace(block.open, face, gained);
-          FloodBlock(block);
-          queue.push_back(at);
-        }
-      };
-
-      for (uint z = 0; z < m_blockDims.z; ++z)
-      {
-        for (uint x = 0; x < m_blockDims.x; ++x)
-        {
-          enter(UVec3(x, m_blockDims.y - 1, z), TopFace, ~0ull);
-        }
+        return;
       }
 
-      size_t steps = 0;
+      if (entry == InteriorBlock)
+      {
+        entry = OpenBlock;
+        queue.push_back(at);
+        return;
+      }
+
+      Block& block        = m_blocks[entry - FirstMixedBlock];
+      const uint64 gained = light & ~ReadFace(block.surface, face) & ~ReadFace(block.open, face);
+      if (gained != 0)
+      {
+        OrFace(block.open, face, gained);
+        FloodBlock(block);
+        queue.push_back(at);
+      }
+    }
+
+    bool ProbeVoxelGrid::OpenVoxel(const UVec3& voxel, std::vector<UVec3>& queue)
+    {
+      if (At(voxel.x, voxel.y, voxel.z) != VoxelState::Interior)
+      {
+        return false;
+      }
+
+      const UVec3 at = voxel / BlockSize;
+      uint& entry    = m_table[BlockIndex(at)];
+      if (entry == InteriorBlock)
+      {
+        entry = OpenBlock;
+      }
+      else
+      {
+        Block& block                     = m_blocks[entry - FirstMixedBlock];
+        block.open[voxel.z % BlockSize] |= 1ull << ((voxel.y % BlockSize) * BlockSize + voxel.x % BlockSize);
+        FloodBlock(block);
+      }
+      queue.push_back(at);
+      return true;
+    }
+
+    bool ProbeVoxelGrid::Spread(std::vector<UVec3>& queue, const Params& params)
+    {
+      constexpr int FaceCount = 6;
+
+      size_t steps            = 0;
       while (!queue.empty())
       {
         if (++steps % FloodCancelStep == 0 && params.cancel != nullptr && params.cancel->load())
@@ -594,11 +672,158 @@ namespace ToolKit
 
           UVec3 next = at;
           next[axis] = up ? at[axis] + 1 : at[axis] - 1;
-          enter(next, face ^ 1, entry == OpenBlock ? ~0ull : ReadFace(m_blocks[entry - FirstMixedBlock].open, face));
+          EnterBlock(next,
+                     face ^ 1,
+                     entry == OpenBlock ? ~0ull : ReadFace(m_blocks[entry - FirstMixedBlock].open, face),
+                     queue);
         }
       }
 
       return true;
+    }
+
+    bool ProbeVoxelGrid::FloodOpen(const Params& params)
+    {
+      constexpr int TopFace = 3;
+
+      std::vector<UVec3> queue;
+      for (uint z = 0; z < m_blockDims.z; ++z)
+      {
+        for (uint x = 0; x < m_blockDims.x; ++x)
+        {
+          EnterBlock(UVec3(x, m_blockDims.y - 1, z), TopFace, ~0ull, queue);
+        }
+      }
+
+      return Spread(queue, params);
+    }
+
+    bool ProbeVoxelGrid::FloodFromLights(const BakeScene& scene, const Params& params)
+    {
+      // A room the sky does not reach is still a room when a light is in it: the bake lights it and a
+      // character walks in it. Each light opens the empty space around it the way the sky opens the
+      // space under it. A light with no empty voxel next to it, sealed in a lamp, opens nothing.
+      std::vector<UVec3> queue;
+      const Vec3 gridMax = m_origin + Vec3(m_dims) * m_voxelSize;
+
+      const auto voxelOf = [&](const Vec3& world, UVec3& voxel) -> bool
+      {
+        if (glm::any(glm::lessThan(world, m_origin)) || glm::any(glm::greaterThanEqual(world, gridMax)))
+        {
+          return false;
+        }
+        voxel = glm::min(UVec3((world - m_origin) / m_voxelSize), m_dims - UVec3(1));
+        return true;
+      };
+
+      // Starts a fill at the first empty voxel `from` reaches along `direction`, or around it when the
+      // direction is zero, within MaxSeedSteps voxels and in sight of `from`. The voxel has to stand in
+      // air: a sign flush on a wall faces into the wall with its back, a lamp sunk into the ceiling sits
+      // in it, and neither may open the inside of what it touches.
+      const auto seed = [&](const Vec3& from, const Vec3& direction) -> void
+      {
+        UVec3 voxel;
+        if (!voxelOf(from, voxel))
+        {
+          return;
+        }
+
+        VoxelState state = At(voxel.x, voxel.y, voxel.z);
+        if (state == VoxelState::Open)
+        {
+          return;
+        }
+
+        if (state == VoxelState::Interior)
+        {
+          if (!InsideSolid(scene, Centre(voxel.x, voxel.y, voxel.z)))
+          {
+            m_litSeeds += OpenVoxel(voxel, queue) && Spread(queue, params) ? 1 : 0;
+          }
+          return;
+        }
+
+        std::vector<Vec3> candidates;
+        if (glm::dot(direction, direction) > 0.0f)
+        {
+          for (int step = 1; step <= MaxSeedSteps; ++step)
+          {
+            candidates.push_back(from + direction * (m_voxelSize * (float) step));
+          }
+        }
+        else
+        {
+          for (int step = 1; step <= MaxSeedSteps; ++step)
+          {
+            for (int z = -1; z <= 1; ++z)
+            {
+              for (int y = -1; y <= 1; ++y)
+              {
+                for (int x = -1; x <= 1; ++x)
+                {
+                  if (x != 0 || y != 0 || z != 0)
+                  {
+                    candidates.push_back(from + Vec3((float) x, (float) y, (float) z) * (m_voxelSize * (float) step));
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        for (const Vec3& candidate : candidates)
+        {
+          if (!voxelOf(candidate, voxel))
+          {
+            continue;
+          }
+
+          // An open voxel needs no ray: the space it is in is open already, which is the common case for a
+          // face out in the street.
+          state = At(voxel.x, voxel.y, voxel.z);
+          if (state == VoxelState::Open)
+          {
+            return;
+          }
+
+          const Vec3 centre = Centre(voxel.x, voxel.y, voxel.z);
+          if (state == VoxelState::Surface || !SegmentIsClear(scene, from, centre, 0.0f) || InsideSolid(scene, centre))
+          {
+            continue;
+          }
+
+          m_litSeeds += OpenVoxel(voxel, queue) && Spread(queue, params) ? 1 : 0;
+          return;
+        }
+      };
+
+      for (const SceneLight& light : scene.lights)
+      {
+        if (light.kind != LightKind::Directional)
+        {
+          seed(light.position, Vec3(0.0f));
+        }
+      }
+
+      // An emissive face lights the side it looks at. Its back is the inside of the mesh it bounds, and a
+      // building with lit windows in its texture is still solid inside.
+      for (const Triangle& tri : scene.triangles)
+      {
+        if (tri.material >= scene.materials.size() ||
+            glm::all(glm::lessThan(scene.materials[tri.material].emissive, Vec3(MinSeedEmission))))
+        {
+          continue;
+        }
+
+        const Vec3 facing  = FacingOf(tri);
+        const float length = glm::length(facing);
+        if (length > 0.0f)
+        {
+          seed(tri.Centroid(), facing / length);
+        }
+      }
+
+      return params.cancel == nullptr || !params.cancel->load();
     }
 
     bool ProbeVoxelGrid::IsUniformBlock(const UVec3& block, VoxelState& state) const

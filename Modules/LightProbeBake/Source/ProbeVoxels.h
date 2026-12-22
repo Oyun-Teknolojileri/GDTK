@@ -18,10 +18,13 @@
  *
  *  - Surface: a voxel a triangle touches. Conservative, so a wall thinner than a voxel still fills
  *    the voxels it passes through, and a gap narrower than one is closed.
- *  - Open: an empty voxel the sky reaches. A flood fill from the top layer of the grid, which is
- *    raised over the geometry above the box, walks the empty voxels.
- *  - Interior: an empty voxel the fill did not reach - inside a closed mesh, a thick wall, the
- *    ground. Watertightness is not needed: a hole wider than a voxel only lets the fill in.
+ *  - Open: an empty voxel light reaches. A flood fill from the top layer of the grid, which is
+ *    raised over the geometry above the box, walks the empty voxels; a second one starts from every
+ *    point and spot light and from the side every emissive face looks at, so a closed room with a
+ *    light in it is open too.
+ *  - Interior: an empty voxel neither fill reached - inside a closed mesh, a thick wall, the
+ *    ground, a closed room with no light in it. Watertightness is not needed: a hole wider than a
+ *    voxel only lets the fill in.
  *
  * A probe in anything but an Open voxel stands in or right next to geometry. It is measured from the
  * nearest open voxel on its own side when there is one in reach (FindPush) and dropped when there is
@@ -53,11 +56,11 @@ namespace ToolKit
     /** What a voxel holds. */
     enum class VoxelState : uint8
     {
-      /** Empty and reached from the sky. A probe may stand here. */
+      /** Empty and reached from the sky or from a light. A probe may stand here. */
       Open,
       /** A triangle passes through it. */
       Surface,
-      /** Empty, but closed off from the sky: inside geometry. */
+      /** Empty, but closed off from the sky and from every light: inside geometry. */
       Interior
     };
 
@@ -88,7 +91,8 @@ namespace ToolKit
       };
 
       /**
-       * Voxelizes the snapshot's triangles in the box and floods the empty voxels from the sky.
+       * Voxelizes the snapshot's triangles in the box and floods the empty voxels from the sky and from
+       * the scene's lights.
        * Surfaces a material marks as passing light are left out, the way the tracer walks through them.
        * @return False with `error` filled when the box is empty or the build was cancelled.
        */
@@ -155,6 +159,12 @@ namespace ToolKit
       /** World centre of a voxel. */
       Vec3 Centre(uint x, uint y, uint z) const;
 
+      /**
+       * Lights and emissive faces that opened space the sky does not reach: a closed room lit from
+       * inside counts each light in it that started a fill of its own.
+       */
+      uint64 m_litSeeds      = 0;
+
       /** Voxels of each state, counted by the build. */
       uint64 m_surfaceCount  = 0;
       uint64 m_openCount     = 0;
@@ -200,6 +210,24 @@ namespace ToolKit
 
       /** Opens the empty voxels the sky reaches from the top layer. False when it was cancelled. */
       bool FloodOpen(const Params& params);
+
+      /**
+       * Opens the empty voxels a point or spot light, or the front of an emissive face, reaches and the
+       * sky did not. False when it was cancelled.
+       */
+      bool FloodFromLights(const BakeScene& scene, const Params& params);
+
+      /**
+       * Opens the voxels of the block at `at` that `light` reaches through its `face`, in ReadFace
+       * order, and queues the block when that opened anything.
+       */
+      void EnterBlock(const UVec3& at, int face, uint64 light, std::vector<UVec3>& queue);
+
+      /** Opens one empty voxel and queues its block. False when the voxel is not Interior. */
+      bool OpenVoxel(const UVec3& voxel, std::vector<UVec3>& queue);
+
+      /** Passes the open voxels of the queued blocks on to their neighbours. False when it was cancelled. */
+      bool Spread(std::vector<UVec3>& queue, const Params& params);
 
       /** Spreads a block's open voxels through its empty ones. */
       static void FloodBlock(Block& block);

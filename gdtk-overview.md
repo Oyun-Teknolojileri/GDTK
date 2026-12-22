@@ -1471,13 +1471,19 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   **Voxel placement** (`ProbeVoxels.h`, `ProbeLeakParams::placement`, the default) replaces the
   rays above with a grid built once per bake. `ProbeVoxelGrid` marks every voxel a triangle touches
   (conservative separating axis test, materials that pass light left out) and floods the empty
-  voxels from the grid's top layer, which is raised over the geometry in the box's footprint; empty
-  space the fill does not reach is Interior - inside a closed mesh, a thick wall, the ground. The grid
+  voxels from the grid's top layer, which is raised over the geometry in the box's footprint. A second
+  fill starts from every point and spot light and from the side every emissive face looks at
+  (`FloodFromLights`, emission over 1e-3; `m_litSeeds` counts the lights that opened space the sky
+  does not reach), so a closed room with a light in it is open. A start must stand in air: none of
+  six axis rays from it may meet the back of a face, so a sign flush on a wall or a glowing block on
+  the ground does not open the solid behind it, and a block whose faces glow outwards, a building
+  with lit windows, stays solid inside. Empty space neither fill reaches is Interior - inside a
+  closed mesh, a thick wall, the ground, a closed room with no light. The grid
   is sparse: blocks of 8x8x8 voxels, where a block no triangle touches is one table entry (all Open or
   all Interior) and only a block with a surface keeps two bits a voxel; the fill walks blocks and
   spreads inside them with bit operations. `voxelSize` 0.1 m, grown only when the grid would take
   more than `maxBytes` (1 GB): Lucy's 216 m Battle box at 0.1 m is 4.4 billion voxels in 56 MB, built
-  in 0.6 s. A fill that reaches under a tenth of the empty space is taken as a
+  in 0.6 s. A fill that reaches under a tenth of the empty space, lights included, is taken as a
   closed sky and makes every empty voxel open. A probe whose lattice position falls in a Surface or an
   Interior voxel is measured from the nearest Open voxel on its own side, at most half a cell and
   0.5 m away (`ProbeVoxelGrid::FindPush`, `voxelPush`, `voxelPushMax`), so the voxel edge is also the
