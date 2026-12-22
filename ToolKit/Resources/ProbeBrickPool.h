@@ -355,6 +355,22 @@ namespace ToolKit
   /** Writes the status into a probe's visibility words, the directions untouched. */
   TK_API void SetProbeBakeStatus(uint words[ProbeBrickPool::VisibilityWords], ProbeBakeStatus status);
 
+  /** Largest push the visibility words can hold along an axis, in lattice cells of the probe's level. */
+  constexpr float ProbePushRange = 0.5f;
+
+  /**
+   * How far from its lattice position a Pushed probe was measured, along the volume's own axes, in
+   * lattice cells of the probe's level. For the editor's point view: like the status it takes bits no
+   * direction uses and no shader reads it. Zero for a bake from before it was recorded.
+   */
+  TK_API Vec3 GetProbePushOffset(const uint words[ProbeBrickPool::VisibilityWords]);
+
+  /**
+   * Writes the push into a probe's visibility words, the directions and the status untouched. Six bits
+   * an axis, clamped to ProbePushRange.
+   */
+  TK_API void SetProbePushOffset(uint words[ProbeBrickPool::VisibilityWords], const Vec3& offset);
+
   /**
    * How much a probe sees of a point, 0..1, from the probe's visibility words.
    *
@@ -370,13 +386,15 @@ namespace ToolKit
   /**
    * Reads one probe's value out of the pool, following the indirection and the slab border.
    * @return Whether the probe's brick holds a slot. `coverage` says whether the probe carries a
-   * value, and `status`, when not null, takes what the bake did with it.
+   * value, and `status`, when not null, takes what the bake did with it. `push`, when not null, takes
+   * GetProbePushOffset of a Pushed probe and zero for any other.
    */
   TK_API bool ReadProbeBrickPoolProbe(const ProbeBrickPool& pool,
                                       const UVec3& probe,
                                       Vec3& dc,
                                       bool& coverage,
-                                      ProbeBakeStatus* status = nullptr);
+                                      ProbeBakeStatus* status = nullptr,
+                                      Vec3* push              = nullptr);
 
   /**
    * The table the shader reads, as R32F values laid out linearly (z slice major) in a 3D texture of
@@ -440,7 +458,8 @@ namespace ToolKit
                                      const UVec3& local,
                                      Vec3& dc,
                                      bool& coverage,
-                                     ProbeBakeStatus* status = nullptr);
+                                     ProbeBakeStatus* status = nullptr,
+                                     Vec3* push              = nullptr);
 
   /** A brick a refinement adds: the level, its brick coordinates on that level's lattice, its slab. */
   struct ProbeLevelBrick

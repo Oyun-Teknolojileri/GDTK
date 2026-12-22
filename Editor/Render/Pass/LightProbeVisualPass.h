@@ -40,6 +40,9 @@ namespace ToolKit
        */
       explicit LightProbeVisualPass(bool cubes = false);
 
+      /** .w of a point's second entry that makes it a line; any marker has a positive one. */
+      static constexpr float LineMark = -1.0f;
+
       void Render() override;
       void PreRender() override;
       void PostRender() override;
@@ -53,6 +56,9 @@ namespace ToolKit
          * Two entries per point: .xyz the world position and .w the radius of the marker, then
          * .rgb its colour. The points are already in world space; the draw uses an identity
          * transform and the vertex shader places every instance from this table.
+         *
+         * A second entry with LineMark in .w makes the point a line instead: it runs from the
+         * position along .xyz, as thick as the radius. Spheres only.
          */
         std::vector<Vec4> Samples;
 

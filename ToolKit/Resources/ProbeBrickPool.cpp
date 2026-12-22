@@ -469,19 +469,37 @@ namespace ToolKit
   namespace
   {
     /** Where the bake status sits in the visibility words: right after the last direction. */
-    constexpr uint StatusWord  = ProbeVisibilityDirections >> 3u;
-    constexpr uint StatusShift = (ProbeVisibilityDirections & 7u) * 4u;
-    constexpr uint StatusMask  = 15u;
+    constexpr uint StatusWord    = ProbeVisibilityDirections >> 3u;
+    constexpr uint StatusShift   = (ProbeVisibilityDirections & 7u) * 4u;
+    constexpr uint StatusMask    = 15u;
 
-    /** The status of a pool texel, Unknown for a pool without visibility words. */
-    ProbeBakeStatus ReadPoolStatus(const ProbeBrickPool& pool, size_t texelIndex)
+    /**
+     * The push follows the status, PushAxisBits an axis. PushZeroCode is no push and the codes to either
+     * side of it reach ProbePushRange; PushUnsetCode is what the open word leaves in an older bake.
+     */
+    constexpr uint PushShift     = StatusShift + 4u;
+    constexpr uint PushAxisBits  = 6u;
+    constexpr uint PushAxisMask  = (1u << PushAxisBits) - 1u;
+    constexpr uint PushUnsetCode = PushAxisMask;
+    constexpr int PushZeroCode   = 31;
+
+    static_assert(PushShift + PushAxisBits * 3u <= 32u, "The push does not fit beside the status.");
+
+    /** What the bake recorded of a pool texel; Unknown and no push for a pool without visibility words. */
+    void ReadPoolBakeRecord(const ProbeBrickPool& pool, size_t texelIndex, ProbeBakeStatus* status, Vec3* push)
     {
-      if (pool.visibility.size() != pool.PoolTexels() * ProbeBrickPool::VisibilityWords)
+      const bool recorded         = pool.visibility.size() == pool.PoolTexels() * ProbeBrickPool::VisibilityWords;
+      const uint* words           = recorded ? &pool.visibility[texelIndex * ProbeBrickPool::VisibilityWords] : nullptr;
+      const ProbeBakeStatus state = recorded ? GetProbeBakeStatus(words) : ProbeBakeStatus::Unknown;
+      if (status != nullptr)
       {
-        return ProbeBakeStatus::Unknown;
+        *status = state;
       }
 
-      return GetProbeBakeStatus(&pool.visibility[texelIndex * ProbeBrickPool::VisibilityWords]);
+      if (push != nullptr)
+      {
+        *push = state == ProbeBakeStatus::Pushed ? GetProbePushOffset(words) : Vec3(0.0f);
+      }
     }
   } // namespace
 
@@ -494,6 +512,32 @@ namespace ToolKit
   void SetProbeBakeStatus(uint words[ProbeBrickPool::VisibilityWords], ProbeBakeStatus status)
   {
     words[StatusWord] = (words[StatusWord] & ~(StatusMask << StatusShift)) | ((uint) status << StatusShift);
+  }
+
+  Vec3 GetProbePushOffset(const uint words[ProbeBrickPool::VisibilityWords])
+  {
+    Vec3 offset(0.0f);
+    for (int axis = 0; axis < 3; ++axis)
+    {
+      const uint code = (words[StatusWord] >> (PushShift + (uint) axis * PushAxisBits)) & PushAxisMask;
+      if (code != PushUnsetCode)
+      {
+        offset[axis] = (float) ((int) code - PushZeroCode) / (float) PushZeroCode * ProbePushRange;
+      }
+    }
+
+    return offset;
+  }
+
+  void SetProbePushOffset(uint words[ProbeBrickPool::VisibilityWords], const Vec3& offset)
+  {
+    for (int axis = 0; axis < 3; ++axis)
+    {
+      const float share = glm::clamp(offset[axis] / ProbePushRange, -1.0f, 1.0f);
+      const uint code   = (uint) (PushZeroCode + (int) std::lround(share * (float) PushZeroCode));
+      const uint shift  = PushShift + (uint) axis * PushAxisBits;
+      words[StatusWord] = (words[StatusWord] & ~(PushAxisMask << shift)) | (code << shift);
+    }
   }
 
   namespace
@@ -549,13 +593,19 @@ namespace ToolKit
                                const UVec3& probe,
                                Vec3& dc,
                                bool& coverage,
-                               ProbeBakeStatus* status)
+                               ProbeBakeStatus* status,
+                               Vec3* push)
   {
     dc       = Vec3(0.0f);
     coverage = false;
     if (status != nullptr)
     {
       *status = ProbeBakeStatus::Unknown;
+    }
+
+    if (push != nullptr)
+    {
+      *push = Vec3(0.0f);
     }
 
     if (probe.x >= pool.probeGrid.x || probe.y >= pool.probeGrid.y || probe.z >= pool.probeGrid.z)
@@ -597,10 +647,7 @@ namespace ToolKit
     uint16 alpha           = 0;
     ReadPoolTexel(pool.pool, pool.PoolTextureSize(), texel, dc, alpha);
     coverage = ProbeAlphaCovered(alpha);
-    if (status != nullptr)
-    {
-      *status = ReadPoolStatus(pool, TexelIndex(pool.PoolTextureSize(), texel));
-    }
+    ReadPoolBakeRecord(pool, TexelIndex(pool.PoolTextureSize(), texel), status, push);
     return true;
   }
 
@@ -847,13 +894,19 @@ namespace ToolKit
                               const UVec3& local,
                               Vec3& dc,
                               bool& coverage,
-                              ProbeBakeStatus* status)
+                              ProbeBakeStatus* status,
+                              Vec3* push)
   {
     dc       = Vec3(0.0f);
     coverage = false;
     if (status != nullptr)
     {
       *status = ProbeBakeStatus::Unknown;
+    }
+
+    if (push != nullptr)
+    {
+      *push = Vec3(0.0f);
     }
 
     const size_t poolBricks = (size_t) pool.poolGrid.x * pool.poolGrid.y * pool.poolGrid.z;
@@ -868,10 +921,7 @@ namespace ToolKit
     uint16 alpha = 0;
     ReadPoolTexel(pool.pool, pool.PoolTextureSize(), texel, dc, alpha);
     coverage = ProbeAlphaCovered(alpha);
-    if (status != nullptr)
-    {
-      *status = ReadPoolStatus(pool, TexelIndex(pool.PoolTextureSize(), texel));
-    }
+    ReadPoolBakeRecord(pool, TexelIndex(pool.PoolTextureSize(), texel), status, push);
     return true;
   }
 

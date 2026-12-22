@@ -1047,13 +1047,22 @@ namespace ToolKit
         data.visibility.assign(probeCount * ProbeBrickPool::VisibilityWords, ProbeVisibilityOpenWord);
       }
 
+      const Mat3 worldToVolume = glm::inverse(Mat3(request.volumeTransform));
       for (size_t probe = 0; probe < probeCount; ++probe)
       {
         if (!data.valid[probe] && !leftInvalid[probe])
         {
           status[probe] = data.blocked[probe] ? ProbeBakeStatus::DroppedWalledOff : ProbeBakeStatus::Filled;
         }
-        SetProbeBakeStatus(&data.visibility[probe * ProbeBrickPool::VisibilityWords], status[probe]);
+
+        uint* words = &data.visibility[probe * ProbeBrickPool::VisibilityWords];
+        SetProbeBakeStatus(words, status[probe]);
+
+        // Where a pushed probe was measured, in cells along the volume's axes, for the editor's view.
+        if (status[probe] == ProbeBakeStatus::Pushed)
+        {
+          SetProbePushOffset(words, worldToVolume * (tracePositions[probe] - positions[probe]) / cellSize);
+        }
       }
 
       if (!request.reportPoints.empty())

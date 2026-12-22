@@ -1402,7 +1402,10 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   drops, against a surface orange, inside geometry red, walled off from the traced probes yellow. The
   status sits in 4 bits of the visibility words no direction uses, so it costs no memory, no file
   size and no shader work, and the `.pbs` version did not change; a bake from before it shows only
-  light grey (has a value) and dark red (dropped). The key is drawn in the viewport's lower left
+  light grey (has a value) and dark red (dropped). The next 18 bits hold how far a pushed probe was
+  moved (`GetProbePushOffset`, six bits an axis, in cells of its level): the point view draws it where
+  it was measured, with a line to its lattice position, which is still where the shader reads it. A
+  bake from before that shows its pushed probes on the lattice. The key is drawn in the viewport's lower left
   corner, right of the density key when both views are on (`EditorViewport::DrawProbeLegends`). Zero traces every probe.
 
   **`VisualizeProbeDensity`** (editor half of the volume, next to the other Visualize rows) paints the

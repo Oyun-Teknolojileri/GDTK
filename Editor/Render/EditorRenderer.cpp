@@ -765,6 +765,9 @@ namespace ToolKit
       /** A level marker's radius at most this share of its own spacing. */
       constexpr float LevelMarkerFraction = 0.3f;
 
+      /** Radius of the line from a pushed probe to its lattice position, over its marker's radius. */
+      constexpr float PushLineFraction    = 0.15f;
+
       /** LevelSplit to the power `level`: how much finer a level's lattice is than the base. */
       uint ProbeLevelScale(uint level)
       {
@@ -1279,17 +1282,25 @@ namespace ToolKit
                 ? view.markerRadius
                 : glm::min(view.markerRadius, LevelMarkerFraction * view.size.x / (float) resolution.x);
 
-        const auto pushPoint = [&](const UVec3& probe, const Vec3& color)
+        const auto pushPoint = [&](const UVec3& probe, const Vec3& color, const Vec3& push = Vec3(0.0f))
         {
-          // The same cell centres the baker traces, so a point sits where its probe is.
+          // The same cell centres the baker traces, so a point sits where its probe is. A pushed probe
+          // is drawn where it was measured, tied to the lattice position the shader reads it at.
           const Vec3 uvw((probe.x + 0.5f) / (float) resolution.x,
                          (probe.y + 0.5f) / (float) resolution.y,
                          (probe.z + 0.5f) / (float) resolution.z);
-          const Vec3 local    = view.boxMin + uvw * view.size;
-          const Vec3 position = Vec3(view.world * Vec4(local, 1.0f));
+          const Vec3 local   = view.boxMin + uvw * view.size;
+          const Vec3 lattice = Vec3(view.world * Vec4(local, 1.0f));
+          const Vec3 offset  = Vec3(view.world * Vec4(push / Vec3(resolution) * view.size, 0.0f));
 
-          samples.push_back(Vec4(position, markerRadius));
+          samples.push_back(Vec4(lattice + offset, markerRadius));
           samples.push_back(Vec4(color, 1.0f));
+
+          if (push != Vec3(0.0f))
+          {
+            samples.push_back(Vec4(lattice, markerRadius * PushLineFraction));
+            samples.push_back(Vec4(offset, LightProbeVisualPass::LineMark));
+          }
         };
 
         if (brickView.level > 0)
@@ -1304,15 +1315,17 @@ namespace ToolKit
                 Vec3 dc(0.0f);
                 bool coverage          = false;
                 ProbeBakeStatus status = ProbeBakeStatus::Unknown;
-                ReadProbeBrickPoolSlab(*view.bricks, brickView.slot, UVec3(x, y, z), dc, coverage, &status);
+                Vec3 push(0.0f);
+                ReadProbeBrickPoolSlab(*view.bricks, brickView.slot, UVec3(x, y, z), dc, coverage, &status, &push);
                 if (view.showStatus)
                 {
-                  pushPoint(first + UVec3(x, y, z), statusColor(ProbeStatusStyleOf(status, coverage)));
+                  pushPoint(first + UVec3(x, y, z), statusColor(ProbeStatusStyleOf(status, coverage)), push);
                 }
                 else if (coverage)
                 {
                   pushPoint(first + UVec3(x, y, z),
-                            glm::clamp(dc * (0.282095f * view.intensity), Vec3(0.0f), Vec3(1.0f)));
+                            glm::clamp(dc * (0.282095f * view.intensity), Vec3(0.0f), Vec3(1.0f)),
+                            push);
                 }
               }
             }
@@ -1340,18 +1353,19 @@ namespace ToolKit
               Vec3 dc(0.0f);
               bool coverage          = false;
               ProbeBakeStatus status = ProbeBakeStatus::Unknown;
-              ReadProbeBrickPoolProbe(*view.bricks, probe, dc, coverage, &status);
+              Vec3 push(0.0f);
+              ReadProbeBrickPoolProbe(*view.bricks, probe, dc, coverage, &status, &push);
 
               // The colour is the light the probe holds - that is what the view is for - and a probe
               // the shader drops is not drawn. The status palette is opt in, and it answers a
               // different question: what the bake did with every probe of a slotted brick.
               if (view.showStatus)
               {
-                pushPoint(probe, statusColor(ProbeStatusStyleOf(status, coverage)));
+                pushPoint(probe, statusColor(ProbeStatusStyleOf(status, coverage)), push);
               }
               else if (coverage)
               {
-                pushPoint(probe, ProbeSampleColor(*view.bricks, probe, view.intensity));
+                pushPoint(probe, ProbeSampleColor(*view.bricks, probe, view.intensity), push);
               }
             }
           }

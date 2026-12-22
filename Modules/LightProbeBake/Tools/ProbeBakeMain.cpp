@@ -1039,7 +1039,36 @@ namespace ToolKit
         }
         statusOk = statusOk && GetProbeBakeStatus(statusWords) == ProbeBakeStatus::DroppedWalledOff;
         printf("[selftest] probe bake status: %s\n", statusOk ? "passed" : "FAILED");
-        failures         += statusOk ? 0 : 1;
+        failures                                        += statusOk ? 0 : 1;
+
+        // The push shares them too. An older bake holds ones there and reads as no push.
+        uint pushWords[ProbeBrickPool::VisibilityWords]  = {ProbeVisibilityOpenWord,
+                                                            ProbeVisibilityOpenWord,
+                                                            ProbeVisibilityOpenWord,
+                                                            ProbeVisibilityOpenWord};
+        SetProbeBakeStatus(pushWords, ProbeBakeStatus::Pushed);
+        bool pushOk               = GetProbePushOffset(pushWords) == Vec3(0.0f);
+
+        // Half a code step, the most rounding may cost.
+        const float pushTolerance = ProbePushRange / 62.0f + 1.0e-5f;
+        const Vec3 pushes[]       = {Vec3(0.0f), Vec3(0.5f, -0.5f, 0.13f), Vec3(-0.27f, 0.41f, -0.02f)};
+        for (const Vec3& push : pushes)
+        {
+          SetProbePushOffset(pushWords, push);
+          const Vec3 error = glm::abs(GetProbePushOffset(pushWords) - push);
+          pushOk           = pushOk && glm::all(glm::lessThanEqual(error, Vec3(pushTolerance)));
+          pushOk           = pushOk && GetProbeBakeStatus(pushWords) == ProbeBakeStatus::Pushed;
+          for (uint direction = 0; direction < ProbeVisibilityDirections; ++direction)
+          {
+            pushOk = pushOk && ProbeVisibilityCode(pushWords, direction) == ProbeVisibilityOpen;
+          }
+        }
+        SetProbePushOffset(pushWords, Vec3(0.0f));
+        pushOk = pushOk && GetProbePushOffset(pushWords) == Vec3(0.0f);
+        SetProbePushOffset(pushWords, Vec3(2.0f));
+        pushOk = pushOk && GetProbePushOffset(pushWords) == Vec3(ProbePushRange);
+        printf("[selftest] probe push offset: %s\n", pushOk ? "passed" : "FAILED");
+        failures         += pushOk ? 0 : 1;
 
         const float wall  = 4.0f;
         for (uint z = 0; z < 8; ++z)
