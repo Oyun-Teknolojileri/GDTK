@@ -590,16 +590,22 @@ instead of the sky, over the whole picture - the g buffer keeps its own depth bu
 
 #### Depth grid occlusion culling (`OcclusionCulling` graphic setting, off by default)
 
-`BuildDepthGrid` runs at the end of `ForwardSceneRenderPath::Render`, once the frame's passes are done, and
-reduces the depth that frame drew to one float per `DepthGridBlockSize` (8) block. The reduction is `depthGridFrag.shader`, drawn with a `FullQuadPass` into an RGBA32F target the size
-of the grid (screen / 8); only the first channel, the block's farthest depth, is read back. A read is issued
-once per frame and it is asynchronous - `BeginReadPixels` into one of two slots, polled by
-`ConsumeDepthGridReads` in the next frame's `PreRender` - so the frame overlaps the transfer instead of waiting for
-it. Building it at the end of the frame rather than at the top of the next one starts the read a frame earlier:
-where the GPU keeps up, the grid a frame culls against is one frame old instead of two (see the measurements
-below); a GPU bound phone reads it two frames late either way, and neither point costs frame time. Two cullers read that grid, both through `IsOccludedByGrid`, which projects a world space box, takes the
-volume's nearest depth along the view, and answers true only when every grid block inside the on-screen
-footprint holds a depth nearer than that point:
+`BuildDepthGrid` runs at the end of `ForwardSceneRenderPath::Render`, once the frame's passes are done, and reduces
+the depth that frame drew to the farthest depth of every 8x8 pixel block (`DepthGridBlockSize`). The reduction is
+`depthGridFrag.shader`, drawn in two levels by `ReduceDepth`, a `FullQuadPass` each: 4x4 pixels to a texel, then 2x2
+of those. One pass with the same 64 fetches gives the same grid, but a fragment that long is what made the reduction
+expensive on a phone (see the measurements below). Both targets are RGBA8 with the depth packed as 24 bits into the
+color channels: GL ES 3.0 and WebGL 2 can render to that format and read it back without an extension, and it is a
+quarter of the bytes of the RGBA32F target this used to be. A screen that is not a multiple of eight keeps the blocks
+its edge cuts: the grid is rounded up, and `m_depthGridBlocksOnScreen` carries the screen's real size in blocks to
+everything that turns a screen position into a cell. The read is asynchronous - `BeginReadPixels` into one of two
+slots, polled by `ConsumeDepthGridReads` in the next frame's `PreRender` - so the frame overlaps the transfer instead
+of waiting for it. Building it at the end of the frame rather than at the top of the next one starts the read a frame
+earlier: where the GPU keeps up, the grid a frame culls against is one frame old instead of two (see the measurements
+below); a GPU bound phone reads it two frames late either way, and neither point costs frame time. Two cullers read
+that grid, both through `IsOccludedByGrid`, which projects a world space box, takes the volume's nearest depth along
+the view, and answers true only when every grid block inside the on-screen footprint holds a depth nearer than that
+point:
 
 - **Lights** (`CullOccludedLights`) drop a local light from the frame entirely - no atlas slot, no shadow
   map. The box is the light's radius, and the nearest depth comes from the sphere that box encloses, which
@@ -613,10 +619,41 @@ footprint holds a depth nearer than that point:
   with an invalid box. An entity that straddles an occluder edge survives on its own: the test needs every
   block it covers to be nearer, and the block holding its visible part is not.
 
-Both need `OcclusionStreakToCull` (3) consecutive such frames before the drop, and a camera *switch* (a
-different camera looks through this path) invalidates the grid and the streaks, since a grid reduced from another view
-proves nothing about this one. A camera that merely *moved* is handled by the reprojection described below: the grid is
-carried into the frame being drawn, and the blocks that no depth lands on are treated as unknown.
+An orthographic camera is not culled at all (`OcclusionCullingEnabled`). The test reads distances out of the
+perspective division, and without one a volume in plain sight can read as hidden: in some orthographic views most of
+the picture used to be missing.
+
+**A grid is built on every frame while anything moves and on none while the scene stands still.**
+`DepthGridRefreshNeeded` decides in `SetPassParams`, once the frame's jobs are known. A camera whose view projection
+changed always gets a new grid. One that held still compares `FrameDepthSignature` - the view, the target's size and
+the opaque jobs that survived the culling, each with its entity's spatial generation, its mesh and its material's
+version - against the signature the grid in hand, or a read in flight, was built with, and an equal one skips the
+reduction, the MSAA depth resolve and the read. A frame with a skinned, animated or shader material job in it has no
+signature, because its depth can move without any of those changing, and always builds.
+`DepthGridMaxIdleFrames` (30) bounds what the signature can not see, such as a vertex buffer written in place.
+
+The same decision lets the forward pass throw its depth away. `SceneRenderPathParams::DiscardDepth` is set by a host
+that tests nothing against the scene's depth afterwards - `GameRenderer`, not the editor, whose gizmos and volumes
+do - and on a frame that builds no grid `ForwardRenderPassParams::invalidateDepthBuffer` then invalidates depth and
+stencil at the end of the pass, **before** the MSAA color resolve: a tile based GPU writes out everything the
+framebuffer still holds when the resolve reads it, so a depth invalidated after that has already been paid for.
+
+Measured on the reference phone of this work (TECNO CL7, PowerVR MT6855, 2071x918, MSAA 2x, city scene), frame time:
+
+| | before | now | culling off |
+|---|---|---|---|
+| still camera | 85.4 ms | 65.2 ms | 76.8 ms |
+| walking camera | 85.6 ms | 70.7 ms | 71.1 ms |
+
+Of the 21 ms the grid used to cost there whether it dropped anything or not, 17 were the reduction as one 8x8 loop,
+1 the read and 2.5 the MSAA depth resolve together with the depth it needs kept. Unrolling the loop left 8 of the 17,
+the two levels 3. Throwing the depth away is not measurable on that phone by itself: with culling off the frame takes
+76.8 ms with it and without it. It is there for the devices whose memory bandwidth is the limit.
+
+Lights and meshes both need `OcclusionStreakToCull` (3) consecutive hidden frames before the drop, and a camera
+*switch* (a different camera looks through this path) invalidates the grid and the streaks, since a grid reduced from
+another view proves nothing about this one. A camera that merely *moved* is handled by the reprojection described
+below: the grid is carried into the frame being drawn, and the blocks that no depth lands on are treated as unknown.
 
 A streak is reset only by evidence that the volume is in front: a depth test that fails. A verdict that says nothing
 - the volume lands on an unknown cell, or a corner is behind the near plane - keeps the streak where it was. A moving
@@ -660,9 +697,10 @@ The read itself is asynchronous, and that was the bigger half of the build. `Bui
 before the frame culls, and installs the newest one that landed together with the view it was reduced with - the
 pixels are a frame or two old by then, and comparing them against whichever camera is current would compare two
 views. `InvalidateDepthGrid` marks the reads in flight so one cannot land later and reinstate a grid that was
-dropped. There is no interval between reads: the frame overlaps the transfer, two slots keep one in flight every
-frame, and a grid a frame old describes the picture as well as a fresher copy would. What the asynchronous read
-buys, same scene, measured with a scope around the issue and the old blocking call:
+dropped. A scene in motion reads every frame, with no interval between reads: the frame overlaps the transfer, two
+slots keep one in flight every frame, and skipping one would save little and let a stale grid outlive a change by
+longer. What the asynchronous read buys, same scene, measured with a scope around the issue and the old blocking
+call:
 
 A backend without the asynchronous form does not skip the read, it moves it: the slot is parked with the target the
 grid was drawn into and the consume above does the blocking read, a frame after the frame that filled it (see 5.1).
@@ -682,7 +720,8 @@ Three invariants make this work and are easy to break:
 - **The depth the grid reduces has to survive the frame's passes.** The grid is reduced from the depth the
   forward pass drew, after the post process chain, so nothing in that chain may clear or discard it.
   `GammaTonemapFxaaPass` clears only `ColorStencilBits`, the post process passes write their own targets, and the
-  forward pass keeps its depth (`invalidateDepthBuffer` is off) while occlusion culling is on. The reduction runs
+  forward pass keeps its depth (`invalidateDepthBuffer` is off) on every frame that builds a grid, which is why that
+  is decided before the passes run. The reduction runs
   inside `ForwardSceneRenderPath::Render`, before it returns, which keeps the editor out of it: its gizmo pass
   clears depth for the overlays it draws afterwards. `Render` still clears depth + stencil at the top of the
   frame, which keeps the forward pass's assumption intact (it skips its own depth clear when a pre process pass
@@ -714,33 +753,57 @@ and a thin surface seen at a shallow angle slides inside a block whose farthest 
 front of it; the cull reads that as "behind what the frame shows" and drops a surface that is visible, which is
 what made thin geometry flicker out. The depth attachment is always the frame size.
 
-**The grid is in the screen space of the frame it was reduced from, so it is carried into the frame being drawn
-before it is tested**, always: it used to be the `OcclusionReprojection` setting, removed because the only thing
-off did was test against a stale grid, which drops what the camera has just revealed (`GraphicSettings` drops the
-value from a settings file that still has it). A grid is at least
-one frame old, and a camera that moved in between slides the whole picture across the blocks: a block that held a near
-occluder can end up under a volume that is in front of nothing, and dropping that volume leaves a hole the next frame
-fills with sky. `WarpDepthGrid` reprojects every block with its depth - back through the projection's third row into a
-view space distance (`d = P[3][2] / (ndcZ + P[2][2])`, one division, no inverse matrix), into the frame's view, and
-into that view's clip space. The block is a square in the frame it was reduced from, so it is splatted as the quad
-its four corners make at the block's farthest depth, not as a point: adjacent blocks share an edge, the quads scale
-with the local stretch of the warp, and the cells between two block centres - which a point per block left empty
-whenever the grid stretched - are covered. Per cell the farthest depth that lands on it wins. It runs on the frame
-pool with one rectangle per block and a serial fold, because two blocks can land on the same cell and the farthest
-has to win, and it is cached against the view and the read it was built from, so a still camera pays nothing after
-the first frame.
+**The grid is in the screen space of the frame it was reduced from, so it is carried into the frame being drawn before
+it is tested**, always: it used to be the `OcclusionReprojection` setting, removed because the only thing off did was
+test against a stale grid, which drops what the camera has just revealed (`GraphicSettings` drops the value from a
+settings file that still has it). A grid is at least one frame old, and a camera that moved in between slides the
+whole picture across the blocks: a block that held a near occluder can end up under a volume that is in front of
+nothing, and dropping that volume leaves a hole the next frame fills with sky. `WarpDepthGrid` reprojects every block
+with its depth - back into a view space distance (one over the distance is linear in the window depth, from the near
+plane at zero to the far plane at one, so `DepthDecoder` needs no inverse matrix), into the frame's view, and into
+that view's clip space. The block is a square in the frame it was reduced from, so it is splatted as the quad its four
+corners make at the block's farthest depth, not as a point: adjacent blocks share an edge, the quads scale with the
+local stretch of the warp, and the cells between two block centres - which a point per block left empty whenever the
+grid stretched - are covered. Per cell the farthest depth that lands on it wins. It is cached against the view
+projection and the read it was built from, so a scene that stands still pays nothing after the first frame, and a grid
+that was reduced in the very view being culled is decoded in place without a splat.
 
-What the warp adds beyond moving the depths is the **answer for what it could not carry**: a cell no block lands on is
-a place the grid says nothing about, and a volume whose footprint touches one is kept. That is the whole point - a
-column that has moved off what it covered leaves exactly that region empty, so the geometry behind it is drawn on the
-frame it becomes visible, while the surfaces the warp did place still cull. A still camera covers every cell and
-drops within about a percent of what a point per block did; a pan trades culls for the places the picture
-genuinely lost. Measured on the city scene, 2729 candidates, a pan of 0.6 units per frame: 1411 to 1558 meshes
-dropped without reprojection (and holes where the camera uncovered geometry), 881 to 1440 with it, and 1539
-either way under a smooth motion that keeps the blocks overlapping. Those pan numbers are the point scatter's.
-Measured again with the quad on the insomnia city build (web, 1280x720, 4 s strafe): 185 to 682 meshes dropped
-during the move against 38 to 265 with the point, and 1386 on the still camera against 1406 - the corner depth
-and the block boundary cells are a little more conservative than a centre point.
+The warp runs on the calling thread. It used to hand the blocks to the frame pool and fold the results serially,
+which did not make a frame shorter on the reference phone and cost 15 ms of processor time a frame over all cores.
+The loop is written in single floats instead, and on the calling thread it now takes, moving camera, Ryzen 5 7535HS:
+
+| build | screen | on the frame pool, before | on the calling thread, now |
+|-------|--------|---------------------------|----------------------------|
+| Release | 2071x918 | 0.79 ms | 0.89 ms |
+| Release | 3840x2160 | 5.1 ms | 4.9 ms |
+| Debug (the editor) | 1280x720 | 5.4 ms | 2.4 ms |
+| Debug (the editor) | 2071x918 | 10.9 ms | 4.9 ms |
+
+What the warp adds beyond moving the depths is the **answer for what it could not carry**: a cell the blocks cover
+less than `DepthGridMinCoverage` (three quarters) of is a place the grid says nothing about, and a volume whose
+footprint touches one is kept. That is the whole point - a column that has moved off what it covered leaves exactly
+that region empty, so the geometry behind it is drawn on the frame it becomes visible, while the surfaces the warp did
+place still cull. A still camera covers every cell and drops within about a percent of what a point per block did; a
+pan trades culls for the places the picture genuinely lost. Measured on the city scene, 2729 candidates, a pan of 0.6
+units per frame: 1411 to 1558 meshes dropped without reprojection (and holes where the camera uncovered geometry), 881
+to 1440 with it, and 1539 either way under a smooth motion that keeps the blocks overlapping. Those pan numbers are
+the point scatter's. Measured again with the quad on the insomnia city build (web, 1280x720, 4 s strafe): 185 to 682
+meshes dropped during the move against 38 to 265 with the point, and 1386 on the still camera against 1406 - the
+corner depth and the block boundary cells are a little more conservative than a centre point.
+
+The three quarters are what keeps the picture of a moving camera whole. A cell used to count as known as soon as one
+quad reached into it, however little, and a mesh that showed through the rest of it was dropped for a few frames.
+Pixels of the city scene that differ from the same frame without culling, 957x541, 100 frames, grid read two frames
+late:
+
+| camera | wrong pixels a frame, before (worst frame) | now (worst frame) | meshes dropped, before and now |
+|--------|--------------------------------------------|-------------------|--------------------------------|
+| walk at 30 fps | 15.2 (366) | 1.0 (13) | 1350 and 1241 |
+| strafe at 30 fps | 117.0 (152) | 0.3 (2) | 1832 and 1674 |
+| turn at 30 fps | 6.0 (127) | 0.5 (3) | 1552 and 1533 |
+
+The price is in the last column, and it grows with the distance between two frames: the phone above draws the same
+walk at 14 frames a second and drops 1225 meshes a frame where it used to drop 1484.
 
 The quad a block splats is the block's own, so the cells inside a single surface are covered by the quads of its
 blocks and only a depth discontinuity - a real disocclusion - is left between them. Nothing is filled from the
@@ -748,8 +811,7 @@ neighbours: that was implemented and measured, both unconditionally and with a d
 times it brought the artifact back. On a thin occluder - a railing, a ladder - the gap a pan opens is one or two
 cells wide, and a fill closes it and hands the grid an opinion it does not have. The unconditional fill recovered
 about 300 meshes per frame on the pan and cost 12% of the still camera's drops; the gated one recovered most of
-that back and still closed the thin gaps. A cell no block covers stays unknown, and a volume that lands on one is
-drawn.
+that back and still closed the thin gaps. An uncovered cell stays unknown, and a volume that lands on one is drawn.
 
 A quad's cell range is pulled in by `WarpRectEdgeTolerance`, a thousandth of a cell. An edge that lands on a cell
 boundary - every edge does when the camera holds still - otherwise comes out of the projection a rounding error
@@ -777,18 +839,17 @@ of the still camera's drops. Both were measured and left out.
 
 The test itself works in the frame's own view: `m_occlusionTestView` and `m_occlusionTestViewProj` hold it,
 `IsOccludedByGrid` projects the volume into it, and the comparison is in view space distance, which the warp
-decodes from the depth the grid holds. With the option off the two are set to the grid's own view and the warp
-degenerates to a copy, which is the older behaviour: the grid is trusted where it was reduced, culling keeps more
-of the scene, and a volume the camera has just revealed can stay dropped.
+decodes from the depth the grid holds.
 
 **The depth the comparison is made in is decoded rather than stored**, so it gives up a little instead of
 trusting it: a volume's own nearest depth is computed exactly from the box in the frame's view, while the grid
 holds depths that went through the frame's depth attachment and back out of the projection's third row, and the
 two are close rather than bit identical. A surface sitting exactly at the volume's nearest point can then read
 back as being in front of it, and a flat volume that fills its own footprint (a wall panel, a shelf front)
-proves it is hidden by itself. `LinearDepthSlack` gives up 5e-4 of the volume's own depth for that, and the read
-back target is RGBA32F for the same reason: an eight bit channel puts a decoded depth and a computed one inside
-one quantization step near a far plane of a thousand. A `lowp` fetch used to quantize a sampled depth to 1/2048
+proves it is hidden by itself. `LinearDepthSlack` gives up 5e-4 of the volume's own depth for that, and the depth
+is read back in 24 bits for the same reason: a single eight bit channel would put a decoded depth and a computed one
+inside one quantization step near a far plane of a thousand. The packing rounds away from the camera, the side that
+can only keep a volume drawn. A `lowp` fetch used to quantize a sampled depth to 1/2048
 of the range as well, and the window depth path carried its own two step margin for it, until the highp default
 described in 3.2.
 
@@ -810,6 +871,7 @@ struct PassRequirements
   GpuProgramPtr program;          // optional pre-built program
   FramebufferPtr frameBuffer;
   GraphicBitFields clearBits;
+  GraphicBitFields discardBits;   // thrown away when the pass ends, see Renderer::FinishPass
   std::unordered_map<int, TexturePtr>    textures;           // slot-indexed
   std::unordered_map<String, TexturePtr> semanticTextures;   // name-indexed, resolved AFTER program bind
   std::unordered_map<int, UniformBuffer*> customUbos;         // pass-specific UBOs (slot 7 in particular)
@@ -823,7 +885,7 @@ struct PassRequirements
 1. Shader defines -> recompile fragment shader.
 2. Build or reuse `GpuProgramPtr` from vert+frag (fails loudly if either is missing).
 3. Bind the program.
-4. Bind the framebuffer + clear bits.
+4. Bind the framebuffer + clear and discard bits.
 5. Apply the passive RenderState (depth test/write, stencil, blend override, etc.).
 6. Stage scissor (if enabled).
 7. Bind custom UBOs by slot -> bind textures by slot -> bind textures by semantic name.
@@ -1127,7 +1189,7 @@ and the null backend cannot - Vulkan's `ReadPixels` is still a TODO - so there t
 capability is off, `BuildDepthGrid` does not start anything, it parks the request in its slot together with the
 target the grid was drawn into, and `ConsumeDepthGridReads` performs the blocking read a frame later. That is the
 cheap moment there: the frame that filled the target is behind the GPU by then, so the wait is a copy of
-240 x 135 x 16 bytes rather than a whole frame of queued commands. Reading where the grid is drawn would be the
+240 x 135 x 4 bytes rather than a whole frame of queued commands. Reading where the grid is drawn would be the
 expensive spot, and it is the spot a naive "just read it synchronously" lands on.
 
 The null backend answers false too, and Vulkan's `ReadPixels` is still a TODO, so on those the grid silently

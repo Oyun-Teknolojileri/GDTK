@@ -12,8 +12,8 @@
 #include "Material.h"
 #include "Mesh.h"
 #include "Pass.h"
-#include "Shader.h"
 #include "Profiler.h"
+#include "Shader.h"
 #include "ToolKit.h"
 
 #include "DebugNew.h"
@@ -58,7 +58,7 @@ namespace ToolKit
   {
     TK_PROFILE_FUNCTION();
 
-    // Pre-bind the slot-7 custom UBO (if any — set via m_requirements.customUbos by the
+    // Pre-bind the slot-7 custom UBO (if any - set via m_requirements.customUbos by the
     // caller's onPreRender callback, typically the Grid's UBO). Doing this once at the
     // top of Render() means every subsequent renderer->Render(job) sees a descriptor set
     // already pointed at the right VkBuffer, so the grid material's draw picks up its
@@ -75,7 +75,7 @@ namespace ToolKit
     // dynamically per-config-material). Pull vert/frag from m_programConfigMat so
     // ApplyRequirements has a valid program. For jobs that override the material
     // (shader materials, two-sided translucent), the per-job renderer->Render path
-    // rebinds with the right program internally — the customUbos binding we set
+    // rebinds with the right program internally - the customUbos binding we set
     // here survives across those rebinds.
     m_requirements.fragmentShader = m_programConfigMat->GetFragmentShaderVal();
     m_requirements.vertexShader   = m_programConfigMat->GetVertexShaderVal();
@@ -93,22 +93,14 @@ namespace ToolKit
     Pass::PreRender();
 
     // Set self data.
-    Renderer* renderer           = GetRenderer();
+    Renderer* renderer = GetRenderer();
 
-    GraphicBitFields discardBits = GraphicBitFields::None;
-    if (m_params.invalidateDepthBuffer)
-    {
-      if (m_params.FrameBuffer->IsMultiSampled() && m_params.resolveFrameBuffer != nullptr)
-      {
-        discardBits = GraphicBitFields::AllBits;
-      }
-      else
-      {
-        discardBits = GraphicBitFields::DepthBits;
-      }
-    }
+    // Kept in the requirements because Render binds the frame buffer once more through them, and that bind is
+    // the one FinishPass goes by.
+    m_requirements.discardBits =
+        m_params.invalidateDepthBuffer ? GraphicBitFields::DepthStencilBits : GraphicBitFields::None;
 
-    renderer->SetFramebuffer(m_params.FrameBuffer, m_params.clearBuffer, Vec4(0.0f), discardBits);
+    renderer->SetFramebuffer(m_params.FrameBuffer, m_params.clearBuffer, Vec4(0.0f), m_requirements.discardBits);
     renderer->SetCamera(m_params.Cam, !m_params.keepCameraLens);
 
     if (m_params.onPreRender)
@@ -125,6 +117,10 @@ namespace ToolKit
 
     Renderer* renderer = GetRenderer();
 
+    // The pass ends before the resolve. The resolve reads the frame buffer, which makes a tile based gpu write
+    // out every attachment that still holds something, so a depth thrown away after it has already been paid for.
+    renderer->FinishPass();
+
     // Resolve render target if necessary.
     if (m_params.FrameBuffer->IsMultiSampled() && m_params.resolveFrameBuffer != nullptr)
     {
@@ -132,8 +128,6 @@ namespace ToolKit
                                    m_params.resolveFrameBuffer,
                                    {(int) Framebuffer::Attachment::ColorAttachment0});
     }
-
-    renderer->FinishPass();
   }
 
   namespace
@@ -297,7 +291,7 @@ namespace ToolKit
           if (job->Material->cullMode == CullingType::TwoSided)
           {
             // Two-sided translucent: draw back faces first then front. cullOverride forces the
-            // cull mode without touching the shared material — the pass state restores itself at
+            // cull mode without touching the shared material - the pass state restores itself at
             // the end of the iteration so the next job sees the standard translucent state.
             twoSidedState.cullOverrideMode = CullingType::Front;
             renderer->SetPassState(twoSidedState);

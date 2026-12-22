@@ -95,10 +95,13 @@ namespace ToolKit
     m_program = program;
     renderer->BindProgram(program);
 
-    // Step 3: framebuffer + clear.
+    // Step 3: framebuffer + clear, and what FinishPass may throw away.
     if (m_requirements.frameBuffer != nullptr)
     {
-      renderer->SetFramebuffer(m_requirements.frameBuffer, m_requirements.clearBits, m_requirements.clearColor);
+      renderer->SetFramebuffer(m_requirements.frameBuffer,
+                               m_requirements.clearBits,
+                               m_requirements.clearColor,
+                               m_requirements.discardBits);
     }
 
     // Step 4: passive pipeline state.

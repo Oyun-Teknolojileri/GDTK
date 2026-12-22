@@ -32,6 +32,7 @@ This replaces the older ad-hoc pattern of calling `renderer->SetTexture` /
 | `program`         | Only if you already have a built `GpuProgramPtr` to reuse       |
 | `frameBuffer`     | Where the pass writes color/depth                              |
 | `clearBits`       | Color/depth/stencil mask -- defaults to `None`                  |
+| `discardBits`     | Attachments nobody reads after the pass -- defaults to `None`. `Renderer::FinishPass` invalidates them, so it has to run before anything reads the framebuffer, an MSAA resolve included |
 | `textures`        | Slot-indexed sampler bindings (`std::unordered_map<int, TexturePtr>`) |
 | `semanticTextures`| Name-indexed sampler bindings (`std::unordered_map<String, TexturePtr>`). Resolved to slot AFTER program is bound -- safer than `textures` for unknown binding order. |
 | `customUbos`      | Slot-indexed pass-specific UBO bindings (`std::unordered_map<int, UniformBuffer*>`) |

@@ -62,13 +62,17 @@ namespace ToolKit
     RenderState passState;
 
     /** Framebuffer / viewport / clear. */
-    FramebufferPtr frameBuffer = nullptr;
-    GraphicBitFields clearBits = GraphicBitFields::None;
-    Vec4 clearColor            = Vec4(0.0f);
+    FramebufferPtr frameBuffer   = nullptr;
+    GraphicBitFields clearBits   = GraphicBitFields::None;
+    Vec4 clearColor              = Vec4(0.0f);
+
+    /** Attachments nobody reads once the pass is over. Renderer::FinishPass throws their contents away, which
+     *  saves a tile based gpu from writing them to memory. */
+    GraphicBitFields discardBits = GraphicBitFields::None;
 
     /** Optional: scissor rect. If scissorEnabled, SetScissor is called. */
-    bool scissorEnabled        = false;
-    UVec4 scissor              = UVec4(0, 0, 0, 0);
+    bool scissorEnabled          = false;
+    UVec4 scissor                = UVec4(0, 0, 0, 0);
   };
 
   /** Base Pass class. */
@@ -152,11 +156,11 @@ namespace ToolKit
     EnvironmentComponent* SecondaryEnvironmentVolume = nullptr; //!< Secondary env volume for IBL blending.
     LightProbeVolumeComponent* ProbeVolume           = nullptr; //!< Baked probe volume containing this entity.
     ProbeZoneFilter ProbeZones; //!< Probe zones the object reads, see RenderJobProcessor::AssignProbeZones.
-    class LightmapComponent* Lightmap                = nullptr; //!< Baked lightmap, when Mesh is its lightmapped copy.
-    bool ShadowCaster                                = true;    //!< Account in shadow map construction.
-    bool frustumCulled                               = false;   //!< States that the job is culled by a camera.
-    bool requireCullFlip = false; //!< Negative determinant in transform requires cull side flip.
-    bool clipEnabled     = false; //!< The draw is scissored to ClipBox, see Entity::GetRenderClipBox.
+    class LightmapComponent* Lightmap = nullptr; //!< Baked lightmap, when Mesh is its lightmapped copy.
+    bool ShadowCaster                 = true;    //!< Account in shadow map construction.
+    bool frustumCulled                = false;   //!< States that the job is culled by a camera.
+    bool requireCullFlip              = false;   //!< Negative determinant in transform requires cull side flip.
+    bool clipEnabled                  = false;   //!< The draw is scissored to ClipBox, see Entity::GetRenderClipBox.
 
     BoundingBox BoundingBox;      //!< World space bounding box.
     ToolKit::BoundingBox ClipBox; //!< World space clip box, valid when clipEnabled is set.

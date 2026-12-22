@@ -48,6 +48,9 @@ namespace ToolKit
     // used to need gamma switched off no longer runs.
     m_sceneRenderPath->m_params.CompositeElsewhere  = true;
 
+    // Only the UI is drawn after the scene, and it clears the depth before it does.
+    m_sceneRenderPath->m_params.DiscardDepth        = true;
+
     // UI params
     UILayerPtrArray layers;
     m_uiRenderData.jobs.clear();

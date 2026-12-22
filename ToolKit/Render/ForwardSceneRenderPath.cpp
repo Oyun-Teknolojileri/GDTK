@@ -12,9 +12,9 @@
 #include "Material.h"
 #include "MathUtil.h"
 #include "Mesh.h"
+#include "Profiler.h"
 #include "Scene.h"
 #include "Shader.h"
-#include "Profiler.h"
 #include "Stats.h"
 #include "Threads.h"
 
@@ -26,12 +26,31 @@ namespace ToolKit
 {
   namespace
   {
-    /** Blocks per side of the depth grid. This is DepthGridBlockSize in depthGridFrag.shader, which does
-     *  the reduction: the two have to agree or the grid the CPU indexes is not the grid the shader wrote. */
-    constexpr int DepthGridBlockSize = 8;
+    /** Texels per side that one texel of each level of depthGridFrag.shader covers in its source. The shader has
+     *  them written out: the two have to agree or the grid the CPU indexes is not the grid the shader wrote. */
+    constexpr int DepthGridLevelSize[]          = {4, 2};
+
+    /** Pixels per side of a block of the depth grid. */
+    constexpr int DepthGridBlockSize            = DepthGridLevelSize[0] * DepthGridLevelSize[1];
+
+    /** Bytes of a grid texel, as read back. The depth is in the first three, see UnpackDepthGrid. */
+    constexpr size_t DepthGridTexelBytes        = 4;
+
+    /** What depthGridFrag.shader packs a depth on the far plane to, the largest number 24 bits hold. */
+    constexpr float DepthGridMaxPackedDepth     = 16777215.0f;
+
+    /** Share of a cell the blocks have to cover after the warp for the cell to count as known. Asking for less
+     *  drops volumes that show through the uncovered part, asking for more keeps hidden ones along every seam the
+     *  warp leaves. Measured on the city scene with a moving camera: at a half a visible mesh of 200 pixels was
+     *  still dropped, at nine tenths clearly fewer hidden meshes were. */
+    constexpr float DepthGridMinCoverage        = 0.75f;
+
+    /** Longest run of frames a scene that stands still goes without a new grid. FrameDepthSignature covers what
+     *  the engine is told about; this bounds what it is not, such as a vertex buffer written in place. */
+    constexpr uint64 DepthGridMaxIdleFrames     = 30;
 
     /** How many frames in a row a light or a mesh has to look hidden before it is dropped. */
-    constexpr int OcclusionStreakToCull = 3;
+    constexpr int OcclusionStreakToCull         = 3;
 
     /** Below this many candidates the grid test stays on the calling thread: handing a few boxes to the pool
      *  costs more in dispatch than the tests themselves take, and a small scene would pay that every frame.
@@ -43,17 +62,76 @@ namespace ToolKit
 
     /** NDC depths closer than this count as sitting on the near plane, which no volume can be hidden
      *  behind: a corner that lands on it has no depth of its own to compare. */
-    constexpr float OcclusionNearEpsilon = 1e-4f;
+    constexpr float OcclusionNearEpsilon        = 1e-4f;
 
     /** The fraction of its own magnitude a view space distance is allowed to be wrong by. The volume's
      *  nearest depth is computed exactly on the CPU from the box being tested, while the grid's depth has
      *  been through the frame's depth attachment and back out of the projection, which is one division:
      *  the two are close, not bit identical. The comparison gives up that much of the volume's depth so a
      *  rounding error cannot turn a volume that is in front of the geometry into one that is behind it. */
-    constexpr float LinearDepthSlack = 5e-4f;
+    constexpr float LinearDepthSlack            = 5e-4f;
 
     /** Fraction of a cell the warp ignores at the edges of a block's quad, see WarpDepthGrid. */
-    constexpr float WarpRectEdgeTolerance = 1e-3f;
+    constexpr float WarpRectEdgeTolerance       = 1e-3f;
+
+    /** Folds a value into a signature. The order matters, so swapping two values changes the result. */
+    constexpr uint64 FoldSignature(uint64 signature, uint64 value)
+    {
+      constexpr uint64 fnvPrime = 1099511628211ull;
+      return (signature ^ value) * fnvPrime;
+    }
+
+    /** Blocks it takes to cover a run of pixels, the one the end of the run cuts included. */
+    constexpr int BlocksToCover(int pixels, int blockSize) { return (pixels + blockSize - 1) / blockSize; }
+
+    /**
+     * Turns the texels depthGridFrag.shader wrote back into window depths, one per block. The shader rounds up, so
+     * it never writes a zero: a block that holds one was not written, and it reads as the far plane, which hides
+     * nothing.
+     * @return False when every block is zero, which means the read never arrived.
+     */
+    bool UnpackDepthGrid(const std::vector<uint8>& pixels, std::vector<float>& depths)
+    {
+      const size_t count = pixels.size() / DepthGridTexelBytes;
+      depths.resize(count);
+
+      const uint8* texel = pixels.data();
+      uint anyDepth      = 0;
+      for (size_t i = 0; i < count; ++i, texel += DepthGridTexelBytes)
+      {
+        const uint packed  = uint(texel[0]) | (uint(texel[1]) << 8) | (uint(texel[2]) << 16);
+        depths[i]          = packed != 0 ? float(packed) / DepthGridMaxPackedDepth : 1.0f;
+        anyDepth          |= packed;
+      }
+
+      return anyDepth != 0;
+    }
+
+    /**
+     * Turns the window depths a perspective projection wrote back into distances along the view axis. One over the
+     * distance is linear in the depth, from the near plane at zero to the far plane at one, so reading it takes no
+     * inverse matrix and no division.
+     */
+    class DepthDecoder
+    {
+     public:
+      explicit DepthDecoder(const Mat4& projection)
+      {
+        const float inverseNear = (projection[2][2] - 1.0f) / projection[3][2];
+        m_inverseFar            = (projection[2][2] + 1.0f) / projection[3][2];
+        m_inverseRange          = inverseNear - m_inverseFar;
+      }
+
+      /** One over the distance. Measured from the far plane, where most of the depths are and one minus the depth is
+       *  exact, because that is where a rounding error is worth the most distance. */
+      float InverseDistance(float depth) const { return m_inverseFar + (1.0f - depth) * m_inverseRange; }
+
+      float Distance(float depth) const { return 1.0f / InverseDistance(depth); }
+
+     private:
+      float m_inverseFar   = 0.0f;
+      float m_inverseRange = 0.0f;
+    };
   } // namespace
 
   ForwardSceneRenderPath::ForwardSceneRenderPath()
@@ -140,7 +218,7 @@ namespace ToolKit
     }
 
     // Draw sky pass
-    renderer->m_sky = m_sky;
+    renderer->m_sky    = m_sky;
 
     const Scene* scene = m_params.Scene.get();
     renderer->m_lightmapIntensity =
@@ -237,9 +315,14 @@ namespace ToolKit
   {
     TK_PROFILE_SCOPE("BuildDepthGrid");
 
-    if (!GetEngineSettings().m_graphics->GetOcclusionCullingVal())
+    if (!OcclusionCullingEnabled())
     {
       InvalidateDepthGrid();
+      return;
+    }
+
+    if (!m_depthGridDue)
+    {
       return;
     }
 
@@ -253,7 +336,7 @@ namespace ToolKit
                                      ? m_forwardRenderPass->m_params.FrameBuffer
                                      : m_params.MainFramebuffer;
 
-    TexturePtr depthBuffer = depthSource ? depthSource->GetDepthTexture() : nullptr;
+    TexturePtr depthBuffer     = depthSource ? depthSource->GetDepthTexture() : nullptr;
     if (depthBuffer == nullptr || depthBuffer->m_width == 0 || depthBuffer->m_height == 0)
     {
       InvalidateDepthGrid();
@@ -271,7 +354,7 @@ namespace ToolKit
     // pixel that a silhouette crosses, which costs at most a fraction of one pixel of an edge - the
     // reason it is acceptable where a nearest downscale of the whole buffer would not be: that one lost
     // eight by eight blocks of depth at once, not one pixel's worth.
-    const bool msaaDepth = depthBuffer->IsMultiSampled();
+    const bool msaaDepth      = depthBuffer->IsMultiSampled();
 
     // Reported when the state changes rather than per read: whether the frame can be culled at all with MSAA on
     // decides both what the read costs and which path the grid takes, and a line every frame would bury the
@@ -298,71 +381,18 @@ namespace ToolKit
       }
     }
 
-    const UVec2 gridSize(glm::max(depthBuffer->m_width / DepthGridBlockSize, 1),
-                         glm::max(depthBuffer->m_height / DepthGridBlockSize, 1));
-
-    if (m_depthGridQuad == nullptr)
-    {
-      // The program build initializes both stages, so the shader needs no Init call of its own here.
-      m_depthGridShader = GetShaderManager()->Create<Shader>(ShaderPath("depthGridFrag.shader", true));
-
-      m_depthGridQuad = MakeNewPtr<FullQuadPass>();
-      m_depthGridFb   = MakeNewPtr<Framebuffer>("DepthGridFB");
-      m_depthGridRt   = MakeNewPtr<RenderTarget>("DepthGridRT");
-
-      // The quad is drawn from here rather than from the pass array, so nothing else hands it a
-      // renderer, and its own PreRender would build the program through a null one.
-      m_depthGridQuad->SetRenderer(renderer);
-    }
+    const UVec2 gridSize(BlocksToCover(depthBuffer->m_width, DepthGridBlockSize),
+                         BlocksToCover(depthBuffer->m_height, DepthGridBlockSize));
 
     // The target is sized for whatever the read is about to reduce, which is independent of the grid in hand:
     // that one keeps the size it was installed with, so the two are tracked apart.
-    if (m_depthGridRt->m_width != (int) gridSize.x || m_depthGridRt->m_height != (int) gridSize.y)
+    if (PrepareDepthGridTarget(m_depthGridRt, m_depthGridFb, gridSize, "DepthGrid"))
     {
-      // One float per block, thirty two bits wide. The depth read back here is compared against a
-      // depth taken from the projection, and on a scene with a far plane in the thousands an eight bit
-      // channel puts both of them inside one quantization step, which is a decision made by rounding.
-      TextureSettings settings;
-      settings.WarpS          = GraphicTypes::UVClampToEdge;
-      settings.WarpT          = GraphicTypes::UVClampToEdge;
-      settings.InternalFormat = GraphicTypes::FormatRGBA32F;
-      settings.Format         = GraphicTypes::FormatRGBA;
-      settings.Type           = GraphicTypes::TypeFloat;
-      settings.MinFilter      = GraphicTypes::SampleNearest;
-      settings.MagFilter      = GraphicTypes::SampleNearest;
-
-      m_depthGridRt->Settings(settings);
-      m_depthGridRt->ReconstructIfNeeded(gridSize.x, gridSize.y);
-
-      // No depth attachment on the grid itself: the full quad writes every texel and never tests one.
-      m_depthGridFb->ReconstructIfNeeded({(int) gridSize.x, (int) gridSize.y, false, false});
-      m_depthGridFb->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_depthGridRt);
-
       // The grid in hand belongs to the old size, so it is dropped but not reinstated with data of the new
       // one: the size and the validity flag now travel with the pixels that were installed, which happens in
       // ConsumeDepthGridReads once a read of this size lands.
       m_depthGridValid = false;
     }
-
-    // The quad's PreRender installs the material's fragment shader and builds the program from it, so
-    // the grid shader goes on the material: a shader that only sits in the requirements is not what
-    // ends up compiled. The depth buffer is then bound by slot, which ApplyRequirements resolves
-    // after the program is up, when a slot can still turn into a sampler.
-    m_depthGridQuad->m_params.frameBuffer      = m_depthGridFb;
-    m_depthGridQuad->m_params.clearFrameBuffer = GraphicBitFields::None;
-    m_depthGridQuad->SetFragmentShader(m_depthGridShader, renderer);
-
-    // The quad material's default diffuse texture sits on slot 0, the slot this shader wants for the
-    // depth, and the quad's own requirement merge pushes it back in after the depth is bound.
-    if (m_depthGridQuad->m_material != nullptr)
-    {
-      m_depthGridQuad->m_material->SetDiffuseTextureVal(nullptr);
-    }
-
-    PassRequirements& reqs = m_depthGridQuad->GetRequirements();
-    reqs                   = PassRequirements();
-    reqs.fragmentShader    = m_depthGridShader;
-    reqs.textures[0]       = depthBuffer;
 
     {
       // Split from the read back on purpose: the reduction is a pass over the depth, the read back is a
@@ -370,19 +400,15 @@ namespace ToolKit
       // asynchronous. Profiling them together cannot tell which is which.
       TK_PROFILE_SCOPE("BuildDepthGrid: grid pass");
 
-      // Run by hand rather than through Execute: PostRender has to wait until the read below is started.
-      Stats::BeginGpuScope("DepthGridPass");
-      m_depthGridQuad->PreRender();
-      m_depthGridQuad->Render();
-      Stats::EndGpuScope();
+      ReduceDepth(renderer, depthBuffer, m_depthGridFb);
     }
 
     // Start the read instead of waiting for it. What the build used to cost was the wait for the GPU to finish
     // the frame before the pixels came back; they are only needed by a later frame's culling, which warps them from
     // the very camera this frame drew with, so the transfer runs while the next frame is built and is picked up by
-    // the first PreRender that finds it landed. That is also why there is one read per frame and no interval
-    // between reads: the frame overlaps the transfer, and a grid a frame old describes the picture as well as a
-    // fresher copy would, so skipping a read buys nothing and only makes a stale grid outlive a change by longer.
+    // the first PreRender that finds it landed. That is also why a scene in motion reads every frame, with no
+    // interval between reads: the frame overlaps the transfer, so skipping one would save little and make a stale
+    // grid outlive a change by longer. A scene that stands still does not get here, see DepthGridRefreshNeeded.
     //
     // Read while the pass is still open, because the read takes the pass's own target.
     //
@@ -390,9 +416,9 @@ namespace ToolKit
     // the target it has to read, and the consume a frame later does the blocking read. That is the cheap point to
     // read at anyway - the frame that filled the target is behind the GPU by then - while a read started here would
     // wait for everything this frame has queued.
-    IGraphicsBackend* backend   = renderer->GetBackend();
-    const bool supportsAsync    = backend->SupportsAsyncReadPixels();
-    DepthGridRead* slot         = nullptr;
+    IGraphicsBackend* backend = renderer->GetBackend();
+    const bool supportsAsync  = backend->SupportsAsyncReadPixels();
+    DepthGridRead* slot       = nullptr;
     for (DepthGridRead& read : m_depthGridReads)
     {
       if (read.handle == nullptr && !read.pending)
@@ -411,25 +437,215 @@ namespace ToolKit
                                                               (int) gridSize.x,
                                                               (int) gridSize.y,
                                                               GraphicTypes::FormatRGBA,
-                                                              GraphicTypes::TypeFloat)
+                                                              GraphicTypes::TypeUnsignedByte)
                                    : nullptr;
 
       if (handle != nullptr || !supportsAsync)
       {
-        slot->camera  = m_depthCameraValid ? m_depthCamera : CaptureOcclusionCamera(m_params.Cam.get());
-        slot->handle  = handle;
-        slot->pending = !supportsAsync;
-        slot->target  = supportsAsync ? nullptr : m_depthGridFb;
-        slot->size    = gridSize;
-        slot->discard = false;
-        slot->issue   = ++m_depthGridIssue;
+        slot->camera          = m_depthCameraValid ? m_depthCamera : CaptureOcclusionCamera(m_params.Cam.get());
+        slot->handle          = handle;
+        slot->pending         = !supportsAsync;
+        slot->target          = supportsAsync ? nullptr : m_depthGridFb;
+        slot->size            = gridSize;
+        slot->blocksOnScreen  = Vec2(depthBuffer->m_width, depthBuffer->m_height) / float(DepthGridBlockSize);
+        slot->signature       = m_frameDepthSignature;
+        slot->discard         = false;
+        slot->issue           = ++m_depthGridIssue;
+
+        m_depthGridBuildFrame = m_frameIndex;
+      }
+    }
+
+    m_depthGridQuads[DepthGridLevelCount - 1]->PostRender();
+  }
+
+  bool ForwardSceneRenderPath::OcclusionCullingEnabled() const
+  {
+    return GetEngineSettings().m_graphics->GetOcclusionCullingVal() && m_params.Cam != nullptr &&
+           !m_params.Cam->IsOrtographic();
+  }
+
+  bool ForwardSceneRenderPath::DepthGridRefreshNeeded()
+  {
+    if (!OcclusionCullingEnabled())
+    {
+      return false;
+    }
+
+    // Only a camera that holds still can draw the same depth twice, so one that moves does not pay for the
+    // signature. The first frame after it stops has none either and builds one more grid.
+    const Mat4 viewProj   = m_params.Cam->GetProjectViewMatrix();
+    m_frameDepthSignature = viewProj == m_lastFrameViewProj ? FrameDepthSignature(viewProj) : 0;
+    m_lastFrameViewProj   = viewProj;
+
+    // The grid in hand, or one on its way, may already describe the depth this frame is about to draw.
+    const bool known      = m_frameDepthSignature != 0;
+    bool described        = known && m_depthGridValid && m_depthGridSignature == m_frameDepthSignature;
+    bool slotFree         = false;
+    for (const DepthGridRead& read : m_depthGridReads)
+    {
+      if (read.handle == nullptr && !read.pending)
+      {
+        slotFree = true;
+      }
+      else if (known && !read.discard && read.signature == m_frameDepthSignature)
+      {
+        described = true;
+      }
+    }
+
+    if (described && m_frameIndex - m_depthGridBuildFrame < DepthGridMaxIdleFrames)
+    {
+      return false;
+    }
+
+    // Both slots can still be transferring. Two frames in flight is what they are sized for, so this only happens
+    // when the driver is late: a grid reduced now would have nowhere to go, and the one in hand keeps serving.
+    return slotFree;
+  }
+
+  uint64 ForwardSceneRenderPath::FrameDepthSignature(const Mat4& viewProj) const
+  {
+    constexpr uint64 seed            = 1469598103934665603ull;
+
+    // Which entities exist and which materials they carry, then the view and the size it is drawn at.
+    uint64 signature                 = FoldSignature(seed, m_jobCacheVersion);
+
+    const FramebufferSettings& frame = m_params.MainFramebuffer->GetSettings();
+    signature                        = FoldSignature(signature, uint64(frame.width));
+    signature                        = FoldSignature(signature, uint64(frame.height));
+
+    for (int column = 0; column < 4; ++column)
+    {
+      for (int row = 0; row < 4; ++row)
+      {
+        signature = FoldSignature(signature, uint64(glm::floatBitsToUint(viewProj[column][row])));
+      }
+    }
+
+    // The jobs are summed rather than chained, because the scene query does not promise them in the same order on
+    // two frames. A translucent job writes no depth, so whatever it does says nothing about this frame's.
+    uint64 jobs = 0;
+    for (int i = m_renderData.forwardOpaqueStartIndex; i < m_renderData.forwardTranslucentStartIndex; ++i)
+    {
+      const RenderJob& job = m_renderData.jobs[i];
+      if (job.Entity == nullptr || job.Mesh->IsSkinned() || job.animData.currentAnimation != nullptr ||
+          job.Material->IsShaderMaterial())
+      {
+        return 0;
       }
 
+      // The generation moves with the transform, the mesh and the components. The material's version moves with its
+      // parameters, of which the alpha and the mask decide where depth is written.
+      uint64 jobSignature  = FoldSignature(seed, uint64(reinterpret_cast<uintptr_t>(job.Entity)));
+      jobSignature         = FoldSignature(jobSignature, job.Entity->GetSpatialGeneration());
+      jobSignature         = FoldSignature(jobSignature, uint64(reinterpret_cast<uintptr_t>(job.Mesh)));
+      jobSignature         = FoldSignature(jobSignature, uint64(reinterpret_cast<uintptr_t>(job.Material)));
+      jobSignature         = FoldSignature(jobSignature, uint64(job.Material->GetCacheItem().version));
+
+      // The product carries only upwards, so the upper half is folded down before the sum.
+      jobs                += jobSignature ^ (jobSignature >> 32);
     }
-    // Both slots are still transferring. Two frames in flight is what the two slots are sized for, so this only
-    // happens when the driver is late; the grid in hand keeps serving until one frees up and nothing is dropped
-    // or waited for on account of it.
-    m_depthGridQuad->PostRender();
+
+    // Zero is taken: it stands for a depth that cannot be told apart.
+    return glm::max(FoldSignature(signature, jobs), uint64(1));
+  }
+
+  bool ForwardSceneRenderPath::PrepareDepthGridTarget(RenderTargetPtr& target,
+                                                      FramebufferPtr& framebuffer,
+                                                      const UVec2& size,
+                                                      const String& name)
+  {
+    if (target == nullptr)
+    {
+      target      = MakeNewPtr<RenderTarget>(name + "RT");
+      framebuffer = MakeNewPtr<Framebuffer>(name + "FB");
+    }
+
+    if (target->m_width == (int) size.x && target->m_height == (int) size.y)
+    {
+      return false;
+    }
+
+    // Eight bits a channel, over which the shader spreads the depth. Every GL ES 3.0 and WebGL 2 device can render
+    // to this format and read it back, which a float target would need an extension for.
+    TextureSettings settings;
+    settings.WarpS          = GraphicTypes::UVClampToEdge;
+    settings.WarpT          = GraphicTypes::UVClampToEdge;
+    settings.InternalFormat = GraphicTypes::FormatRGBA8;
+    settings.Format         = GraphicTypes::FormatRGBA;
+    settings.Type           = GraphicTypes::TypeUnsignedByte;
+    settings.MinFilter      = GraphicTypes::SampleNearest;
+    settings.MagFilter      = GraphicTypes::SampleNearest;
+
+    target->Settings(settings);
+    target->ReconstructIfNeeded(size.x, size.y);
+
+    // No depth attachment on the grid itself: the full quad writes every texel and never tests one.
+    framebuffer->ReconstructIfNeeded({(int) size.x, (int) size.y, false, false});
+    framebuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, target);
+
+    return true;
+  }
+
+  void ForwardSceneRenderPath::ReduceDepth(Renderer* renderer,
+                                           const TexturePtr& depthBuffer,
+                                           const FramebufferPtr& gridTarget)
+  {
+    if (m_depthGridShader == nullptr)
+    {
+      // Initialized here rather than by the program build: a define can only be set once the shader knows its own.
+      m_depthGridShader = GetShaderManager()->Create<Shader>(ShaderPath("depthGridFrag.shader", true));
+      m_depthGridShader->Init();
+
+      for (FullQuadPassPtr& quad : m_depthGridQuads)
+      {
+        quad = MakeNewPtr<FullQuadPass>();
+
+        // The quads are drawn from here rather than from the pass array, so nothing else hands them a
+        // renderer, and their own PreRender would build the program through a null one.
+        quad->SetRenderer(renderer);
+
+        // The grid shader goes on the material, because that is the one PreRender builds the program from: a
+        // shader that only sits in the requirements is not what ends up compiled.
+        quad->SetFragmentShader(m_depthGridShader, renderer);
+
+        // The quad material's default diffuse texture sits on slot 0, the slot this shader wants for the
+        // depth, and the quad's own requirement merge would push it back in after the depth is bound.
+        quad->m_material->SetDiffuseTextureVal(nullptr);
+      }
+    }
+
+    const UVec2 levelSize(BlocksToCover(depthBuffer->m_width, DepthGridLevelSize[0]),
+                          BlocksToCover(depthBuffer->m_height, DepthGridLevelSize[0]));
+    PrepareDepthGridTarget(m_depthGridLevelRt, m_depthGridLevelFb, levelSize, "DepthGridLevel");
+
+    // Run by hand rather than through Execute: the last PostRender has to wait until the caller started its read.
+    Stats::BeginGpuScope("DepthGridPass");
+    for (int level = 0; level < DepthGridLevelCount; ++level)
+    {
+      const bool lastLevel             = level == DepthGridLevelCount - 1;
+      const FullQuadPassPtr& quad      = m_depthGridQuads[level];
+
+      quad->m_params.frameBuffer       = lastLevel ? gridTarget : m_depthGridLevelFb;
+      quad->m_params.clearFrameBuffer  = GraphicBitFields::None;
+
+      // Reset on every draw, or the program and the texture of the first one stay for good.
+      quad->GetRequirements()          = PassRequirements();
+      quad->GetRequirements().textures = {
+          {0, level == 0 ? depthBuffer : m_depthGridLevelRt}
+      };
+
+      m_depthGridShader->SetDefine("DepthGridLevel", std::to_string(level));
+      quad->PreRender();
+      quad->Render();
+
+      if (!lastLevel)
+      {
+        quad->PostRender();
+      }
+    }
+    Stats::EndGpuScope();
   }
 
   TexturePtr ForwardSceneRenderPath::ResolveDepthBuffer(Renderer* renderer,
@@ -554,10 +770,7 @@ namespace ToolKit
         continue;
       }
 
-      if (m_depthGridScratch.size() != count * 4)
-      {
-        m_depthGridScratch.resize(count * 4);
-      }
+      m_depthGridPixels.resize(count * DepthGridTexelBytes);
 
       if (read.pending)
       {
@@ -573,52 +786,40 @@ namespace ToolKit
                               (int) read.size.x,
                               (int) read.size.y,
                               GraphicTypes::FormatRGBA,
-                              GraphicTypes::TypeFloat,
-                              m_depthGridScratch.data());
+                              GraphicTypes::TypeUnsignedByte,
+                              m_depthGridPixels.data());
         }
 
         read.pending = false;
         read.target  = nullptr;
       }
-      else if (!backend->EndReadPixels(read.handle, m_depthGridScratch.data()))
+      else if (!backend->EndReadPixels(read.handle, m_depthGridPixels.data()))
       {
         // Still in flight is the normal answer on the frame that issued the read, and not an error.
         continue;
       }
 
-      const uint64 issue               = read.issue;
-      const OcclusionCamera readCamera = read.camera;
-      const UVec2 gridSize             = read.size;
-      read                             = DepthGridRead();
+      const DepthGridRead landed = read;
+      read                       = DepthGridRead();
 
       // Two reads can land in one frame after a stall. Installing the older one last would move the grid
       // backwards in time.
-      if (issue < m_depthGridInstalled)
+      if (landed.issue < m_depthGridInstalled)
       {
         continue;
       }
-      m_depthGridInstalled = issue;
+      m_depthGridInstalled = landed.issue;
 
-      if (m_depthGrid.size() != count)
-      {
-        m_depthGrid.resize(count, 0.0f);
-      }
+      // Culling against a grid that never arrived would call every block nearer than every light and drop all of
+      // them, which is exactly what a broken read looks like from the outside.
+      const bool anyDepth  = UnpackDepthGrid(m_depthGridPixels, m_depthGrid);
 
-      // A real depth buffer cannot be zero everywhere - the nearest surface a frame can show sits at the near
-      // plane, which is half the depth range on a zero to one projection - so an all zero read means the grid
-      // never arrived. Culling against it would call every block nearer than every light and drop all of them,
-      // which is exactly what a broken read looks like from the outside.
-      bool anyDepth = false;
-      for (size_t i = 0; i < count; ++i)
-      {
-        m_depthGrid[i] = m_depthGridScratch[i * 4 + 0];
-        anyDepth       = anyDepth || (m_depthGrid[i] > 0.0f);
-      }
-
-      ApplyOcclusionCamera(readCamera);
+      ApplyOcclusionCamera(landed.camera);
       m_depthGridGeneration++;
-      m_depthGridSize  = gridSize;
-      m_depthGridValid = anyDepth;
+      m_depthGridSize           = landed.size;
+      m_depthGridBlocksOnScreen = landed.blocksOnScreen;
+      m_depthGridSignature      = landed.signature;
+      m_depthGridValid          = anyDepth;
 
       // One line per transition, because an empty grid is silent otherwise: it turns culling off in the frame
       // that reads it, and nothing else in the log would say so.
@@ -637,14 +838,14 @@ namespace ToolKit
 
   bool ForwardSceneRenderPath::OcclusionCullingReady()
   {
-    if (!GetEngineSettings().m_graphics->GetOcclusionCullingVal())
+    if (!OcclusionCullingEnabled())
     {
       m_depthGridValid = false;
       return false;
     }
 
-    Camera* camera     = m_params.Cam.get();
-    const uint64 camId = camera ? camera->GetIdVal() : 0;
+    Camera* camera          = m_params.Cam.get();
+    const uint64 camId      = camera ? camera->GetIdVal() : 0;
 
     // The test projects into this frame's view, and the distance between that view and the one the grid was
     // reduced from is the screen space drift the warp carries (see WarpDepthGrid). Trusting the grid where it was
@@ -681,37 +882,38 @@ namespace ToolKit
     return true;
   }
 
-  bool ForwardSceneRenderPath::IsOccludedByGrid(const Vec3& boxMin, const Vec3& boxMax, float nearestDepth) const
+  ForwardSceneRenderPath::GridView ForwardSceneRenderPath::WarpedGridView() const
   {
-    if (!m_depthGridValid || m_depthGridSize.x == 0 || m_depthGridSize.y == 0)
-    {
-      return false;
-    }
+    GridView grid;
 
-    const int warpW = int(m_depthGridWarpSize.x);
-    const int warpH = int(m_depthGridWarpSize.y);
-    if (warpW == 0 || warpH == 0 || m_depthGridWarped.size() != size_t(warpW) * size_t(warpH))
+    const size_t cells = size_t(m_depthGridWarpSize.x) * size_t(m_depthGridWarpSize.y);
+    if (!m_depthGridValid || cells == 0 || m_depthGridWarped.size() != cells)
     {
-      return false;
+      return grid;
     }
 
     // The view this frame draws with, not the one the grid was reduced with: the grid has been warped into this
     // view, so it is here that the volume and the depths have to meet.
-    GridView grid;
-    grid.depth    = m_depthGridWarped.data();
-    grid.covered  = m_depthGridCovered.data();
-    grid.width    = warpW;
-    grid.height   = warpH;
-    grid.viewProj = m_occlusionTestViewProj;
-    grid.nearClip = m_occlusionNear;
+    grid.depth          = m_depthGridWarped.data();
+    grid.covered        = m_depthGridCovered.data();
+    grid.width          = int(m_depthGridWarpSize.x);
+    grid.height         = int(m_depthGridWarpSize.y);
+    grid.blocksOnScreen = m_depthGridBlocksOnScreen;
+    grid.viewProj       = m_occlusionTestViewProj;
+    grid.nearClip       = m_occlusionNear;
 
-    return GridTest(grid, boxMin, boxMax, nearestDepth) == GridVerdict::Hidden;
+    return grid;
+  }
+
+  bool ForwardSceneRenderPath::IsOccludedByGrid(const Vec3& boxMin, const Vec3& boxMax, float nearestDepth) const
+  {
+    return GridTest(WarpedGridView(), boxMin, boxMax, nearestDepth) == GridVerdict::Hidden;
   }
 
   ForwardSceneRenderPath::GridVerdict ForwardSceneRenderPath::GridTest(const GridView& grid,
-                                                                      const Vec3& boxMin,
-                                                                      const Vec3& boxMax,
-                                                                      float nearestDepth)
+                                                                       const Vec3& boxMin,
+                                                                       const Vec3& boxMax,
+                                                                       float nearestDepth)
   {
     const int gridW = grid.width;
     const int gridH = grid.height;
@@ -730,10 +932,10 @@ namespace ToolKit
     // distance needs (see LinearDepthSlack).
     const float volumeDepth = nearestDepth * (1.0f - LinearDepthSlack);
 
-    float ndcMinX = 1e30f;
-    float ndcMaxX = -1e30f;
-    float ndcMinY = 1e30f;
-    float ndcMaxY = -1e30f;
+    float ndcMinX           = 1e30f;
+    float ndcMaxX           = -1e30f;
+    float ndcMinY           = 1e30f;
+    float ndcMaxY           = -1e30f;
 
     for (int corner = 0; corner < 8; ++corner)
     {
@@ -752,10 +954,10 @@ namespace ToolKit
 
       const Vec3 ndc = Vec3(clip) / clip.w;
 
-      ndcMinX = glm::min(ndcMinX, ndc.x);
-      ndcMaxX = glm::max(ndcMaxX, ndc.x);
-      ndcMinY = glm::min(ndcMinY, ndc.y);
-      ndcMaxY = glm::max(ndcMaxY, ndc.y);
+      ndcMinX        = glm::min(ndcMinX, ndc.x);
+      ndcMaxX        = glm::max(ndcMaxX, ndc.x);
+      ndcMinY        = glm::min(ndcMinY, ndc.y);
+      ndcMaxY        = glm::max(ndcMaxY, ndc.y);
     }
 
     // Only the part of the footprint that is on screen is tested. Off screen there is no depth to
@@ -771,10 +973,12 @@ namespace ToolKit
       return GridVerdict::Offscreen;
     }
 
-    const int gx0 = glm::clamp(int(u0 * float(gridW)), 0, gridW - 1);
-    const int gx1 = glm::clamp(int(u1 * float(gridW)), 0, gridW - 1);
-    const int gy0 = glm::clamp(int(v0 * float(gridH)), 0, gridH - 1);
-    const int gy1 = glm::clamp(int(v1 * float(gridH)), 0, gridH - 1);
+    // By the screen's own size in blocks and not by the grid's, which counts a block the edge cuts as a whole one:
+    // a block is always the same number of pixels, so stretching them all to fit would slide the footprint off them.
+    const int gx0  = glm::clamp(int(u0 * grid.blocksOnScreen.x), 0, gridW - 1);
+    const int gx1  = glm::clamp(int(u1 * grid.blocksOnScreen.x), 0, gridW - 1);
+    const int gy0  = glm::clamp(int(v0 * grid.blocksOnScreen.y), 0, gridH - 1);
+    const int gy1  = glm::clamp(int(v1 * grid.blocksOnScreen.y), 0, gridH - 1);
 
     // The unknown blocks are reported ahead of a depth failure: a footprint that has both would still be kept
     // with the blocks filled, so it is the depth that decides it, and that is what the reason has to say.
@@ -823,228 +1027,199 @@ namespace ToolKit
 
   ForwardSceneRenderPath::GridVerdict ForwardSceneRenderPath::TestBoxAgainstGrid(const BoundingBox& box) const
   {
-    if (!m_depthGridValid || m_depthGridSize.x == 0 || m_depthGridSize.y == 0)
-    {
-      return GridVerdict::NoGrid;
-    }
-
-    const int warpW = int(m_depthGridWarpSize.x);
-    const int warpH = int(m_depthGridWarpSize.y);
-    if (warpW == 0 || warpH == 0 || m_depthGridWarped.size() != size_t(warpW) * size_t(warpH))
-    {
-      return GridVerdict::NoGrid;
-    }
-
-    GridView grid;
-    grid.depth    = m_depthGridWarped.data();
-    grid.covered  = m_depthGridCovered.data();
-    grid.width    = warpW;
-    grid.height   = warpH;
-    grid.viewProj = m_occlusionTestViewProj;
-    grid.nearClip = m_occlusionNear;
-
     // Only the box's own nearest point is used here: unlike a light, whose box encloses a smaller
     // sphere, the box is the volume the caller is asking about.
-    return GridTest(grid, box.min, box.max, NearestBoxDepth(box, m_occlusionTestView));
+    return GridTest(WarpedGridView(), box.min, box.max, NearestBoxDepth(box, m_occlusionTestView));
   }
 
   bool ForwardSceneRenderPath::WarpDepthGrid()
   {
     TK_PROFILE_SCOPE("WarpDepthGrid");
 
-    if (!m_depthGridValid || m_depthGridSize.x == 0 || m_depthGridSize.y == 0)
+    const int gridW    = int(m_depthGridSize.x);
+    const int gridH    = int(m_depthGridSize.y);
+    const size_t count = size_t(gridW) * size_t(gridH);
+    if (!m_depthGridValid || count == 0 || m_depthGrid.size() != count)
     {
       return false;
     }
 
-    const int gridW = int(m_depthGridSize.x);
-    const int gridH = int(m_depthGridSize.y);
-    if (m_depthGrid.size() != size_t(gridW) * size_t(gridH))
-    {
-      return false;
-    }
-
-    // The warp keeps the grid's own resolution. A coarser target would write one cell for a 2x2 block, and the
-    // splat already has to cover every cell a block's quad touches: shrinking it would only move the holes the
-    // warp exists to avoid.
-    const UVec2 warpSize(gridW, gridH);
-    const int warpW    = int(warpSize.x);
-    const int warpH    = int(warpSize.y);
-    const size_t count = size_t(warpW) * size_t(warpH);
-
-    if (m_depthGridWarpSize != warpSize || m_depthGridWarped.size() != count)
-    {
-      m_depthGridWarpSize = warpSize;
-      m_depthGridWarped.assign(count, 0.0f);
-      m_depthGridCovered.assign(count, 0);
-    }
-
-    // The warp depends on the grid and on the view it is carried into, so a still camera - the common case, and the one
-    // where culling earns the most - pays nothing after the first frame.
-    if (WarpedDepthGridReady(m_occlusionTestView))
+    // The warp depends on the grid and on the view it is carried into, so a scene that stands still - the common
+    // case, and the one where culling earns the most - pays nothing after the first frame.
+    if (WarpedDepthGridReady())
     {
       return true;
     }
 
-    m_depthGridWarpView       = m_occlusionTestView;
+    m_depthGridWarpViewProj   = m_occlusionTestViewProj;
     m_depthGridWarpGeneration = m_depthGridGeneration;
 
-    std::fill(m_depthGridWarped.begin(), m_depthGridWarped.end(), 0.0f);
-    std::fill(m_depthGridCovered.begin(), m_depthGridCovered.end(), 0);
+    // The warp keeps the grid's own resolution. A coarser target would write one cell for a 2x2 block, and the
+    // splat already has to cover every cell a block's quad touches: shrinking it would only move the holes the
+    // warp exists to avoid.
+    m_depthGridWarpSize       = m_depthGridSize;
+    m_depthGridWarped.assign(count, 0.0f);
+    m_depthGridCovered.assign(count, 1);
 
-    // Everything the compute below needs is folded once: a block becomes a point in the view the grid was reduced
-    // with, and that point is carried straight into the clip space of the view being culled.
-    const Mat4 invView    = glm::inverse(m_occlusionView);
-    const Mat4 gridToClip = m_occlusionTestViewProj * invView;
-    const float proj22    = m_occlusionProjection[2][2];
-    const float proj32    = m_occlusionProjection[3][2];
-    const float proj00    = m_occlusionProjection[0][0];
-    const float proj11    = m_occlusionProjection[1][1];
+    const DepthDecoder decoder(m_occlusionProjection);
+    const float* depths = m_depthGrid.data();
+    float* warped       = m_depthGridWarped.data();
 
-    // The per block math is a pure function of the block and the transforms, so it runs on the frame pool and each
-    // block writes its own result - the fold into the depth map below is the serial part, because two blocks can
-    // land on the same cell and the farthest has to win.
-    const size_t blocks = size_t(gridW) * size_t(gridH);
-    if (m_depthGridWarpRects.size() != blocks)
+    if (m_occlusionTestView == m_occlusionView && m_occlusionTestViewProj == m_occlusionViewProj)
     {
-      m_depthGridWarpRects.resize(blocks);
-    }
-
-    {
-      TK_PROFILE_SCOPE("WarpDepthGrid: project");
-
-      using poolstl::iota_iter;
-      std::for_each(TKExecByConditional(blocks > OcclusionParallelThreshold, WorkerManager::FramePool),
-                    iota_iter<size_t>(0),
-                    iota_iter<size_t>(blocks),
-                    [&](size_t index)
-                    {
-                      m_depthGridWarpRects[index] = DepthGridWarpRect();
-
-                      const float depth = m_depthGrid[index];
-                      if (depth <= 0.0f)
-                      {
-                        return;
-                      }
-
-                      const int x = int(index % size_t(gridW));
-                      const int y = int(index / size_t(gridW));
-
-                      const Vec2 ndc((float(x) + 0.5f) / float(gridW) * 2.0f - 1.0f,
-                                     (float(y) + 0.5f) / float(gridH) * 2.0f - 1.0f);
-
-                      // The block as a point in the frame it was reduced from, at the distance along that frame's
-                      // view axis. The grid holds the depth the projection encoded, so it has to be turned back into
-                      // that distance, and the projection's own third row does it in one division - for a
-                      // perspective projection ndcZ = P[3][2] / d - P[2][2], so d = P[3][2] / (ndcZ + P[2][2]). No
-                      // inverse matrix and no matrix product per block.
-                      const float ndcZ = depth * 2.0f - 1.0f;
-                      if (glm::abs(ndcZ + proj22) < 1e-6f)
-                      {
-                        return;
-                      }
-
-                      const float viewDepth = proj32 / (ndcZ + proj22);
-                      if (viewDepth <= 0.0f)
-                      {
-                        return;
-                      }
-
-                      // The block is a square in the frame it was reduced from, so it is splatted as the quad its
-                      // four corners make in the view being culled, all at the block's farthest depth. Adjacent
-                      // blocks share an edge, so their quads tile the surface and no cell is left between two
-                      // block centres - which a point per block did whenever the grid stretched.
-                      const float halfU = 1.0f / float(gridW);
-                      const float halfV = 1.0f / float(gridH);
-
-                      float minX = std::numeric_limits<float>::max();
-                      float maxX = -std::numeric_limits<float>::max();
-                      float minY = std::numeric_limits<float>::max();
-                      float maxY = -std::numeric_limits<float>::max();
-                      float testDepth = 0.0f;
-
-                      for (int corner = 0; corner < 4; ++corner)
-                      {
-                        const Vec2 cornerNdc(ndc.x + ((corner & 1) ? halfU : -halfU),
-                                             ndc.y + ((corner & 2) ? halfV : -halfV));
-
-                        const Vec4 gridViewPoint(cornerNdc.x / proj00 * viewDepth,
-                                                 cornerNdc.y / proj11 * viewDepth,
-                                                 -viewDepth,
-                                                 1.0f);
-
-                        const Vec4 clip = gridToClip * gridViewPoint;
-                        if (clip.w <= OcclusionNearEpsilon)
-                        {
-                          // A corner behind the camera being culled, so the quad has no projection there. The block
-                          // is left unknown rather than splatted from a part of it.
-                          m_depthGridWarpRects[index] = DepthGridWarpRect();
-                          return;
-                        }
-
-                        const Vec3 testNdc = Vec3(clip) / clip.w;
-                        minX              = glm::min(minX, testNdc.x);
-                        maxX              = glm::max(maxX, testNdc.x);
-                        minY              = glm::min(minY, testNdc.y);
-                        maxY              = glm::max(maxY, testNdc.y);
-
-                        // A perspective projection writes the view depth into w, so the distance comes for free. The
-                        // farthest corner is the reading that can only make culling more careful.
-                        testDepth = glm::max(testDepth, clip.w);
-                      }
-
-                      if (maxX < -1.0f || minX > 1.0f || maxY < -1.0f || minY > 1.0f)
-                      {
-                        // Off screen in the view being culled.
-                        return;
-                      }
-
-                      const float u0 = glm::clamp(minX, -1.0f, 1.0f) * 0.5f + 0.5f;
-                      const float u1 = glm::clamp(maxX, -1.0f, 1.0f) * 0.5f + 0.5f;
-                      const float v0 = glm::clamp(minY, -1.0f, 1.0f) * 0.5f + 0.5f;
-                      const float v1 = glm::clamp(maxY, -1.0f, 1.0f) * 0.5f + 0.5f;
-
-                      // A quad edge that lands on a cell boundary - every edge does, when the camera has not moved -
-                      // comes out of the projection a rounding error past it, and the neighbouring cell then gets
-                      // this block's depth as well. Farthest wins, so every silhouette spread its far side one cell
-                      // outwards and the meshes right behind an edge were kept: 16 of 1626 hidden meshes on a still
-                      // city view. The edges are pulled in by WarpRectEdgeTolerance, a thousandth of a cell and far
-                      // below a pixel, so a cell the quad really reaches into is still written.
-                      DepthGridWarpRect& rect = m_depthGridWarpRects[index];
-                      rect.x0 = glm::clamp(int(glm::floor(u0 * float(warpW) + WarpRectEdgeTolerance)), 0, warpW - 1);
-                      rect.x1 = glm::clamp(int(glm::ceil(u1 * float(warpW) - WarpRectEdgeTolerance)) - 1, 0, warpW - 1);
-                      rect.y0 = glm::clamp(int(glm::floor(v0 * float(warpH) + WarpRectEdgeTolerance)), 0, warpH - 1);
-                      rect.y1 = glm::clamp(int(glm::ceil(v1 * float(warpH) - WarpRectEdgeTolerance)) - 1, 0, warpH - 1);
-                      rect.depth              = testDepth;
-                    });
-    }
-
-    for (size_t index = 0; index < blocks; ++index)
-    {
-      const DepthGridWarpRect& rect = m_depthGridWarpRects[index];
-      if (rect.depth <= 0.0f || rect.x1 < rect.x0 || rect.y1 < rect.y0)
+      // The view the grid was reduced in. Every block is in its own cell already, only its depth has to be decoded.
+      for (size_t i = 0; i < count; ++i)
       {
-        continue;
+        warped[i] = decoder.Distance(depths[i]);
       }
 
-      // Farthest wins: a block is only proven in front of a volume when it is nearer than the volume's nearest point,
-      // so the farthest depth that lands on a cell is the reading that can only make culling more careful.
-      for (int y = rect.y0; y <= rect.y1; ++y)
+      return true;
+    }
+
+    m_depthGridWarpArea.assign(count, 0.0f);
+    float* area               = m_depthGridWarpArea.data();
+
+    // Everything the loop needs is folded once. A corner of a block at ndc (x, y) and at the distance d along the view
+    // axis the grid was reduced with is d * (x / P[0][0], y / P[1][1], -1) in that view. In the clip space of the view
+    // being culled, and divided by d - which the perspective division does not notice - it is
+    //
+    //   origin / d + forward + right * x + up * y
+    //
+    // with both transforms already in the four vectors. They hold the cell coordinates of the warped grid instead of
+    // clip x and y, so the perspective division lands on the cells, and w: a perspective projection writes the view
+    // distance there, so the depth comes for free and z has nothing to add.
+    const Vec2 blocksOnScreen = m_depthGridBlocksOnScreen;
+    const Mat4 gridToClip     = m_occlusionTestViewProj * glm::inverse(m_occlusionView);
+    const auto clipToCells    = [&blocksOnScreen](const Vec4& clip) -> Vec3
+    { return Vec3((clip.x + clip.w) * 0.5f * blocksOnScreen.x, (clip.y + clip.w) * 0.5f * blocksOnScreen.y, clip.w); };
+    const Vec3 right   = clipToCells(gridToClip[0]) / m_occlusionProjection[0][0];
+    const Vec3 up      = clipToCells(gridToClip[1]) / m_occlusionProjection[1][1];
+    const Vec3 forward = -clipToCells(gridToClip[2]);
+    const Vec3 origin  = clipToCells(gridToClip[3]);
+
+    // Ndc of the edge in front of a column or a row of blocks. The one behind the last is the edge of the screen,
+    // which can cut that block short.
+    const auto edgeNdc = [](int index, float blockCount) -> float
+    { return glm::min(float(index) / blockCount * 2.0f - 1.0f, 1.0f); };
+
+    // One thread on purpose. Handing the blocks to the frame pool did not make a frame shorter on the reference
+    // phone, and it cost 15 ms of processor time a frame over all cores. The loop is written out in single floats for
+    // the same reason: it runs for every block of the screen, in the editor's debug build as well.
+    for (int y = 0; y < gridH; ++y)
+    {
+      const Vec3 rowRays[2] = {forward + up * edgeNdc(y, blocksOnScreen.y),
+                               forward + up * edgeNdc(y + 1, blocksOnScreen.y)};
+      Vec3 nextColumn       = right * edgeNdc(0, blocksOnScreen.x);
+
+      for (int x = 0; x < gridW; ++x)
       {
-        for (int x = rect.x0; x <= rect.x1; ++x)
+        const Vec3 columnRays[2]    = {nextColumn, right * edgeNdc(x + 1, blocksOnScreen.x)};
+        nextColumn                  = columnRays[1];
+
+        const float inverseDistance = decoder.InverseDistance(depths[size_t(y) * size_t(gridW) + size_t(x)]);
+        const float originX         = origin.x * inverseDistance;
+        const float originY         = origin.y * inverseDistance;
+        const float originW         = origin.z * inverseDistance;
+
+        // The block is a square in the frame it was reduced from, so it is splatted as the quad its four corners
+        // make in the view being culled, all at the block's farthest depth. Adjacent blocks share an edge, so
+        // their quads tile the surface and no cell is left between two block centres - which a point per block
+        // did whenever the grid stretched.
+        float minX                  = std::numeric_limits<float>::max();
+        float minY                  = minX;
+        float minW                  = minX;
+        float maxX                  = -minX;
+        float maxY                  = -minX;
+        float maxW                  = -minX;
+        for (int corner = 0; corner < 4; ++corner)
         {
-          const size_t target = size_t(y) * size_t(warpW) + size_t(x);
-          if (!m_depthGridCovered[target] || m_depthGridWarped[target] < rect.depth)
+          const Vec3& rowRay    = rowRays[corner >> 1];
+          const Vec3& columnRay = columnRays[corner & 1];
+
+          const float w         = originW + rowRay.z + columnRay.z;
+          const float inverseW  = 1.0f / w;
+          const float cellX     = (originX + rowRay.x + columnRay.x) * inverseW;
+          const float cellY     = (originY + rowRay.y + columnRay.y) * inverseW;
+
+          minX                  = glm::min(minX, cellX);
+          maxX                  = glm::max(maxX, cellX);
+          minY                  = glm::min(minY, cellY);
+          maxY                  = glm::max(maxY, cellY);
+          minW                  = glm::min(minW, w);
+          maxW                  = glm::max(maxW, w);
+        }
+
+        // A corner behind the camera being culled leaves the quad without a projection. The block then stays
+        // unknown rather than being splatted from a part of it.
+        if (minW <= OcclusionNearEpsilon * inverseDistance)
+        {
+          continue;
+        }
+
+        minX = glm::max(minX, 0.0f);
+        minY = glm::max(minY, 0.0f);
+        maxX = glm::min(maxX, blocksOnScreen.x);
+        maxY = glm::min(maxY, blocksOnScreen.y);
+        if (maxX <= minX || maxY <= minY)
+        {
+          // Off screen in the view being culled.
+          continue;
+        }
+
+        // The farthest corner is the reading that can only make culling more careful.
+        const float distance = maxW / inverseDistance;
+
+        // A quad edge that lands on a cell boundary comes out of the projection a rounding error past it, and the
+        // neighbouring cell then gets this block's depth as well. Farthest wins, so every silhouette spread its far
+        // side one cell outwards and the meshes right behind an edge were kept: 16 of 1626 hidden meshes on a still
+        // city view. The edges are pulled in by WarpRectEdgeTolerance, a thousandth of a cell and far below a pixel,
+        // so a cell the quad really reaches into is still written.
+        const int firstX     = int(minX + WarpRectEdgeTolerance);
+        const int firstY     = int(minY + WarpRectEdgeTolerance);
+        const int lastX      = int(maxX - WarpRectEdgeTolerance);
+        const int lastY      = int(maxY - WarpRectEdgeTolerance);
+
+        float bottom         = minY;
+        for (int cellY = firstY; cellY <= lastY; ++cellY)
+        {
+          const float top    = glm::min(maxY, float(cellY + 1));
+          const float height = top - bottom;
+          bottom             = top;
+
+          float* warpedRow   = warped + size_t(cellY) * size_t(gridW);
+          float* areaRow     = area + size_t(cellY) * size_t(gridW);
+          float left         = minX;
+          for (int cellX = firstX; cellX <= lastX; ++cellX)
           {
-            m_depthGridWarped[target]  = rect.depth;
-            m_depthGridCovered[target] = 1;
+            const float nextLeft  = glm::min(maxX, float(cellX + 1));
+
+            // Farthest wins: a block is only proven in front of a volume when it is nearer than the volume's nearest
+            // point, so the farthest depth that lands on a cell is the reading that can only make culling more
+            // careful.
+            warpedRow[cellX]      = glm::max(warpedRow[cellX], distance);
+            areaRow[cellX]       += (nextLeft - left) * height;
+            left                  = nextLeft;
           }
         }
       }
     }
 
+    // A cell the blocks only reached into is not known. Behind the rest of it is whatever the old frame did not see,
+    // and dropping a volume on the word of the covered part leaves a hole where it shows through the other.
+    uint8* covered = m_depthGridCovered.data();
+    for (int y = 0; y < gridH; ++y)
+    {
+      const float height = glm::min(blocksOnScreen.y - float(y), 1.0f);
+      for (int x = 0; x < gridW; ++x)
+      {
+        const float width = glm::min(blocksOnScreen.x - float(x), 1.0f);
+        const size_t cell = size_t(y) * size_t(gridW) + size_t(x);
+        covered[cell]     = area[cell] >= width * height * DepthGridMinCoverage ? 1 : 0;
+      }
+    }
+
     // Nothing is filled here from the neighbours on purpose. The rectangle a block splats is its own projected
-    // quad, so every cell it writes is a direction the block's surface covers; a cell no block covers stays
+    // quad, so every cell it writes is a direction the block's surface covers; a cell the blocks do not cover stays
     // unknown, and a volume that lands on one is drawn. Closing such a cell from the nearest covered neighbours
     // was measured twice and brought the thin occluder artifact back: a fill invents coverage the grid never had.
     return true;
@@ -1059,8 +1234,8 @@ namespace ToolKit
       return;
     }
 
-    Camera* camera = m_params.Cam.get();
-    const uint64 camId = camera ? camera->GetIdVal() : 0;
+    Camera* camera        = m_params.Cam.get();
+    const uint64 camId    = camera ? camera->GetIdVal() : 0;
 
     int culled            = 0;
     const int totalLights = (int) lights.size();
@@ -1079,14 +1254,14 @@ namespace ToolKit
         continue;
       }
 
-      const Vec3 centre  = light->m_node->GetTranslation(TransformationSpace::TS_WORLD);
-      const float radius = light->AffectDistance();
+      const Vec3 centre        = light->m_node->GetTranslation(TransformationSpace::TS_WORLD);
+      const float radius       = light->AffectDistance();
 
       // The light's volume as a world box, projected to find the blocks it can reach on screen. A box is
       // a superset of the sphere the light really occupies, so the footprint it produces can only be too
       // large - never too small.
-      const Vec3 boxMin = centre - Vec3(radius);
-      const Vec3 boxMax = centre + Vec3(radius);
+      const Vec3 boxMin        = centre - Vec3(radius);
+      const Vec3 boxMax        = centre + Vec3(radius);
 
       // The nearest point of the volume itself, and not of its box. A box's nearest corner sits a radius
       // times the square root of three from the centre - well over a radius nearer the camera than the
@@ -1099,7 +1274,7 @@ namespace ToolKit
       const float nearestDepth = centreDepth - radius;
       const bool occluded      = IsOccludedByGrid(boxMin, boxMax, nearestDepth);
 
-      const uint64 lightId = light->GetIdVal();
+      const uint64 lightId     = light->GetIdVal();
       seenIds.push_back(lightId);
 
       int& streak = m_lightOcclusionStreak[lightId];
@@ -1159,8 +1334,8 @@ namespace ToolKit
   {
     // The audit needs the candidates of every frame, the ones without a grid in hand as well: those are the frames
     // that lose the most, and skipping them would make the culler look better than it is.
-    const bool ready = OcclusionCullingReady();
-    const bool audit = OcclusionDebug().audit && GetEngineSettings().m_graphics->GetOcclusionCullingVal();
+    const bool ready           = OcclusionCullingReady();
+    const bool audit           = OcclusionDebug().audit && OcclusionCullingEnabled();
     m_occlusionCandidatesFresh = false;
     if (!ready && !audit)
     {
@@ -1241,15 +1416,15 @@ namespace ToolKit
       TK_PROFILE_SCOPE("CullOccludedEntities: grid test");
 
       using poolstl::iota_iter;
-      std::for_each(TKExecByConditional(m_occlusionCandidates.size() > OcclusionParallelThreshold,
-                                        WorkerManager::FramePool),
-                    iota_iter<size_t>(0),
-                    iota_iter<size_t>(m_occlusionCandidates.size()),
-                    [&](size_t i)
-                    {
-                      OcclusionCandidate& candidate = m_occlusionCandidates[i];
-                      candidate.verdict             = TestBoxAgainstGrid(candidate.box);
-                    });
+      std::for_each(
+          TKExecByConditional(m_occlusionCandidates.size() > OcclusionParallelThreshold, WorkerManager::FramePool),
+          iota_iter<size_t>(0),
+          iota_iter<size_t>(m_occlusionCandidates.size()),
+          [&](size_t i)
+          {
+            OcclusionCandidate& candidate = m_occlusionCandidates[i];
+            candidate.verdict             = TestBoxAgainstGrid(candidate.box);
+          });
     }
 
     // Pass three, back on this thread: the bookkeeping, in the order the entities came in. The streak is a
@@ -1331,7 +1506,7 @@ namespace ToolKit
   void ForwardSceneRenderPath::AuditOcclusion(Renderer* renderer)
   {
     OcclusionDebugSettings& debug = OcclusionDebug();
-    if (!debug.audit || !m_occlusionCandidatesFresh || m_depthGridQuad == nullptr || m_depthGridShader == nullptr)
+    if (!debug.audit || !m_occlusionCandidatesFresh)
     {
       return;
     }
@@ -1367,7 +1542,7 @@ namespace ToolKit
                                      ? m_forwardRenderPass->m_params.FrameBuffer
                                      : m_params.MainFramebuffer;
 
-    TexturePtr depthBuffer = depthSource ? depthSource->GetDepthTexture() : nullptr;
+    TexturePtr depthBuffer     = depthSource ? depthSource->GetDepthTexture() : nullptr;
     if (depthBuffer == nullptr || depthBuffer->m_width == 0 || depthBuffer->m_height == 0)
     {
       return;
@@ -1382,84 +1557,40 @@ namespace ToolKit
       }
     }
 
-    const int gridW = glm::max(depthBuffer->m_width / DepthGridBlockSize, 1);
-    const int gridH = glm::max(depthBuffer->m_height / DepthGridBlockSize, 1);
+    const int gridW = BlocksToCover(depthBuffer->m_width, DepthGridBlockSize);
+    const int gridH = BlocksToCover(depthBuffer->m_height, DepthGridBlockSize);
 
-    if (m_auditRt == nullptr)
-    {
-      m_auditRt = MakeNewPtr<RenderTarget>("OcclusionAuditRT");
-      m_auditFb = MakeNewPtr<Framebuffer>("OcclusionAuditFB");
-    }
+    PrepareDepthGridTarget(m_auditRt, m_auditFb, UVec2(gridW, gridH), "OcclusionAudit");
+    ReduceDepth(renderer, depthBuffer, m_auditFb);
 
-    if (m_auditRt->m_width != gridW || m_auditRt->m_height != gridH)
-    {
-      TextureSettings settings;
-      settings.WarpS          = GraphicTypes::UVClampToEdge;
-      settings.WarpT          = GraphicTypes::UVClampToEdge;
-      settings.InternalFormat = GraphicTypes::FormatRGBA32F;
-      settings.Format         = GraphicTypes::FormatRGBA;
-      settings.Type           = GraphicTypes::TypeFloat;
-      settings.MinFilter      = GraphicTypes::SampleNearest;
-      settings.MagFilter      = GraphicTypes::SampleNearest;
-
-      m_auditRt->Settings(settings);
-      m_auditRt->ReconstructIfNeeded(gridW, gridH);
-      m_auditFb->ReconstructIfNeeded({gridW, gridH, false, false});
-      m_auditFb->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_auditRt);
-    }
-
-    m_depthGridQuad->m_params.frameBuffer      = m_auditFb;
-    m_depthGridQuad->m_params.clearFrameBuffer = GraphicBitFields::None;
-    m_depthGridQuad->SetFragmentShader(m_depthGridShader, renderer);
-    if (m_depthGridQuad->m_material != nullptr)
-    {
-      m_depthGridQuad->m_material->SetDiffuseTextureVal(nullptr);
-    }
-
-    PassRequirements& reqs = m_depthGridQuad->GetRequirements();
-    reqs                   = PassRequirements();
-    reqs.fragmentShader    = m_depthGridShader;
-    reqs.textures[0]       = depthBuffer;
-
-    // Run by hand rather than through Execute: PostRender has to wait until the pixels are read back.
-    Stats::BeginGpuScope("DepthGridAuditPass");
-    m_depthGridQuad->PreRender();
-    m_depthGridQuad->Render();
-    Stats::EndGpuScope();
-
-    const size_t count = size_t(gridW) * size_t(gridH);
-    m_auditScratch.resize(count * 4);
-    m_auditDepth.resize(count);
-
+    m_auditPixels.resize(size_t(gridW) * size_t(gridH) * DepthGridTexelBytes);
     renderer->GetBackend()->ReadPixels(m_auditFb.get(),
                                        0,
                                        0,
                                        gridW,
                                        gridH,
                                        GraphicTypes::FormatRGBA,
-                                       GraphicTypes::TypeFloat,
-                                       m_auditScratch.data());
-    m_depthGridQuad->PostRender();
+                                       GraphicTypes::TypeUnsignedByte,
+                                       m_auditPixels.data());
+    m_depthGridQuads[DepthGridLevelCount - 1]->PostRender();
 
     // Into view space distance, the unit the grid test compares in, the same way the warp decodes it.
-    const Mat4 projection = camera->GetProjectionMatrix();
-    const float proj22    = projection[2][2];
-    const float proj32    = projection[3][2];
-    for (size_t i = 0; i < count; ++i)
+    UnpackDepthGrid(m_auditPixels, m_auditDepth);
+    const DepthDecoder decoder(camera->GetProjectionMatrix());
+    for (float& depth : m_auditDepth)
     {
-      const float ndcZ = m_auditScratch[i * 4] * 2.0f - 1.0f;
-      const float div  = ndcZ + proj22;
-      m_auditDepth[i]  = glm::abs(div) < 1e-6f ? std::numeric_limits<float>::max() : proj32 / div;
+      depth = decoder.Distance(depth);
     }
 
     GridView grid;
-    grid.depth    = m_auditDepth.data();
-    grid.width    = gridW;
-    grid.height   = gridH;
-    grid.viewProj = camera->GetProjectViewMatrix();
-    grid.nearClip = camera->Near();
+    grid.depth          = m_auditDepth.data();
+    grid.width          = gridW;
+    grid.height         = gridH;
+    grid.blocksOnScreen = Vec2(depthBuffer->m_width, depthBuffer->m_height) / float(DepthGridBlockSize);
+    grid.viewProj       = camera->GetProjectViewMatrix();
+    grid.nearClip       = camera->Near();
 
-    const Mat4 view = camera->GetViewMatrix();
+    const Mat4 view     = camera->GetViewMatrix();
 
     OcclusionAuditResult result;
     result.frame      = debug.lastAudit.frame + 1;
@@ -1468,8 +1599,8 @@ namespace ToolKit
 
     // Where the unknown cells of the warped grid are: a flood from the screen border over unknown cells finds the
     // strip the old frame never saw, and whatever unknown is left is enclosed by known cells.
-    const int warpW = int(m_depthGridWarpSize.x);
-    const int warpH = int(m_depthGridWarpSize.y);
+    const int warpW   = int(m_depthGridWarpSize.x);
+    const int warpH   = int(m_depthGridWarpSize.y);
     if (m_depthGridValid && warpW > 0 && warpH > 0 && m_depthGridCovered.size() == size_t(warpW) * size_t(warpH))
     {
       const size_t cells = size_t(warpW) * size_t(warpH);
@@ -1533,11 +1664,11 @@ namespace ToolKit
 
     for (const OcclusionCandidate& candidate : m_occlusionCandidates)
     {
-      const float nearest = NearestBoxDepth(candidate.box, view);
-      const bool hidden   = GridTest(grid, candidate.box.min, candidate.box.max, nearest) == GridVerdict::Hidden;
+      const float nearest  = NearestBoxDepth(candidate.box, view);
+      const bool hidden    = GridTest(grid, candidate.box.min, candidate.box.max, nearest) == GridVerdict::Hidden;
 
-      result.hidden  += hidden ? 1 : 0;
-      result.dropped += candidate.dropped ? 1 : 0;
+      result.hidden       += hidden ? 1 : 0;
+      result.dropped      += candidate.dropped ? 1 : 0;
 
       if (candidate.dropped)
       {
@@ -1567,22 +1698,22 @@ namespace ToolKit
 
       switch (candidate.verdict)
       {
-      case GridVerdict::Hidden:
-        result.missStreak++;
-        break;
-      case GridVerdict::Uncovered:
-        result.missUncovered++;
-        break;
-      case GridVerdict::Depth:
-      case GridVerdict::Offscreen:
-        result.missDepth++;
-        break;
-      case GridVerdict::Projection:
-        result.missProjection++;
-        break;
-      case GridVerdict::NoGrid:
-        result.missNoGrid++;
-        break;
+        case GridVerdict::Hidden:
+          result.missStreak++;
+          break;
+        case GridVerdict::Uncovered:
+          result.missUncovered++;
+          break;
+        case GridVerdict::Depth:
+        case GridVerdict::Offscreen:
+          result.missDepth++;
+          break;
+        case GridVerdict::Projection:
+          result.missProjection++;
+          break;
+        case GridVerdict::NoGrid:
+          result.missNoGrid++;
+          break;
       }
     }
 
@@ -1647,12 +1778,12 @@ namespace ToolKit
     // Init / ReInit forward pre process.
     if (RequiresForwardPreProcessPass())
     {
-      FramebufferSettings settings = m_params.MainFramebuffer->GetSettings();
+      FramebufferSettings settings                     = m_params.MainFramebuffer->GetSettings();
 
       // Screen space reflections read the normal and depth target at full resolution and keep it; the
       // other two consumers, ambient occlusion and depth of field, work at half resolution anyway, so
       // the target costs a quarter of the fragments for the same picture.
-      m_forwardPreProcessPass->m_params.HalfResolution   = PreProcessHalfResolution();
+      m_forwardPreProcessPass->m_params.HalfResolution = PreProcessHalfResolution();
       if (m_forwardPreProcessPass->m_params.HalfResolution)
       {
         settings.width  = glm::max(1, settings.width / 2);
@@ -1768,12 +1899,11 @@ namespace ToolKit
     uint64 lightSetSignature = 1469598103934665603ull;
     for (Light* light : lights)
     {
-      lightSetSignature =
-          (lightSetSignature ^ uint64(reinterpret_cast<uintptr_t>(light))) * 1099511628211ull;
+      lightSetSignature = (lightSetSignature ^ uint64(reinterpret_cast<uintptr_t>(light))) * 1099511628211ull;
     }
 
-    const bool lightSetChanged = lightSetSignature != m_lightSetSignature;
-    m_lightSetSignature        = lightSetSignature;
+    const bool lightSetChanged                       = lightSetSignature != m_lightSetSignature;
+    m_lightSetSignature                              = lightSetSignature;
 
     const EnvironmentComponentPtrArray& environments = m_params.Scene->GetEnvironmentVolumes();
 
@@ -1786,9 +1916,8 @@ namespace ToolKit
       // A replaced material counts as structural even though the scene itself barely changed: a cached
       // job carries the material pointer it was built with, so without folding the mesh material revision
       // in, the substituted material shows in the editor while the objects keep drawing the old one.
-      const uint64 version =
-          TKMixHash(m_params.Scene->GetCacheVersion(), Material::GetAssignmentRevision());
-      const bool rebuild = version != m_jobCacheVersion;
+      const uint64 version  = TKMixHash(m_params.Scene->GetCacheVersion(), Material::GetAssignmentRevision());
+      const bool rebuild    = version != m_jobCacheVersion;
 
       const auto rebuildAll = [&]()
       {
@@ -1802,12 +1931,7 @@ namespace ToolKit
         // something else forced a rebuild - an object staying invisible for no reason on screen.
         EntityRawPtrArray allEntities = ToEntityRawPtrArray(m_params.Scene->GetEntities());
         m_cachedJobs.clear();
-        RenderJobProcessor::CreateRenderJobs(m_cachedJobs,
-                                             allEntities,
-                                             true,
-                                             dirEndIndx,
-                                             lights,
-                                             environments);
+        RenderJobProcessor::CreateRenderJobs(m_cachedJobs, allEntities, true, dirEndIndx, lights, environments);
 
         m_jobCacheVersion = version;
 
@@ -1825,10 +1949,7 @@ namespace ToolKit
 
           if (owner != nullptr)
           {
-            m_jobRanges[owner] = {owner->GetSpatialGeneration(),
-                                  owner->GetLightAssignmentGeneration(),
-                                  i,
-                                  end};
+            m_jobRanges[owner] = {owner->GetSpatialGeneration(), owner->GetLightAssignmentGeneration(), i, end};
           }
           i = end;
         }
@@ -1910,12 +2031,7 @@ namespace ToolKit
             // still needs its jobs, or its range would shrink to nothing and the visibility filter in
             // the assembly loop would have nothing to hand back when it is shown again.
             m_dirtyJobs.clear();
-            RenderJobProcessor::CreateRenderJobs(m_dirtyJobs,
-                                                 m_dirtyEntities,
-                                                 true,
-                                                 dirEndIndx,
-                                                 lights,
-                                                 environments);
+            RenderJobProcessor::CreateRenderJobs(m_dirtyJobs, m_dirtyEntities, true, dirEndIndx, lights, environments);
 
             // CreateRenderJobs filters its input, so m_dirtyEntities now holds only the entities
             // that produced jobs, in the same order. Walk both and patch the ranges.
@@ -1928,7 +2044,7 @@ namespace ToolKit
                 continue;
               }
 
-              JobSlot& slot      = slotItr->second;
+              JobSlot& slot       = slotItr->second;
               const uint expected = slot.end - slot.begin;
               uint count          = 0;
               while (job + count < (uint) m_dirtyJobs.size() && m_dirtyJobs[job + count].Entity == entity)
@@ -2027,9 +2143,9 @@ namespace ToolKit
 
     RenderJobProcessor::AssignProbeZones(m_renderData.jobs, *m_params.Scene);
 
-    m_shadowPass->m_params.scene      = m_params.Scene;
-    m_shadowPass->m_params.viewCamera = m_params.Cam;
-    m_shadowPass->m_params.lights     = lights;
+    m_shadowPass->m_params.scene        = m_params.Scene;
+    m_shadowPass->m_params.viewCamera   = m_params.Cam;
+    m_shadowPass->m_params.lights       = lights;
 
     // The shadow pass keeps its caster jobs between frames, so it has to hear about the frames where
     // an entity changed without the scene version moving: when the cache rebuilt some ranges (a
@@ -2091,14 +2207,16 @@ namespace ToolKit
       }
     }
 
-    m_forwardRenderPass->m_params.renderData        = &m_renderData;
-    m_forwardRenderPass->m_params.Cam               = m_params.Cam;
-    m_forwardRenderPass->m_params.FrameBuffer       = m_params.MainFramebuffer;
-    m_forwardRenderPass->m_params.clearBuffer       = GraphicBitFields::None;
+    m_forwardRenderPass->m_params.renderData  = &m_renderData;
+    m_forwardRenderPass->m_params.Cam         = m_params.Cam;
+    m_forwardRenderPass->m_params.FrameBuffer = m_params.MainFramebuffer;
+    m_forwardRenderPass->m_params.clearBuffer = GraphicBitFields::None;
 
-    // The forward pass throws its depth away when it ends, which is the right default: nothing else was
-    // reading it. The occlusion grid does, once the frame's passes are done, so it is kept while the test is on.
-    m_forwardRenderPass->m_params.invalidateDepthBuffer = !GetEngineSettings().m_graphics->GetOcclusionCullingVal();
+    // The forward pass throws its depth away when it ends, unless somebody reads it after that: the host, the
+    // occlusion grid on the frames that build a new one, or the audit.
+    m_depthGridDue                            = DepthGridRefreshNeeded();
+    m_forwardRenderPass->m_params.invalidateDepthBuffer =
+        m_params.DiscardDepth && !m_depthGridDue && !OcclusionDebug().audit;
 
     PostProcessingSettingsPtr pps                   = m_params.postProcessSettings;
     m_forwardRenderPass->m_params.SsaoTexture       = pps->GetSSAOEnabledVal() ? m_ssaoPass->m_ssaoTexture : nullptr;
@@ -2164,46 +2282,45 @@ namespace ToolKit
         frameColorFb = ssrOutput;
       }
     }
-    m_frameColorFb = frameColorFb;
+    m_frameColorFb                       = frameColorFb;
 
     // Bloom runs before the reflections and writes the glow into the frame they copy, so a bright surface
     // reflected in another one comes back glowing. That makes its target the scene color, not the frame's
     // current one: the copy would otherwise carry a glow it never got.
-    m_bloomPass->m_params.FrameBuffer       = sceneColorFb;
-    m_bloomPass->m_params.intensity         = pps->GetBloomIntensityVal();
-    m_bloomPass->m_params.minThreshold      = pps->GetBloomThresholdVal();
-    m_bloomPass->m_params.iterationCount    = pps->GetBloomIterationCountVal();
-    m_bloomPass->m_params.radius            = pps->GetBloomRadiusVal();
+    m_bloomPass->m_params.FrameBuffer    = sceneColorFb;
+    m_bloomPass->m_params.intensity      = pps->GetBloomIntensityVal();
+    m_bloomPass->m_params.minThreshold   = pps->GetBloomThresholdVal();
+    m_bloomPass->m_params.iterationCount = pps->GetBloomIterationCountVal();
+    m_bloomPass->m_params.radius         = pps->GetBloomRadiusVal();
 
     // DoF composites in place, so this is the target the frame's color is in from here on: the
     // reflections' composite while they are enabled, the scene color otherwise.
-    m_dofPass->m_params.ColorRt     = frameColorFb->GetColorAttachment(Framebuffer::Attachment::ColorAttachment0);
-    m_dofPass->m_params.DepthRt     = m_forwardPreProcessPass->m_normalDepthRt;
-    m_dofPass->m_params.focusPoint  = pps->GetFocusPointVal();
-    m_dofPass->m_params.focusScale  = pps->GetFocusScaleVal();
-    m_dofPass->m_params.blurQuality = pps->ParamDofBlurQuality().GetEnum<DoFQuality>();
+    m_dofPass->m_params.ColorRt          = frameColorFb->GetColorAttachment(Framebuffer::Attachment::ColorAttachment0);
+    m_dofPass->m_params.DepthRt          = m_forwardPreProcessPass->m_normalDepthRt;
+    m_dofPass->m_params.focusPoint       = pps->GetFocusPointVal();
+    m_dofPass->m_params.focusScale       = pps->GetFocusScaleVal();
+    m_dofPass->m_params.blurQuality      = pps->ParamDofBlurQuality().GetEnum<DoFQuality>();
 
     // SSR reads the shaded frame and writes a target of its own, marching the rays against the pre process
     // g buffer (normal + linear depth + roughness). Its ColorRt is the input only, never a render target.
-    m_ssrPass->m_params.ColorRt =
-        sceneColorFb->GetColorAttachment(Framebuffer::Attachment::ColorAttachment0);
-    m_ssrPass->m_params.GNormalDepthBuffer = m_forwardPreProcessPass->m_normalDepthRt;
-    m_ssrPass->m_params.Cam                = m_params.Cam;
-    m_ssrPass->m_params.Intensity          = pps->GetSSRIntensityVal();
-    m_ssrPass->m_params.Thickness          = pps->GetSSRThicknessVal();
-    m_ssrPass->m_params.StepCount          = pps->GetSSRStepCountVal();
-    m_ssrPass->m_params.RoughnessCutoff    = pps->GetSSRRoughnessCutoffVal();
-    m_ssrPass->m_params.EdgeFade           = pps->GetSSREdgeFadeVal();
-    m_ssrPass->m_params.BrdfBias           = pps->GetSSRBRDFBiasVal();
-    m_ssrPass->m_params.DebugView          = pps->GetSSRDebugViewVal();
-    m_ssrPass->m_params.DebugViewMode      = pps->GetSSRDebugViewModeVal();
-    m_ssrPass->m_params.Quality            = glm::clamp(pps->GetSSRQualityVal(), 0, 2);
-    m_ssrPass->m_params.HistoryResponse    = pps->GetSSRHistoryResponseVal();
-    m_ssrPass->m_params.HistoryHold        = pps->GetSSRHistoryHoldVal();
-    m_ssrPass->m_params.LobeWidth          = pps->GetSSRLobeWidthVal();
+    m_ssrPass->m_params.ColorRt          = sceneColorFb->GetColorAttachment(Framebuffer::Attachment::ColorAttachment0);
+    m_ssrPass->m_params.GNormalDepthBuffer                 = m_forwardPreProcessPass->m_normalDepthRt;
+    m_ssrPass->m_params.Cam                                = m_params.Cam;
+    m_ssrPass->m_params.Intensity                          = pps->GetSSRIntensityVal();
+    m_ssrPass->m_params.Thickness                          = pps->GetSSRThicknessVal();
+    m_ssrPass->m_params.StepCount                          = pps->GetSSRStepCountVal();
+    m_ssrPass->m_params.RoughnessCutoff                    = pps->GetSSRRoughnessCutoffVal();
+    m_ssrPass->m_params.EdgeFade                           = pps->GetSSREdgeFadeVal();
+    m_ssrPass->m_params.BrdfBias                           = pps->GetSSRBRDFBiasVal();
+    m_ssrPass->m_params.DebugView                          = pps->GetSSRDebugViewVal();
+    m_ssrPass->m_params.DebugViewMode                      = pps->GetSSRDebugViewModeVal();
+    m_ssrPass->m_params.Quality                            = glm::clamp(pps->GetSSRQualityVal(), 0, 2);
+    m_ssrPass->m_params.HistoryResponse                    = pps->GetSSRHistoryResponseVal();
+    m_ssrPass->m_params.HistoryHold                        = pps->GetSSRHistoryHoldVal();
+    m_ssrPass->m_params.LobeWidth                          = pps->GetSSRLobeWidthVal();
 
     // Post Process Pass
-    bool gammaNeeded                = GetRenderSystem()->IsGammaCorrectionNeeded();
+    bool gammaNeeded                                       = GetRenderSystem()->IsGammaCorrectionNeeded();
     m_gammaTonemapFxaaPass->m_params.enableGammaCorrection = pps->GetGammaCorrectionEnabledVal() && gammaNeeded;
     m_gammaTonemapFxaaPass->m_params.enableFxaa            = pps->GetFXAAEnabledVal();
     m_gammaTonemapFxaaPass->m_params.enableTonemapping     = pps->GetTonemappingEnabledVal();

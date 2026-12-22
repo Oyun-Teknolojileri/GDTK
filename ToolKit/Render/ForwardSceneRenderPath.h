@@ -52,6 +52,14 @@ namespace ToolKit
      */
     bool CompositeElsewhere = false;
 
+    /**
+     * True when the host draws nothing against the scene's depth once this path is done.
+     *
+     * The path then throws the depth away on the frames where the occlusion grid does not read it either, which
+     * saves a tile based gpu from writing it to memory. A host that draws over the scene with a depth test - the
+     * editor - leaves this false.
+     */
+    bool DiscardDepth       = false;
   };
 
   /** Forward scene render path. All objects are drawn in forward manner. Bandwidth optimized. */
@@ -82,20 +90,20 @@ namespace ToolKit
      */
     struct OcclusionAuditResult
     {
-      uint64 frame       = 0; //!< Audited frames so far, so a reader can tell a new result from an old one.
-      int candidates     = 0; //!< Meshes the grid test was asked about.
-      int hidden         = 0; //!< Of those, hidden behind the depth of the frame they were drawn in.
-      int dropped        = 0; //!< Dropped by the culler this frame.
-      int falseDrops     = 0; //!< Dropped, but not hidden behind the frame's own depth: a visible mesh lost.
-      int missNoGrid     = 0; //!< Hidden, kept because no grid was in hand (startup, camera switch).
-      int missUncovered  = 0; //!< Hidden, kept because the footprint touched a cell the warp left unknown.
-      int missDepth      = 0; //!< Hidden, kept because a warped cell read as not nearer than the volume.
-      int missProjection = 0; //!< Hidden, kept because a corner sat behind the near plane.
-      int missStreak     = 0; //!< Hidden and proven hidden by the grid, kept to build up its streak.
-      int gridAge        = -1; //!< Frames between the frame that drew the grid's depth and the frame culled with it.
-      int cells          = 0;  //!< Cells of the warped grid.
-      int holeCellsEdge  = 0;  //!< Unknown cells connected to the screen border: view the old frame never saw.
-      int holeCellsInner = 0;  //!< Unknown cells enclosed by known ones: disocclusions and cracks of the warp.
+      uint64 frame         = 0;  //!< Audited frames so far, so a reader can tell a new result from an old one.
+      int candidates       = 0;  //!< Meshes the grid test was asked about.
+      int hidden           = 0;  //!< Of those, hidden behind the depth of the frame they were drawn in.
+      int dropped          = 0;  //!< Dropped by the culler this frame.
+      int falseDrops       = 0;  //!< Dropped, but not hidden behind the frame's own depth: a visible mesh lost.
+      int missNoGrid       = 0;  //!< Hidden, kept because no grid was in hand (startup, camera switch).
+      int missUncovered    = 0;  //!< Hidden, kept because the footprint touched a cell the warp left unknown.
+      int missDepth        = 0;  //!< Hidden, kept because a warped cell read as not nearer than the volume.
+      int missProjection   = 0;  //!< Hidden, kept because a corner sat behind the near plane.
+      int missStreak       = 0;  //!< Hidden and proven hidden by the grid, kept to build up its streak.
+      int gridAge          = -1; //!< Frames between the frame that drew the grid's depth and the frame culled with it.
+      int cells            = 0;  //!< Cells of the warped grid.
+      int holeCellsEdge    = 0;  //!< Unknown cells connected to the screen border: view the old frame never saw.
+      int holeCellsInner   = 0;  //!< Unknown cells enclosed by known ones: disocclusions and cracks of the warp.
       char falseNames[192] = {}; //!< Names of the first few meshes counted in falseDrops, for a reader to look at.
     };
 
@@ -110,12 +118,12 @@ namespace ToolKit
        * Tests every candidate against the depth of the frame it was drawn in, at the end of that frame, and
        * fills lastAudit. The read is blocking, so this costs a pipeline stall per frame: measurement only.
        */
-      bool audit                  = false;
+      bool audit        = false;
 
       /** With the audit on, whether it reads the frame's depth back to count the hidden meshes. Off, the audit
        *  only reports what costs nothing to know (drops, grid age), so the blocking read cannot drain the GPU and
        *  make the asynchronous grid read land sooner than it would in a real frame. */
-      bool auditCompare           = true;
+      bool auditCompare = true;
 
       /** Written by the audit, read by the probe. */
       OcclusionAuditResult lastAudit;
@@ -192,6 +200,7 @@ namespace ToolKit
       uint begin             = 0;
       uint end               = 0;
     };
+
     std::unordered_map<const Entity*, JobSlot> m_jobRanges;
 
     /**
@@ -222,7 +231,7 @@ namespace ToolKit
     /** Signature of the set of lights the frame was built with. A different set - the editor switching
      *  between its own lights and the scene ones, a light added or removed - invalidates every object's
      *  light assignment, because the list they were assigned from no longer exists. */
-    uint64 m_lightSetSignature = ~0ull;
+    uint64 m_lightSetSignature   = ~0ull;
 
     /** Entities whose jobs have to be rebuilt every frame because their geometry moves without the
      *  entity moving: a skinned mesh deforms, an animated one can be driven through its clip. Their
@@ -233,15 +242,52 @@ namespace ToolKit
     // Depth grid occlusion culling
     //
     // A coarse grid of the farthest depth per block is built from the depth buffer once a frame's passes are
-    // done, and read back asynchronously; a later frame warps it into its own view and tests against it.
+    // done, and read back asynchronously; a later frame warps it into its own view and tests against it. A frame
+    // that draws the depth the grid in hand was reduced from builds nothing, so a still scene costs no gpu work.
     // Anything the grid proves is behind the geometry already drawn contributes nothing to the picture, so it
     // is dropped from the frame: a local light leaves it entirely - no atlas slot and no shadow map - and a mesh
     // is left out of the visible job list, so it is neither culled, batched, nor drawn. The grid is at least a
     // frame behind by construction, so a light or a mesh has to stay hidden for a few frames before it is
     // dropped, and a camera switch invalidates it.
 
-    /** Reduces the depth buffer to one value per block and reads it back once per frame, asynchronously. */
+    /** Reduces the depth buffer to one value per block and starts its asynchronous read, on the frames
+     *  DepthGridRefreshNeeded asked for one. */
     void BuildDepthGrid(Renderer* renderer);
+
+    /**
+     * Whether the frame can be culled by the grid at all: the setting is on and the camera is a perspective one.
+     * The grid test reads the distance of a surface out of the perspective division, both from the depth and from
+     * the projected boxes. An orthographic projection has none, so every volume would read as hidden.
+     */
+    bool OcclusionCullingEnabled() const;
+
+    /**
+     * Decides whether this frame's depth has to be reduced to a new grid: always while the camera or anything
+     * that draws depth moves, and not while the grid in hand, or a read on its way, already describes the depth
+     * the frame is about to draw. Taken before the passes run, because it also decides whether the forward pass
+     * has to keep its depth.
+     */
+    bool DepthGridRefreshNeeded();
+
+    /**
+     * A value that changes with everything the frame's depth is made of: the view, the target's size and the
+     * opaque jobs. Zero when the depth can change without any of them changing - a skinned or animated mesh, or a
+     * shader material that places its own vertices - so it never counts as the same depth.
+     */
+    uint64 FrameDepthSignature(const Mat4& viewProj) const;
+
+    /** Sizes a target the depth grid shader writes. Returns true when it had to be rebuilt. */
+    static bool PrepareDepthGridTarget(RenderTargetPtr& target,
+                                       FramebufferPtr& framebuffer,
+                                       const UVec2& size,
+                                       const String& name);
+
+    /**
+     * Draws the farthest depth of every block of @p depthBuffer into @p gridTarget, which has a texel per block.
+     * The last pass is left open, because a pixel read takes the open pass's target: the caller reads the pixels
+     * and then ends the pass with m_depthGridQuads[DepthGridLevelCount - 1]->PostRender().
+     */
+    void ReduceDepth(Renderer* renderer, const TexturePtr& depthBuffer, const FramebufferPtr& gridTarget);
 
     /**
      * Resolves a multisampled depth attachment into a single sample depth texture, the only form a
@@ -279,12 +325,13 @@ namespace ToolKit
 
     struct OcclusionCandidate
     {
-      Entity* entity      = nullptr;
+      Entity* entity = nullptr;
       BoundingBox box;
       uint index          = 0;                   //!< Position in the entity list the frame started with.
       GridVerdict verdict = GridVerdict::NoGrid; //!< The grid's answer for this entity.
       bool dropped        = false;               //!< Left out of the frame.
     };
+
     std::vector<OcclusionCandidate> m_occlusionCandidates;
 
     /** Set when this frame's culling filled m_occlusionCandidates, so the audit never reads an older list. */
@@ -300,6 +347,7 @@ namespace ToolKit
       const uint8* covered = nullptr; //!< Null when every block holds a depth.
       int width            = 0;
       int height           = 0;
+      Vec2 blocksOnScreen  = Vec2(0.0f); //!< See m_depthGridBlocksOnScreen.
       Mat4 viewProj        = Mat4(1.0f);
       float nearClip       = 0.1f;
     };
@@ -319,7 +367,7 @@ namespace ToolKit
     /** Grid of the frame's own depth for the audit, kept apart from the asynchronous grid's target. */
     RenderTargetPtr m_auditRt = nullptr;
     FramebufferPtr m_auditFb  = nullptr;
-    std::vector<float> m_auditScratch;
+    std::vector<uint8> m_auditPixels;
     std::vector<int> m_auditFlood;
     std::vector<float> m_auditDepth;
 
@@ -330,12 +378,12 @@ namespace ToolKit
      */
     struct OcclusionCamera
     {
-      Mat4 viewProj      = Mat4(1.0f);
-      Mat4 view          = Mat4(1.0f);
-      Mat4 projection    = Mat4(1.0f);
-      float nearClip     = 0.1f;
-      uint64 id          = 0;
-      uint64 frame       = 0; //!< The frame, counted by m_frameIndex, that was drawn with this view.
+      Mat4 viewProj   = Mat4(1.0f);
+      Mat4 view       = Mat4(1.0f);
+      Mat4 projection = Mat4(1.0f);
+      float nearClip  = 0.1f;
+      uint64 id       = 0;
+      uint64 frame    = 0; //!< The frame, counted by m_frameIndex, that was drawn with this view.
     };
 
     /** Reads a camera into the form the grid test projects with. */
@@ -374,34 +422,23 @@ namespace ToolKit
      * under a volume that is in front of nothing. Reprojecting each block into this frame's view puts the depths
      * back where their geometry now is. The block is a square in the frame it was reduced from, and it is splatted
      * as the quad its four corners make, so the cells it covers are the cells its surface now covers - a point per
-     * block left a gap wherever the grid stretched. A cell no block covers stays empty, which is the region the old
-     * frame said nothing about, because whatever used to be there has moved out of the way. A volume that lands on
-     * an empty block cannot be proven hidden.
+     * block left a gap wherever the grid stretched. A cell the blocks leave uncovered, or cover less than
+     * DepthGridMinCoverage of, stays unknown: that is the region the old frame said nothing about, because whatever
+     * used to be there has moved out of the way. A volume that lands on an unknown cell cannot be proven hidden.
      */
     std::vector<float> m_depthGridWarped;
     std::vector<uint8> m_depthGridCovered;
 
+    /** How much of every cell of the warped grid the blocks' quads cover, in cells. Only used by the warp, kept
+     *  so it does not allocate. */
+    std::vector<float> m_depthGridWarpArea;
+
     /** Size of the warped pair above: the grid's own size, one cell per block, so the warp cannot lose a block
      *  to a coarser target. */
-    UVec2 m_depthGridWarpSize = UVec2(0);
+    UVec2 m_depthGridWarpSize        = UVec2(0);
 
-    /**
-     * Per block result of the warp's projection: the cell rectangle the block's own quad covers in the view
-     * being culled, and the distance it landed with. Written by the pool, one entry per block, and folded into
-     * the pair above on the calling thread.
-     */
-    struct DepthGridWarpRect
-    {
-      int x0      = 0;
-      int y0      = 0;
-      int x1      = -1;
-      int y1      = -1;
-      float depth = 0.0f;
-    };
-    std::vector<DepthGridWarpRect> m_depthGridWarpRects;
-
-    /** The view the warped grid was built for, so the warp only runs when the view has actually changed. */
-    Mat4 m_depthGridWarpView         = Mat4(1.0f);
+    /** The view and projection the warped grid was built for, so the warp only runs when they have changed. */
+    Mat4 m_depthGridWarpViewProj     = Mat4(1.0f);
 
     /** Which install of the grid the warp above was built from, so a new grid always rebuilds it. */
     uint64 m_depthGridWarpGeneration = 0;
@@ -419,8 +456,14 @@ namespace ToolKit
      */
     bool WarpDepthGrid();
 
-    /** True when the warped grid in hand describes @p view and the grid generation it was built from. */
-    bool WarpedDepthGridReady(const Mat4& view) const { return m_depthGridWarpGeneration == m_depthGridGeneration && m_depthGridWarpView == view; }
+    /** True when the warped grid in hand was built from the grid in hand, for the view being culled. */
+    bool WarpedDepthGridReady() const
+    {
+      return m_depthGridWarpGeneration == m_depthGridGeneration && m_depthGridWarpViewProj == m_occlusionTestViewProj;
+    }
+
+    /** The warped grid in the form GridTest takes it. Holds no depths when there is none to test against. */
+    GridView WarpedGridView() const;
 
     /** Drops the grid and every streak: whatever the grid proved about the last frame is now worthless. */
     void InvalidateDepthGrid();
@@ -437,20 +480,22 @@ namespace ToolKit
      */
     struct DepthGridRead
     {
-      void* handle        = nullptr;      //!< Backend owned, null when the slot is free.
-      bool pending        = false;        //!< Set when the pixels are still to be read on a backend without async.
+      void* handle          = nullptr;    //!< Backend owned, null when the slot is free.
+      bool pending          = false;      //!< Set when the pixels are still to be read on a backend without async.
       FramebufferPtr target = nullptr;    //!< The target a pending read takes its pixels from.
-      UVec2 size          = UVec2(0);     //!< Blocks across and down.
+      UVec2 size            = UVec2(0);   //!< Blocks across and down.
+      Vec2 blocksOnScreen   = Vec2(0.0f); //!< See m_depthGridBlocksOnScreen.
+      uint64 signature      = 0;          //!< FrameDepthSignature of the frame that drew the depths.
       OcclusionCamera camera;             //!< The view those depths were reduced with.
-      bool discard        = false;        //!< Set when the grid was dropped while this read was in flight.
-      uint64 issue        = 0;            //!< Read counter, so an older read cannot overwrite a newer grid.
+      bool discard = false;               //!< Set when the grid was dropped while this read was in flight.
+      uint64 issue = 0;                   //!< Read counter, so an older read cannot overwrite a newer grid.
     };
 
     /** Two slots: one transferring while the other is being consumed, which is what keeps a read in flight
      *  every frame the grid is refreshed instead of a read every other frame. */
     DepthGridRead m_depthGridReads[2];
-    uint64 m_depthGridIssue         = 0;
-    uint64 m_depthGridInstalled     = 0;
+    uint64 m_depthGridIssue     = 0;
+    uint64 m_depthGridInstalled = 0;
 
     /**
      * Polls the reads in flight and installs the newest one that has landed as the grid in hand. Called before
@@ -458,38 +503,60 @@ namespace ToolKit
      */
     void ConsumeDepthGridReads(Renderer* renderer);
 
-    RenderTargetPtr m_depthGridRt   = nullptr;
-    FramebufferPtr m_depthGridFb    = nullptr;
-    FullQuadPassPtr m_depthGridQuad = nullptr;
-    ShaderPtr m_depthGridShader     = nullptr;
+    /** Levels of depthGridFrag.shader. Each has a quad of its own, which stays with the level's program. */
+    static constexpr int DepthGridLevelCount = 2;
+    FullQuadPassPtr m_depthGridQuads[DepthGridLevelCount];
+    ShaderPtr m_depthGridShader        = nullptr;
+
+    /** What the first level writes and the second one reads. */
+    RenderTargetPtr m_depthGridLevelRt = nullptr;
+    FramebufferPtr m_depthGridLevelFb  = nullptr;
+
+    /** The grid itself. */
+    RenderTargetPtr m_depthGridRt      = nullptr;
+    FramebufferPtr m_depthGridFb       = nullptr;
 
     /** Holds the single sample copy of a multisampled frame depth, which is what the grid reduces while
      *  MSAA is on. Built on first use and kept, because the resolve happens on every read. */
-    FramebufferPtr m_depthResolveFb = nullptr;
+    FramebufferPtr m_depthResolveFb    = nullptr;
     /** Size and depth format m_depthResolveFb was built for. The attachment is rebuilt when either moves,
      *  which is a viewport resize or a framebuffer that switched between stencil and depth only. */
-    UVec2 m_depthResolveSize        = UVec2(0);
-    bool m_depthResolveStencil      = false;
+    UVec2 m_depthResolveSize           = UVec2(0);
+    bool m_depthResolveStencil         = false;
 
     /** Row major max depth per block, as read back from the grid. */
     std::vector<float> m_depthGrid;
-    /** Read back pixels of the grid, four floats per block. Kept so the read does not allocate. */
-    std::vector<float> m_depthGridScratch;
-    UVec2 m_depthGridSize = UVec2(0);
-    bool m_depthGridValid = false;
+    /** Read back pixels of the grid, four bytes per block. Kept so the read does not allocate. */
+    std::vector<uint8> m_depthGridPixels;
+    UVec2 m_depthGridSize          = UVec2(0);
+    /** The screen's size in blocks. The last column and row are cut by the edge of a screen that is not a multiple
+     *  of the block size, so this is a fraction there while m_depthGridSize counts the cut blocks whole. */
+    Vec2 m_depthGridBlocksOnScreen = Vec2(0.0f);
+    bool m_depthGridValid          = false;
 
-    Mat4 m_occlusionViewProj   = Mat4(1.0f);
-    Mat4 m_occlusionView       = Mat4(1.0f);
-    Mat4 m_occlusionProjection = Mat4(1.0f);
-    float m_occlusionNear      = 0.1f;
+    /** FrameDepthSignature of the frame the grid in hand was reduced from, and of the frame being drawn. */
+    uint64 m_depthGridSignature    = 0;
+    uint64 m_frameDepthSignature   = 0;
+
+    /** View and projection of the last frame, to tell a still camera without a signature. */
+    Mat4 m_lastFrameViewProj       = Mat4(0.0f);
+
+    /** Whether this frame reduces its depth to a new grid, and the last frame that did. */
+    bool m_depthGridDue            = false;
+    uint64 m_depthGridBuildFrame   = 0;
+
+    Mat4 m_occlusionViewProj       = Mat4(1.0f);
+    Mat4 m_occlusionView           = Mat4(1.0f);
+    Mat4 m_occlusionProjection     = Mat4(1.0f);
+    float m_occlusionNear          = 0.1f;
 
     /** Frames this path has rendered, and the frame the grid in hand was drawn in. */
-    uint64 m_frameIndex     = 0;
-    uint64 m_occlusionFrame = 0;
+    uint64 m_frameIndex            = 0;
+    uint64 m_occlusionFrame        = 0;
 
     /** Camera the grid in m_depthGrid was rendered with. A grid from another view says nothing about
      *  this one, so culling waits for the grid to catch up after a camera change. */
-    uint64 m_occlusionCameraId = 0;
+    uint64 m_occlusionCameraId     = 0;
 
     /**
      * The camera the depth in the frame buffer was drawn with. It travels with the grid read, which lands a frame
@@ -497,16 +564,16 @@ namespace ToolKit
      * make the reprojection below a no op and the whole grid read as if it described a view it never saw.
      */
     OcclusionCamera m_depthCamera;
-    bool m_depthCameraValid = false;
+    bool m_depthCameraValid       = false;
 
     /** The view being culled, next to m_occlusionViewProj which is the view the grid was reduced from. The
      *  distance between the two is how far a volume may have drifted on screen since the grid was read. */
-    Mat4 m_occlusionTestViewProj = Mat4(1.0f);
+    Mat4 m_occlusionTestViewProj  = Mat4(1.0f);
 
     /** The camera the last frame drew with, kept only to notice a switch. Not the camera the grid in hand was
      *  reduced with - that one travels with the read and is applied when it lands - because the frame after a
      *  read is issued legitimately has a grid from an older camera and must not be treated as a switch. */
-    uint64 m_lastFrameCameraId = 0;
+    uint64 m_lastFrameCameraId    = 0;
 
     /** Last culling decision that was logged, so the log reports changes instead of every frame. */
     uint64 m_loggedCullCameraId   = 0;
@@ -515,10 +582,10 @@ namespace ToolKit
 
     /** Whether the depth buffer the grid reduced was multisampled, as last logged. -1 before the first
      *  read, so the first grid build always says which path it took. */
-    int m_loggedDepthSource = -1;
+    int m_loggedDepthSource       = -1;
 
     /** Whether the empty grid read was last logged as empty, so the recovery is reported too. */
-    bool m_loggedEmptyGrid = false;
+    bool m_loggedEmptyGrid        = false;
 
     /** Consecutive frames each light was found hidden behind the grid. */
     std::unordered_map<uint64, int> m_lightOcclusionStreak;

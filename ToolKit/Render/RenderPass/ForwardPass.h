@@ -37,7 +37,12 @@ namespace ToolKit
     bool hasForwardPrePass            = false;
     uint activeDirectionalLightCount  = 0;
     FramebufferPtr resolveFrameBuffer = nullptr;
-    bool invalidateDepthBuffer        = true;
+
+    /**
+     * Throws the depth and the stencil of the frame buffer away when the pass ends, which saves a tile based
+     * gpu from writing them to memory. Only for a frame buffer whose depth nobody reads after this pass.
+     */
+    bool invalidateDepthBuffer        = false;
 
     /**
      * Use the camera's lens as it is. By default an orthographic lens is fitted to the target, one unit a
