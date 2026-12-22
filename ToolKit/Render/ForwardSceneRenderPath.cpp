@@ -2217,9 +2217,13 @@ namespace ToolKit
     m_forwardRenderPass->m_params.FrameBuffer = m_params.MainFramebuffer;
     m_forwardRenderPass->m_params.clearBuffer = GraphicBitFields::None;
 
+    // All lights of the scene, not the ones of this frame: a lamp that is out of view now counts as well.
+    m_forwardRenderPass->m_params.sceneHasLocalLights =
+        m_params.Scene->GetLights().size() > m_params.Scene->GetDirectionalLights().size();
+
     // The forward pass throws its depth away when it ends, unless somebody reads it after that: the host, the
     // occlusion grid on the frames that build a new one, or the audit.
-    m_depthGridDue                            = DepthGridRefreshNeeded();
+    m_depthGridDue = DepthGridRefreshNeeded();
     m_forwardRenderPass->m_params.invalidateDepthBuffer =
         m_params.DiscardDepth && !m_depthGridDue && !OcclusionDebug().audit;
 

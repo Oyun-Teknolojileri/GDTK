@@ -703,8 +703,9 @@ namespace ToolKit
       return;
     }
 
-    // The size is the program's block: the whole layout or its geometry head. A buffer is shared by
-    // both kinds of program, so it is always created at the whole layout.
+    // The size is what the draw reads of its program's block: the whole layout, its geometry head, or
+    // the head and the draw's instances. A buffer is shared by every kind of program, so it is always
+    // created at the whole layout.
     assert(size <= sizeof(PerDrawUboLayout) && "Per draw block larger than PerDrawUboLayout.");
 
     std::vector<uint>& set = m_perDrawBuffers[m_perDrawSet];

@@ -5,6 +5,9 @@
 	<include name = "shadow.shader" />
 	<include name = "perDrawDataInc.shader" />
 	<define name = "highlightCascades" val="0,1" />
+	<define name = "CascadeCount" val="4,3,2,1" />
+	<define name = "SingleDirectionalLight" val="0,1" />
+	<define name = "LocalLights" val="1,0" />
 	<texture slot = "8" name = "s_shadowAtlas" viewType = "2darray" />
 	<source>
 	<!--
@@ -13,7 +16,13 @@
 
 TK_SAMPLER_BINDING(8)  uniform sampler2DArray s_shadowAtlas; // Shadow atlas
 
-const float shadowFadeOutDistanceNorm = 0.9;
+// The forward pass builds this shader for the lights a draw has (ForwardRenderPass::ProgramFor). Code for
+// lights that are not there costs time on a tile based phone even though no pixel runs it: the registers it
+// needs are taken from the rest of the shader. The first value of each define is right for any set of lights.
+//
+// CascadeCount           : shadow cascades the shader tells apart, more than there are does no harm.
+// SingleDirectionalLight : 1 leaves out the loop over the second and later directional lights.
+// LocalLights            : 0 leaves out the point and spot lights and their shadows.
 
 // ---------------------------------------------------------------------------
 // Linear-style attenuation
@@ -38,90 +47,135 @@ float SpotAngleAttenuation(float cosAngle, float cosInner, float cosOuter)
 	return attenuation * attenuation;
 }
 
-// Fades shadow towards 1.0 (no shadow) as distance approaches maxDist.
-// Fade starts at 90% of maxDist. Returns a value to blend with shadow.
-float ShadowDistanceFade(float distance, float maxDist)
+// Fades shadow towards 1.0 (no shadow) as the distance to the camera approaches the shadow distance.
+// Returns a value to blend with shadow.
+float ShadowDistanceFade(float distance)
 {
-	float fadeStart = maxDist * shadowFadeOutDistanceNorm;
-	float fade = (distance - fadeStart) / (maxDist - fadeStart);
-	fade = clamp(fade, 0.0, 1.0);
+	float fade = clamp((distance - graphicConstants.shadowFadeStart) * graphicConstants.shadowFadeScale, 0.0, 1.0);
 	return fade * fade;
 }
 
-// Depth scale of a directional cascade relative to cascade 0, in (0, 1] for the wider cascades.
+// ---------------------------------------------------------------------------
+// Directional shadow
 //
-// The depth scale is read from the projection view matrix: the view part is rigid, so the length of
-// the row that produces z is the projection's own z scale (2 / span, or 1 / span on Vulkan; the
-// factor cancels in the ratio). A cascade four times deeper than cascade 0 returns 0.25.
-float DirectionalCascadeDepthRatio(mat4 cascade0ProjView, mat4 cascadeProjView)
-{
-	float zScale0 = length(vec3(cascade0ProjView[0][2], cascade0ProjView[1][2], cascade0ProjView[2][2]));
-	float zScale  = length(vec3(cascadeProjView[0][2], cascadeProjView[1][2], cascadeProjView[2][2]));
-	return clamp(zScale / max(zScale0, 1e-12), 0.0, 1.0);
-}
+// Only what differs from pixel to pixel is worked out here, the rest comes ready from the cpu
+// (DirectionalLight::GetShadowData). The uniform blocks are read with constant indices wherever that is
+// possible, for the cascade and for the first light: a gpu that knows the address up front reads the
+// data ahead of the shader, while an index found on the way costs a memory access in the middle of it.
+// On a tile based phone those took longer than the shadow map lookup itself.
+// ---------------------------------------------------------------------------
 
-// Exponent of the light bleeding reduction ramp over the cascades. 0 turns the ramp off and every
-// cascade uses the light's own value; larger values tighten the wider cascades harder.
-const float CascadeBleedingReductionExponent = 0.25;
-
-// Raises a directional light's bleeding reduction in the wider cascades.
-//
-// Bleeding reduction cuts the Chebyshev tail, which is where a leak lives, but it also hardens and
-// darkens the penumbra. The blur kernel is fixed in texels, so it spreads over a larger world area
-// in a wider cascade and mixes more depths into the moments there; that is where the tail needs
-// cutting, while cascade 0 keeps the soft edge the light was tuned for. The unreduced range
-// (1 - lbr) shrinks by depthRatio ^ exponent: a cascade four times deeper than cascade 0 turns
-// 0.2 into about 0.43 at the default exponent, and cascade 0 is left unchanged.
-float DirectionalCascadeBleedingReduction(float bleedingReduction, float depthRatio)
+// The first cascade that ends behind a distance along the view axis, or else the last one.
+int DirectionalCascadeAt(float viewDistance)
 {
-	return 1.0 - (1.0 - bleedingReduction) * pow(depthRatio, CascadeBleedingReductionExponent);
-}
-
-float CalculateDirectionalShadow
-(
-	vec3 pos,
-	vec3 viewCamPos,
-	mat4 lightProjView,
-	vec2 shadowAtlasCoord,
-	float shadowAtlasResRatio,
-	int shadowAtlasLayer,
-	float lightBleedReduction,
-	float shadowBias
-)
-{
-	vec4 fragPosForLight = lightProjView * vec4(pos, 1.0);
-	vec3 projCoord = fragPosForLight.xyz * 0.5 + 0.5;
-#ifdef VULKAN
-	// Vulkan textures: UV.y=0 is top (opposite of OpenGL's bottom-origin convention).
-	// Negate to match where the shadow atlas was rendered with the negative-viewport trick.
-	projCoord.y = 1.0 - projCoord.y;
-	// GLM_FORCE_DEPTH_ZERO_TO_ONE: ortho clip Z is already [0,1]; no * 0.5 + 0.5 needed.
-	projCoord.z = fragPosForLight.z;
+	vec4 ends = graphicConstants.cascadeDistances;
+	int cascade = CascadeCount - 1;
+#if CascadeCount > 3
+	cascade = viewDistance < ends.z ? 2 : cascade;
+#endif
+#if CascadeCount > 2
+	cascade = viewDistance < ends.y ? 1 : cascade;
+#endif
+#if CascadeCount > 1
+	cascade = viewDistance < ends.x ? 0 : cascade;
 #endif
 
-	vec2 startCoord = shadowAtlasCoord;
-	vec2 endCoord = shadowAtlasCoord + shadowAtlasResRatio;
+	return cascade;
+}
 
-	vec2 uvInAtlas = startCoord + shadowAtlasResRatio * projCoord.xy;
-	vec3 sampleCoord = vec3(uvInAtlas, shadowAtlasLayer);
+DirectionalCascadeData GetDirectionalCascade(int lightIndex, int cascade)
+{
+	DirectionalCascadeData data = directionalShadowArray[lightIndex].cascades[0];
+#if CascadeCount > 1
+	if (cascade == 1)
+	{
+		data = directionalShadowArray[lightIndex].cascades[1];
+	}
+#endif
+#if CascadeCount > 2
+	if (cascade == 2)
+	{
+		data = directionalShadowArray[lightIndex].cascades[2];
+	}
+#endif
+#if CascadeCount > 3
+	if (cascade == 3)
+	{
+		data = directionalShadowArray[lightIndex].cascades[3];
+	}
+#endif
 
-	float texelSize = 1.0 / graphicConstants.shadowAtlasSize;
+	return data;
+}
 
-	float shadow = SampleShadow2D
-	(
-		s_shadowAtlas,
-		sampleCoord,
-		startCoord,
-		endCoord,
-		texelSize,
-		projCoord.z,
-		lightBleedReduction,
-		shadowBias
-	);
+// Part of a directional light one cascade lets through. firstCascadePos is the surface in the map of the
+// first cascade: atlas uv and clip space depth.
+float SampleDirectionalShadow(vec3 firstCascadePos, DirectionalCascadeData cascade, float shadowBias)
+{
+#if CastShadow
+	vec3 mapPos = firstCascadePos * cascade.scaleAndLayer.xyz + cascade.offsetAndRange.xyz;
+#ifdef VULKAN
+	// The atlas was rendered with a negative viewport height, so a map is upside down in its slot, and
+	// with GLM_FORCE_DEPTH_ZERO_TO_ONE the clip space depth is in [0, 1] already.
+	mapPos.y = cascade.uvRect.y + cascade.uvRect.w - mapPos.y;
+	float warpedDepth = WarpDepth(mapPos.z);
+#else
+	float warpedDepth = WarpSignedDepth(mapPos.z);
+#endif
+
+	vec2 moments = SampleShadowMoments(s_shadowAtlas,
+	                                   mapPos.xy,
+	                                   cascade.scaleAndLayer.w,
+	                                   cascade.uvRect,
+	                                   graphicConstants.shadowAtlasTexelSize);
+
+	return EvaluateEVSM(moments, warpedDepth, shadowBias, cascade.offsetAndRange.w);
+#else
+	// No shadow in this frame: nothing is sampled and the term is fully lit.
+	return 1.0;
+#endif
+}
+
+float CalculateDirectionalShadow(int lightIndex, int cascade, vec3 pos, float viewDistance, vec3 viewCamPos, float shadowBias)
+{
+	vec4 worldPos = vec4(pos, 1.0);
+	vec3 firstCascadePos = vec3(dot(directionalShadowArray[lightIndex].worldToFirstCascade[0], worldPos),
+	                            dot(directionalShadowArray[lightIndex].worldToFirstCascade[1], worldPos),
+	                            dot(directionalShadowArray[lightIndex].worldToFirstCascade[2], worldPos));
+
+	float shadow = SampleDirectionalShadow(firstCascadePos, GetDirectionalCascade(lightIndex, cascade), shadowBias);
+
+#if CascadeBlend && CascadeCount > 1
+	// Fade into the next cascade across the far end of this one, so the split does not show
+	// as a line across the ground. The band is a fraction of this cascade's own depth span
+	// and not a world distance, so it scales with the cascade.
+	//
+	// The weight is a plain smoothstep and deliberately not dithered: a dithered weight
+	// would put a different blend on neighbouring pixels every frame, which is the temporal
+	// shimmer the stable cascade fit exists to remove.
+	if (cascade < CascadeCount - 1)
+	{
+		// Keep in sync with CascadeBlendBand in DirectionalLight::GetCascadeViewRange, which widens
+		// the next cascade's fit by this band so the blend never samples outside its map.
+		const float CascadeBlendBand = 0.15;
+		vec4 ends        = graphicConstants.cascadeDistances;
+		float splitNear  = cascade == 0 ? 0.0 : (cascade == 1 ? ends.x : ends.y);
+		float splitFar   = cascade == 0 ? ends.x : (cascade == 1 ? ends.y : ends.z);
+		float span       = max(splitFar - splitNear, 1e-4);
+		float fadeFactor = (splitFar - viewDistance) / span;
+
+		if (fadeFactor < CascadeBlendBand)
+		{
+			DirectionalCascadeData next = GetDirectionalCascade(lightIndex, cascade + 1);
+			float nextShadow            = SampleDirectionalShadow(firstCascadePos, next, shadowBias);
+
+			shadow = mix(nextShadow, shadow, smoothstep(0.0, CascadeBlendBand, fadeFactor));
+		}
+	}
+#endif
 
 	float camDist = length(pos - viewCamPos);
-	float fade = ShadowDistanceFade(camDist, graphicConstants.shadowDistance);
-	return clamp(shadow + fade, 0.0, 1.0);
+	return clamp(shadow + ShadowDistanceFade(camDist), 0.0, 1.0);
 }
 
 float CalculateSpotShadow
@@ -151,7 +205,7 @@ float CalculateSpotShadow
 	vec2 startCoord = shadowAtlasCoord;
 	vec3 coord = vec3(startCoord + shadowAtlasResRatio * projCoord.xy, shadowAtlasLayer);
 
-	float texelSize = 1.0 / graphicConstants.shadowAtlasSize;
+	float texelSize = graphicConstants.shadowAtlasTexelSize;
 
 	return SampleShadow2D
 	(
@@ -183,7 +237,7 @@ float CalculatePointShadow
 	vec3 lightToFrag = pos - lightPos;
 	float currFragDepth = precomputedDist / shadowCameraFar;
 
-	float texelSize = 1.0 / graphicConstants.shadowAtlasSize;
+	float texelSize = graphicConstants.shadowAtlasTexelSize;
 
 	return SampleShadowOmni
 	(
@@ -257,6 +311,67 @@ vec3 SurfaceShading
 	return color * lightColor * (lightIntensity * attenuation * NoL * shadow);
 }
 
+// Light a surface sends to the eye from one directional light.
+vec3 DirectionalLighting
+(
+	int lightIndex,
+	vec3 fragPos,
+	float viewPosDepth,
+	vec3 normal,
+	vec3 fragToEye,
+	vec3 viewCamPos,
+	vec3 albedo,
+	float metallic,
+	float roughness,
+	vec3 energyCompensation
+)
+{
+	DirectionalLightData light = directionalLightArray[lightIndex];
+	vec3 lightDir = normalize(-light.direction);
+
+	// Nothing reaches a surface that faces away, so it has no use for the shadow either.
+	if (dot(normal, lightDir) <= 0.0)
+	{
+		return vec3(0.0);
+	}
+
+	float shadow = 1.0;
+	vec3 cascadeMultiplier = vec3(1.0);
+
+	if (light.castShadow == 1)
+	{
+		float viewDistance = abs(viewPosDepth);
+		int cascade = DirectionalCascadeAt(viewDistance);
+
+#if highlightCascades
+		if (cascade == 0)
+		{
+			cascadeMultiplier = vec3(4.0, 1.0, 1.0);
+		}
+		else if (cascade == 1)
+		{
+			cascadeMultiplier = vec3(1.0, 4.0, 1.0);
+		}
+		else if (cascade == 2)
+		{
+			cascadeMultiplier = vec3(1.0, 1.0, 4.0);
+		}
+		else if (cascade == 3)
+		{
+			cascadeMultiplier = vec3(4.0, 4.0, 1.0);
+		}
+#endif
+
+		shadow = CalculateDirectionalShadow(lightIndex, cascade, fragPos, viewDistance, viewCamPos, light.shadowBias);
+	}
+
+	// Directional lights have no distance attenuation
+	vec3 Lo = SurfaceShading(normal, fragToEye, albedo, metallic, roughness,
+		lightDir, light.color, light.intensity, 1.0, shadow, energyCompensation, light.sourceAngle);
+
+	return Lo * cascadeMultiplier;
+}
+
 vec3 PBRLighting
 (
 	vec3 fragPos,
@@ -273,134 +388,23 @@ vec3 PBRLighting
 	vec3 irradiance = vec3(0.0);
 
 	// ----- Directional Lights -----
-	for (int i = 0; i < GetActiveDirectionalLightCount(); i++)
+	// The first one stands outside of the loop for its constant index, see "Directional shadow" above.
+	int directionalLightCount = GetActiveDirectionalLightCount();
+	if (directionalLightCount > 0)
 	{
-		DirectionalLightData light = directionalLightArray[i];
-
-		float resRatio = light.shadowAtlasResRatio;
-
-		vec3 lightDir = normalize(-light.direction);
-
-		float shadow = 1.0;
-		vec3 cascadeMultiplier = vec3(1.0);
-
-		if (light.castShadow == 1)
-		{
-			int numCascade = graphicConstants.cascadeCount;
-			int cascadeOfThisPixel = numCascade - 1;
-
-			float depth = abs(viewPosDepth);
-			for (int ci = 0; ci < numCascade; ci++)
-			{
-				if (depth < graphicConstants.cascadeDistances[ci])
-				{
-					cascadeOfThisPixel = ci;
-					break;
-				}
-			}
-
-#if highlightCascades
-			if (cascadeOfThisPixel == 0)
-			{
-				cascadeMultiplier = vec3(4.0, 1.0, 1.0);
-			}
-			else if (cascadeOfThisPixel == 1)
-			{
-				cascadeMultiplier = vec3(1.0, 4.0, 1.0);
-			}
-			else if (cascadeOfThisPixel == 2)
-			{
-				cascadeMultiplier = vec3(1.0, 1.0, 4.0);
-			}
-			else if (cascadeOfThisPixel == 3)
-			{
-				cascadeMultiplier = vec3(4.0, 4.0, 1.0);
-			}
-#endif
-
-			float shadowMapSize = resRatio * graphicConstants.shadowAtlasSize;
-			int layer = 0;
-			vec2 coord = vec2(0.0);
-			ShadowAtlasLut(shadowMapSize, light.shadowAtlasCoord, cascadeOfThisPixel, layer, coord);
-
-			layer += light.shadowAtlasLayer;
-
-			float depthRatio = DirectionalCascadeDepthRatio(directionalLightPVMArray[i].projectionViewMatrices[0],
-			                                                directionalLightPVMArray[i].projectionViewMatrices[cascadeOfThisPixel]);
-
-			shadow = CalculateDirectionalShadow
-			(
-				fragPos,
-				viewCamPos,
-				directionalLightPVMArray[i].projectionViewMatrices[cascadeOfThisPixel],
-				coord / graphicConstants.shadowAtlasSize,
-				resRatio,
-				layer,
-				DirectionalCascadeBleedingReduction(light.bleedingReduction, depthRatio),
-				light.shadowBias
-			);
-
-#if CascadeBlend
-			// Fade into the next cascade across the far end of this one, so the split does not show
-			// as a line across the ground. The band is a fraction of this cascade's own depth span
-			// and not a world distance, so it scales with the cascade.
-			//
-			// The weight is a plain smoothstep and deliberately not dithered: a dithered weight
-			// would put a different blend on neighbouring pixels every frame, which is the temporal
-			// shimmer the stable cascade fit exists to remove.
-			if (cascadeOfThisPixel != numCascade - 1)
-			{
-				// Keep in sync with CascadeBlendBand in DirectionalLight::GetCascadeViewRange, which widens
-				// the next cascade's fit by this band so the blend never samples outside its map.
-				const float CascadeBlendBand = 0.15;
-				float splitNear              = cascadeOfThisPixel == 0
-				                                   ? 0.0
-				                                   : graphicConstants.cascadeDistances[cascadeOfThisPixel - 1];
-				float splitFar               = graphicConstants.cascadeDistances[cascadeOfThisPixel];
-				float span                   = max(splitFar - splitNear, 1e-4);
-				float fadeFactor             = (splitFar - depth) / span;
-
-				if (fadeFactor < CascadeBlendBand)
-				{
-					int nextLayer    = 0;
-					vec2 nextCoord   = vec2(0.0);
-					ShadowAtlasLut(shadowMapSize,
-					               light.shadowAtlasCoord,
-					               cascadeOfThisPixel + 1,
-					               nextLayer,
-					               nextCoord);
-
-					nextLayer += light.shadowAtlasLayer;
-
-					float nextDepthRatio = DirectionalCascadeDepthRatio(
-					    directionalLightPVMArray[i].projectionViewMatrices[0],
-					    directionalLightPVMArray[i].projectionViewMatrices[cascadeOfThisPixel + 1]);
-
-					float nextShadow = CalculateDirectionalShadow
-					(
-						fragPos,
-						viewCamPos,
-						directionalLightPVMArray[i].projectionViewMatrices[cascadeOfThisPixel + 1],
-						nextCoord / graphicConstants.shadowAtlasSize,
-						resRatio,
-						nextLayer,
-						DirectionalCascadeBleedingReduction(light.bleedingReduction, nextDepthRatio),
-						light.shadowBias
-					);
-
-					shadow = mix(nextShadow, shadow, smoothstep(0.0, CascadeBlendBand, fadeFactor));
-				}
-			}
-#endif
-		}
-
-		// Directional lights have no distance attenuation
-		vec3 Lo = SurfaceShading(normal, fragToEye, albedo, metallic, roughness,
-			lightDir, light.color, light.intensity, 1.0, shadow, energyCompensation, light.sourceAngle);
-
-		irradiance += Lo * cascadeMultiplier;
+		irradiance += DirectionalLighting(0, fragPos, viewPosDepth, normal, fragToEye, viewCamPos,
+			albedo, metallic, roughness, energyCompensation);
 	}
 
+#if !SingleDirectionalLight
+	for (int i = 1; i < directionalLightCount; i++)
+	{
+		irradiance += DirectionalLighting(i, fragPos, viewPosDepth, normal, fragToEye, viewCamPos,
+			albedo, metallic, roughness, energyCompensation);
+	}
+#endif
+
+#if LocalLights
 	// ----- Point Lights -----
 	for (int i = 0; i < GetActivePointLightCount(); i++)
 	{
@@ -440,7 +444,7 @@ vec3 PBRLighting
 			);
 
 			float camDist = length(fragPos - viewCamPos);
-			float fade = ShadowDistanceFade(camDist, graphicConstants.shadowDistance);
+			float fade = ShadowDistanceFade(camDist);
 			shadow = clamp(shadow + fade, 0.0, 1.0);
 		}
 
@@ -495,7 +499,7 @@ vec3 PBRLighting
 			);
 
 			float camDist = length(fragPos - viewCamPos);
-			float fade = ShadowDistanceFade(camDist, graphicConstants.shadowDistance);
+			float fade = ShadowDistanceFade(camDist);
 			shadow = clamp(shadow + fade, 0.0, 1.0);
 		}
 
@@ -505,6 +509,7 @@ vec3 PBRLighting
 
 		irradiance += Lo;
 	}
+#endif // LocalLights
 
 	return irradiance;
 }

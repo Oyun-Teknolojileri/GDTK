@@ -154,11 +154,35 @@ namespace ToolKit
     void* GetData() override { return &data; }
   };
 
+  // DirectionalShadowData
+  //////////////////////////////////////////
+
+  /**
+   * What the lighting shader needs to look a surface up in the shadow maps of a directional light: everything about it
+   * that is the same for all pixels. std140, mirrored by DirectionalShadowData in drawDataInc.shader.
+   *
+   * The maps of all cascades look along the same axes, so they differ in scale and offset alone. The shader takes a
+   * world position to the map of the first cascade once, and from there to the one it needs.
+   */
+  struct DirectionalShadowData
+  {
+    struct Cascade
+    {
+      Vec4 scaleAndLayer;  //!< .xyz = scale from the first cascade to this one, .w = atlas layer.
+      Vec4 offsetAndRange; //!< .xyz = offset after the scale, .w = 1 / (1 - bleeding reduction).
+      Vec4 uvRect;         //!< .xy = lowest and .zw = highest uv to read: the slot of the map, half a texel in.
+    };
+
+    /** Rows that take a world position to the atlas uv (x, y) and the clip space depth (z) of the first cascade. */
+    Vec4 worldToFirstCascade[3];
+    Cascade cascades[RHIConstants::MaxCascadeCount];
+  };
+
   // DirectionalLightBuffer
   //////////////////////////////////////////
 
   /**
-   * This class holds all active directional light data and corresponding project view matrices for shadow calculation.
+   * This class holds the data of all active directional lights, and what the shader needs to read their shadow maps.
    * Require tobe updated once per frame. Its not a cache because it suppose to contain all active light data.
    */
   class TK_API DirectionalLightBuffer
@@ -174,15 +198,14 @@ namespace ToolKit
     /** All data containing directional light properties. */
     UniformBuffer m_lightDataBuffer;
 
-    /** Project view matrices for each cascade for all lights. */
-    UniformBuffer m_pvms;
+    /** A DirectionalShadowData for each light, in the same order. */
+    UniformBuffer m_shadowDataBuffer;
 
    private:
     byte* m_lightData;
     int m_lightDataSize;
 
-    byte* m_pvmData;
-    int m_pvmDataSize;
+    std::array<DirectionalShadowData, RHIConstants::DirectionalLightCacheItemCount> m_shadowData = {};
   };
 
   // DirectionalLight
@@ -210,6 +233,9 @@ namespace ToolKit
     static Vec2 GetCascadeViewRange(int cascade);
 
     const DirectionalLightCacheItem& GetCacheItem() override;
+
+    /** How the shader reads the maps as they were last fitted and placed in the atlas. All zero without a slot. */
+    DirectionalShadowData GetShadowData() const;
 
     void InvalidateCacheItem() override;
     bool IsCacheItemDirty() const override;
@@ -245,7 +271,7 @@ namespace ToolKit
     /** Scene is culled with these tightly fit cameras to create render jobs for shadow map generation. */
     CameraPtrArray m_cascadeCullCameras;
 
-    /** Cascade camera projection matrices to fill the light buffer. */
+    /** Cascade camera projection matrices, what GetShadowData is worked out from. */
     Mat4Array m_shadowMapCascadeCameraProjectionViewMatrices;
 
    private:

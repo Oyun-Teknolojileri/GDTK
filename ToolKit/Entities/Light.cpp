@@ -285,25 +285,17 @@ namespace ToolKit
     m_lightDataSize = RHIConstants::DirectionalLightCacheItemCount * sizeof(DirectionalLightCacheItem::Data);
     m_lightData     = new byte[m_lightDataSize];
     memset(m_lightData, 0, m_lightDataSize);
-
-    m_pvmDataSize = RHIConstants::DirectionalLightCacheItemCount * RHIConstants::MaxCascadeCount * sizeof(Mat4);
-    m_pvmData     = new byte[m_pvmDataSize];
-    memset(m_pvmData, 0, m_pvmDataSize);
   }
 
-  DirectionalLightBuffer::~DirectionalLightBuffer()
-  {
-    SafeDelArray(m_lightData);
-    SafeDelArray(m_pvmData);
-  }
+  DirectionalLightBuffer::~DirectionalLightBuffer() { SafeDelArray(m_lightData); }
 
   void DirectionalLightBuffer::Init()
   {
     m_lightDataBuffer.Init(m_lightDataSize);
     m_lightDataBuffer.m_slot = ReservedUniformBufferSlots::DirectionalLightBuffer;
 
-    m_pvms.Init(m_pvmDataSize);
-    m_pvms.m_slot = ReservedUniformBufferSlots::DirectionalLightPVMBuffer;
+    m_shadowDataBuffer.Init(sizeof(m_shadowData));
+    m_shadowDataBuffer.m_slot = ReservedUniformBufferSlots::DirectionalShadowBuffer;
   }
 
   void DirectionalLightBuffer::Map(const LightRawPtrArray& lights)
@@ -317,18 +309,13 @@ namespace ToolKit
              &item.data,
              sizeof(DirectionalLightCacheItem::Data));
 
-      for (int j = 0; j < RHIConstants::MaxCascadeCount; j++)
-      {
-        memcpy(m_pvmData + (i * RHIConstants::MaxCascadeCount + j) * sizeof(Mat4),
-               &dl->m_shadowMapCascadeCameraProjectionViewMatrices[j],
-               sizeof(Mat4));
-      }
+      m_shadowData[i] = dl->GetShadowData();
     }
 
     m_lightDataBuffer.Map(m_lightData, m_lightDataSize);
-    m_pvms.Map(m_pvmData, m_pvmDataSize);
+    m_shadowDataBuffer.Map(m_shadowData.data(), sizeof(m_shadowData));
 
-    Stats::AddStat(FrameStatType::DirectionalLightUpdate, 2); // Includes pvm updates.
+    Stats::AddStat(FrameStatType::DirectionalLightUpdate, 2); // Includes the shadow data.
   }
 
   // DirectionalLight
@@ -478,6 +465,67 @@ namespace ToolKit
     m_lightCacheItem.Validate();
 
     return m_lightCacheItem;
+  }
+
+  DirectionalShadowData DirectionalLight::GetShadowData() const
+  {
+    DirectionalShadowData data = {};
+    if (!HasValidShadowSlot())
+    {
+      return data;
+    }
+
+    // Bleeding reduction cuts the Chebyshev tail, which is where a leak lives, but it also hardens and darkens the
+    // penumbra. The blur kernel is fixed in texels, so it spreads over a larger world area in a wider cascade and mixes
+    // more depths into the moments there; that is where the tail needs cutting, while the first cascade keeps the soft
+    // edge the light was tuned for. So the unreduced range (1 - reduction) shrinks by (depth of the first cascade /
+    // depth of this one) ^ exponent: a cascade four times deeper than the first turns 0.2 into about 0.43. An exponent
+    // of 0 gives every cascade the light's own value, a larger one tightens the wider cascades harder.
+    constexpr float bleedingReductionExponent = 0.25f;
+    constexpr float minUnreducedRange         = 1e-4f;
+
+    const ShadowSettingsPtr shadows           = GetEngineSettings().m_graphics->m_shadows;
+    const int cascadeCount                    = shadows->GetCascadeCountVal();
+    const float atlasSize                     = (float) shadows->GetShadowAtlasResolution();
+    const float mapSize                       = m_shadowResolution / atlasSize;
+    const float halfTexel                     = 0.5f / atlasSize;
+
+    for (int i = 0; i < cascadeCount; i++)
+    {
+      // The rows of the projection. x and y go on from clip space to the slot of the map in the atlas.
+      const Mat4 rows = glm::transpose(m_shadowMapCascadeCameraProjectionViewMatrices[i]);
+      const Vec2 slot = m_shadowAtlasCoords[i] / atlasSize;
+      Vec4 toMap[3]   = {rows[0], rows[1], rows[2]};
+      for (int axis = 0; axis < 2; axis++)
+      {
+        toMap[axis]   *= 0.5f * mapSize;
+        toMap[axis].w += 0.5f * mapSize + slot[axis];
+      }
+
+      if (i == 0)
+      {
+        std::copy(std::begin(toMap), std::end(toMap), data.worldToFirstCascade);
+      }
+
+      DirectionalShadowData::Cascade& cascade = data.cascades[i];
+      for (int axis = 0; axis < 3; axis++)
+      {
+        const Vec4& first            = data.worldToFirstCascade[axis];
+        const float scale            = glm::length(Vec3(toMap[axis])) / glm::length(Vec3(first));
+        cascade.scaleAndLayer[axis]  = scale;
+        cascade.offsetAndRange[axis] = toMap[axis].w - scale * first.w;
+      }
+
+      // The z scale of an orthographic projection is one over the depth it covers.
+      const float depthRatio     = glm::clamp(cascade.scaleAndLayer.z, 0.0f, 1.0f);
+      const float unreducedRange = (1.0f - GetBleedingReductionVal()) * glm::pow(depthRatio, bleedingReductionExponent);
+
+      cascade.scaleAndLayer.w    = (float) m_shadowAtlasLayers[i];
+      cascade.offsetAndRange.w   = 1.0f / glm::max(unreducedRange, minUnreducedRange);
+      cascade.uvRect             = Vec4(slot + halfTexel, slot + mapSize - halfTexel);
+    }
+
+    return data;
   }
 
   void DirectionalLight::InvalidateCacheItem() { m_lightCacheItem.Invalidate(); }

@@ -76,6 +76,17 @@ struct MaterialDataLayout
 #define PER_DRAW_GEOMETRY_ONLY 0
 #endif
 
+// A program whose two stages declare PER_DRAW_INSTANCES (the shadow maps) finds the model matrices of
+// the draw's instances after the head, PerDrawInstancesLayout in Renderer.h, and nothing else. Its
+// vertex stage reads them through instanceRowsInc.shader.
+#ifndef PER_DRAW_INSTANCES
+#define PER_DRAW_INSTANCES 0
+#endif
+
+// PerDrawInstancesLayout::MaxInstances and the rows of an InstanceRows.
+#define PER_DRAW_MAX_INSTANCES 20
+#define PER_DRAW_ROWS_PER_INSTANCE 3
+
 TK_UBO_BINDING(2) uniform PerDrawData
 {
 	// Geometry head, read by every program.
@@ -94,7 +105,9 @@ TK_UBO_BINDING(2) uniform PerDrawData
 
 	MaterialDataLayout _materialData;
 
-#if !PER_DRAW_GEOMETRY_ONLY
+#if PER_DRAW_INSTANCES
+	vec4 _instanceRows[PER_DRAW_MAX_INSTANCES * PER_DRAW_ROWS_PER_INSTANCE];
+#elif !PER_DRAW_GEOMETRY_ONLY
 	mat4 _modelWithoutTranslate;
 	mat4 _iblRotation;
 	mat4 _iblSecondaryRotation;

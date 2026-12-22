@@ -192,6 +192,9 @@ namespace ToolKit
     /** Cached snapshot of declared resources for descriptor-flush iteration. */
     ShaderResourceArray resources;
 
+    /** GpuProgram::m_perDrawDataSize: bytes of the PerDrawData block, the range its descriptor covers. */
+    size_t perDrawBlockSize = 0;
+
     ~VulkanGpuProgram() override;
   };
 

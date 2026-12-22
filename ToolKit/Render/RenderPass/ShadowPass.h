@@ -49,9 +49,7 @@ namespace ToolKit
 
    private:
     /**
-     * A run of caster jobs that share mesh, material and cull side, drawn as one instanced
-     * draw. irstJob is also the index of the batch's first entry in the instance table,
-     * because the table holds one entry per job in job order.
+     * A run of caster jobs that share mesh, material and cull side, drawn as instances of one draw.
      */
     struct ShadowBatch
     {
@@ -64,7 +62,7 @@ namespace ToolKit
       BoundingBox bbox   = BoundingBox(Vec3(FLT_MAX), Vec3(-FLT_MAX));
     };
 
-    /** Sorts the caster jobs into batches, packs the instance table and uploads it. */
+    /** Sorts the caster jobs into batches. */
     void BuildShadowBatches();
 
     /**
@@ -82,10 +80,7 @@ namespace ToolKit
     /** Perform all renderings to generate all shadow maps for the given light. */
     void RenderShadowMaps(Light* light);
 
-    /**
-     * Culls the casters of every shadow map of the frame, in the order RenderShadowMaps draws them,
-     * and uploads the instance table they share before the atlas pass opens.
-     */
+    /** Culls the casters of every shadow map of the frame, in the order RenderShadowMaps draws them. */
     void CullShadowViews();
 
     /**
@@ -99,9 +94,6 @@ namespace ToolKit
 
     /** Points the shadow camera of a point light at one of its maps. */
     void SetPointShadowCamera(Light* light, int map, bool cube);
-
-    /** Uploads the instance table segment a view reads, unless it is the one already in the table. */
-    void UploadShadowSegment(int segment);
 
     /** Renders the casters recorded for the next view to light's slot in the atlas. */
     void RenderShadowCasters(Light* light, CameraPtr shadowCamera);
@@ -140,10 +132,6 @@ namespace ToolKit
     /** Turns the shadow camera around for the second hemisphere of a point light: half a turn about Y.
      *  (w, x, y, z) = (0, 0, 1, 0). */
     Quaternion m_paraboloidBackRotation = Quaternion(0.0f, 0.0f, 1.0f, 0.0f);
-
-    /** The depth program without the instance table. Used on the frames where instanced batching is
-     *  switched off, where every caster is one draw and reads the per draw block again. */
-    GpuProgramPtr m_plainProgram        = nullptr;
 
     Vec4 m_shadowClearColor             = Vec4(1.0f);
 
@@ -236,15 +224,11 @@ namespace ToolKit
     /** Batched runs of m_shadowRenderData.jobs; see ShadowBatch. */
     std::vector<ShadowBatch> m_shadowBatches;
 
-    /** Per instance model matrices, eight texels per job, in job order. The source the views copy from. */
-    std::vector<float> m_instanceData;
-
-    /** One instanced draw: which job supplies the state, and where its instances start. */
+    /** The casters of a batch one shadow map keeps: which job supplies the state, and where their matrices are. */
     struct ShadowDrawRun
     {
       int firstJob      = 0;
-      int firstInstance = 0; //!< Relative to the start of the view's segment.
-      int firstKept     = 0; //!< Index of the run's first job in m_keptJobs.
+      int firstInstance = 0; //!< Index of the first matrix in m_keptInstances.
       int count         = 0;
     };
 
@@ -259,7 +243,6 @@ namespace ToolKit
       std::vector<ShadowDrawRun> opaqueSkinnedRuns;
       std::vector<ShadowDrawRun> maskedRuns;
       std::vector<ShadowDrawRun> maskedSkinnedRuns;
-      int segment = 0; //!< Instance table segment the runs read.
     };
 
     /** Views of this frame, in draw order. Only the first m_shadowViewCount are live; the rest keep
@@ -274,24 +257,8 @@ namespace ToolKit
     /** Casters the mask left out of the frame's shadow maps. One that several maps leave out counts in each. */
     int m_unseenCasterCount = 0;
 
-    /** Job indices that survived the culling of each view, in the order their matrices were packed. */
-    std::vector<int> m_keptJobs;
-
-    /** The matrices of every view of the frame, back to back, and how many there are. */
-    std::vector<float> m_frameInstanceData;
-    int m_frameInstanceCount = 0;
-
-    /** First instance of each table segment, followed by the end of the last one. A frame fits one
-     *  segment unless its views outgrow the largest texture the device can create. */
-    std::vector<int> m_segmentStarts;
-    int m_uploadedSegment                      = -1;
-
-    /** The instance table the shadow programs read, holding the segment last uploaded. */
-    DataTexturePtr m_instanceTable             = nullptr;
-
-    /** Must match INSTANCE_TEX_WIDTH and INSTANCE_TEXELS_PER_ITEM in instanceDataInc.shader. */
-    static constexpr int InstanceTexWidth      = 256;
-    static constexpr int InstanceTexelsPerItem = 8;
+    /** Model matrices of the casters that survived the culling, view after view and run after run. */
+    std::vector<InstanceRows> m_keptInstances;
 
     /** Rotations for each face of a cubemap used for point light shadows. */
     Quaternion m_cubeMapRotations[6];

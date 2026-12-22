@@ -67,9 +67,13 @@ namespace ToolKit
       return itr != m_textureSlotsByName.end() ? itr->second : -1;
     }
 
-    /** Bytes of PerDrawUboLayout the program's PerDrawData block holds, and so what each of its draws
-     *  uploads: the whole layout, or its geometry head for a PER_DRAW_GEOMETRY_ONLY program. */
+    /** Bytes the program's PerDrawData block holds, and so what each of its draws uploads: all of
+     *  PerDrawUboLayout, or its geometry head for a PER_DRAW_GEOMETRY_ONLY program. For a program with
+     *  m_perDrawInstances it is all of PerDrawInstancesLayout, and a draw uploads the instances it has. */
     size_t m_perDrawDataSize;
+
+    /** Both stages declare PER_DRAW_INSTANCES: the draws carry the model matrices of their instances. */
+    bool m_perDrawInstances     = false;
 
     /** Set when the program came from the backend's binary cache, so nothing compiled it this run. */
     bool m_loadedFromCache = false;

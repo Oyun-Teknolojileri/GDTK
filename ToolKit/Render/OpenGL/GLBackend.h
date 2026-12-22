@@ -176,7 +176,8 @@ namespace ToolKit
      * upload aside instead of writing it.
      *
      * Every buffer holds the whole PerDrawUboLayout. A depth only program uploads its geometry head
-     * alone; the rest of the buffer keeps whatever an earlier draw wrote and its block never reads it.
+     * alone, a shadow map program the head and the matrices of its instances; the rest of the buffer
+     * keeps whatever an earlier draw wrote and the draw never reads it.
      */
     static constexpr int PerDrawBufferSets = 3;
     std::vector<uint> m_perDrawBuffers[PerDrawBufferSets];

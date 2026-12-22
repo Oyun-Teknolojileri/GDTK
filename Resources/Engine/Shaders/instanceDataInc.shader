@@ -12,9 +12,10 @@
 	//
 	// Layout: 8 texels per instance, the four columns of the model matrix followed by the four
 	// columns of its inverse transpose, in an RGBA32F texture 256 texels wide (32 instances per
-	// row). Both packers, ShadowPass and ForwardRenderPass, must match these constants.
+	// row). Both packers, ForwardPreProcessPass and ForwardRenderPass, must match these constants. The
+	// shadow maps take their matrices from the per draw block instead, see instanceRowsInc.shader.
 	//
-	// A batch is drawn with glDrawElementsInstanced, so gl_InstanceID counts from zero and
+	// A batch is drawn with glDrawElementsInstanced, so TK_INSTANCE_ID counts from zero and
 	// perDraw._instanceParams.x carries the index of the batch's first instance in the table.
 	// Reading the matrix from a texture instead of an instanced vertex attribute is deliberate:
 	// the vertex input, the mesh VAOs and the Vulkan pipeline variants stay untouched, which is
@@ -44,12 +45,12 @@
 	}
 
 	// The model matrix of the instance this vertex belongs to.
-	mat4 InstanceModel() { return FetchInstanceMatrix(perDraw._instanceParams.x + gl_InstanceID, 0); }
+	mat4 InstanceModel() { return FetchInstanceMatrix(perDraw._instanceParams.x + TK_INSTANCE_ID, 0); }
 
 	// Its inverse transpose, which is what normals and tangents need.
 	mat4 InstanceInverseTransposeModel()
 	{
-		return FetchInstanceMatrix(perDraw._instanceParams.x + gl_InstanceID, INSTANCE_TEXELS_PER_MATRIX);
+		return FetchInstanceMatrix(perDraw._instanceParams.x + TK_INSTANCE_ID, INSTANCE_TEXELS_PER_MATRIX);
 	}
 
 	// Model matrix accessor for shaders that can run both batched and per object. The flag is

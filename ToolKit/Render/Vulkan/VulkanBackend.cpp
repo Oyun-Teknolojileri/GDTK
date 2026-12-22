@@ -1389,17 +1389,22 @@ namespace ToolKit
       return;
     }
 
-    VkDeviceSize offset = 0;
-    void* mapped        = nullptr;
-    if (!m_context->AllocatePerDrawSlot(size, offset, mapped))
+    // A draw may fill less than the block its program declares (the instances it has, out of the most
+    // a draw can carry). The slot and the range cover the whole block all the same: the range of a
+    // program then never changes from draw to draw, and the block never reaches past its slot.
+    const VkDeviceSize blockSize = std::max((VkDeviceSize) size, (VkDeviceSize) m_boundProgram->perDrawBlockSize);
+
+    VkDeviceSize offset          = 0;
+    void* mapped                 = nullptr;
+    if (!m_context->AllocatePerDrawSlot(blockSize, offset, mapped))
     {
       // Ring full → drain queue + reset region, then retry. Second failure means payload > ring.
       FlushAndResetRing();
-      if (!m_context->AllocatePerDrawSlot(size, offset, mapped))
+      if (!m_context->AllocatePerDrawSlot(blockSize, offset, mapped))
       {
         TK_ERR("VulkanBackend::SubmitPerDrawData: AllocatePerDrawSlot failed even after flush "
                "(payload %llu B > ring %llu B?)",
-               (unsigned long long) size,
+               (unsigned long long) blockSize,
                (unsigned long long) m_context->GetPerDrawUboCapacity());
         return;
       }
@@ -1408,7 +1413,7 @@ namespace ToolKit
 
     // Descriptor set only changes when the range (perDrawSize) changes — dynamicOffsets[0]
     // carries m_currentDynamicOffset at vkCmdBindDescriptorSets time, keeping cache fast path hot.
-    const uint64_t newSize = (uint64_t) size;
+    const uint64_t newSize = (uint64_t) blockSize;
     if (m_shadow.perDrawSize != newSize)
     {
       m_shadow.perDrawSize = newSize;
@@ -3330,6 +3335,7 @@ namespace ToolKit
     data->vert                      = vertSm->module;
     data->frag                      = fragSm->module;
     data->resources                 = program->m_resources;
+    data->perDrawBlockSize          = program->m_perDrawDataSize;
 
     // Every program references the shared kitchen-sink descriptor set layout. Unused bindings
     // are simply not written. Per-draw data routes through the dynamic UBO, not push constants.

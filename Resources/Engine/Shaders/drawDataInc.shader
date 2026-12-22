@@ -6,7 +6,7 @@
 	<uniform slot = "3" name = "DirectionalLightBuffer" />
 	<uniform slot = "4" name = "PointLightCache" />
 	<uniform slot = "5" name = "SpotLightCache" />
-	<uniform slot = "6" name = "DirectionalLightPVMBuffer" />
+	<uniform slot = "6" name = "DirectionalShadowBuffer" />
 	<source>
 	<!--
 
@@ -166,11 +166,20 @@
 		float shadowAtlasSize;
 		int iblMaxReflectionLod;
 		int cascadeCount;
+
+		// Where along the view axis each cascade ends. The last cascade and the ones past it have no
+		// end, so the distance alone picks the cascade (DirectionalCascadeAt in lighting.shader).
 		vec4 cascadeDistances;
 
 		// x: variance scale of the geometric specular AA term, y: ceiling on the squared roughness it
 		// may add. Authored in the graphics settings, so a project can tune it without a shader edit.
 		vec4 specularAntiAliasing;
+
+		// What follows from the shadow settings above, worked out on the cpu instead of in every pixel.
+		float shadowFadeStart;      // Distance from the camera the shadows begin to fade out at
+		float shadowFadeScale;      // 1 / length of the fade, which ends at shadowDistance
+		float shadowAtlasTexelSize; // 1 / shadowAtlasSize
+		float graphicConstantsPad;
 	};
 
 	TK_UBO_BINDING(1) uniform GraphicConstatsData
@@ -208,14 +217,24 @@
 		DirectionalLightData directionalLightArray[DIRECTIONAL_LIGHT_CACHE_ITEM_COUNT];
 	};
 
-	struct DirectionalLightPVMData
+	// How to read the shadow maps of a directional light, worked out on the cpu as far as it is the same for
+	// all pixels. Mirrors DirectionalShadowData in Light.h, which says how the parts belong together.
+	struct DirectionalCascadeData
 	{
-		mat4 projectionViewMatrices[MAX_CASCADE_COUNT];
+		vec4 scaleAndLayer;  // .xyz = scale from the first cascade to this one, .w = atlas layer
+		vec4 offsetAndRange; // .xyz = offset after the scale, .w = 1 / (1 - light bleeding reduction)
+		vec4 uvRect;         // .xy = lowest, .zw = highest uv to read
 	};
 
-	TK_UBO_BINDING(6) uniform DirectionalLightPVMBuffer
+	struct DirectionalShadowData
 	{
-		DirectionalLightPVMData directionalLightPVMArray[DIRECTIONAL_LIGHT_CACHE_ITEM_COUNT];
+		vec4 worldToFirstCascade[3]; // Rows: world position -> atlas uv (x, y), clip space depth (z)
+		DirectionalCascadeData cascades[MAX_CASCADE_COUNT];
+	};
+
+	TK_UBO_BINDING(6) uniform DirectionalShadowBuffer
+	{
+		DirectionalShadowData directionalShadowArray[DIRECTIONAL_LIGHT_CACHE_ITEM_COUNT];
 	};
 
 	struct PointLightData

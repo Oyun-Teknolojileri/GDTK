@@ -1,14 +1,13 @@
 <shader>
 	<type name = "vertexShader" />
-	<define name = "PER_DRAW_GEOMETRY_ONLY" val="1" />
+	<define name = "PER_DRAW_INSTANCES" val="1" />
 	<include name = "skinning.shader" />
 	<include name = "cameraDataInc.shader" />
     <define name = "Pancake" val="0,1" />
     <define name = "DrawAlphaMasked" val="0,1" />
     <define name = "Skinned" val="0,1" />
 	<include name = "perDrawDataInc.shader" />
-	<include name = "instanceDataInc.shader" />
-	<define name = "INSTANCE_TABLE" val = "0,1" />
+	<include name = "instanceRowsInc.shader" />
 	<source>
 	<!--
 	
@@ -44,7 +43,7 @@
       }
 #endif
 
-      vec4 clipPos = camera.projectionView * INSTANCE_MODEL_MATRIX * skinnedVPos;
+      vec4 clipPos = camera.projectionView * InstanceWorldPosition(skinnedVPos);
 
     #if Pancake
       z = clipPos.z / clipPos.w * 0.5 + 0.5;

@@ -30,7 +30,7 @@ namespace ToolKit
     static constexpr uint BrdfLutTextureSize             = 512;
     static constexpr float ShadowBiasMultiplier          = 0.01f;
 
-    /** Update shadow.shader MAX_CASCADE_COUNT accordingly. */
+    /** Update drawDataInc.shader MAX_CASCADE_COUNT accordingly. */
     static constexpr uint MaxCascadeCount                = 4;
 
     /** Update drawDataInc.shader DIRECTIONAL_LIGHT_CACHE_ITEM_COUNT accordingly. */
@@ -56,16 +56,16 @@ namespace ToolKit
    *  Custom (pass-specific) UBOs must use slots >= FirstCustomSlot. */
   namespace ReservedUniformBufferSlots
   {
-    constexpr int CameraData                = 0;
-    constexpr int GraphicConstantsData      = 1;
-    constexpr int PerDrawData               = 2;
-    constexpr int DirectionalLightBuffer    = 3;
-    constexpr int PointLightCache           = 4;
-    constexpr int SpotLightCache            = 5;
-    constexpr int DirectionalLightPVMBuffer = 6;
+    constexpr int CameraData              = 0;
+    constexpr int GraphicConstantsData    = 1;
+    constexpr int PerDrawData             = 2;
+    constexpr int DirectionalLightBuffer  = 3;
+    constexpr int PointLightCache         = 4;
+    constexpr int SpotLightCache          = 5;
+    constexpr int DirectionalShadowBuffer = 6;
 
-    constexpr int GlobalBufferCount         = 7;
-    constexpr int FirstCustomSlot           = GlobalBufferCount;
+    constexpr int GlobalBufferCount       = 7;
+    constexpr int FirstCustomSlot         = GlobalBufferCount;
   } // namespace ReservedUniformBufferSlots
 
 } // namespace ToolKit

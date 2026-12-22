@@ -8,6 +8,7 @@
 #include "ForwardPass.h"
 
 #include "EngineSettings.h"
+#include "Light.h"
 #include "LightmapComponent.h"
 #include "Material.h"
 #include "Mesh.h"
@@ -36,6 +37,9 @@ namespace ToolKit
 
     m_cascadeBlend = shadows->GetCascadeBlendVal() ? 1 : 0;
     fragmentShader->SetDefine("CascadeBlend", std::to_string(m_cascadeBlend));
+
+    m_cascadeCount = shadows->GetCascadeCountVal();
+    fragmentShader->SetDefine("CascadeCount", std::to_string(m_cascadeCount));
 
     m_castShadow = shadows->GetCastShadowVal() ? 1 : 0;
     fragmentShader->SetDefine("CastShadow", std::to_string(m_castShadow));
@@ -163,6 +167,14 @@ namespace ToolKit
       }
       return IndirectNone;
     }
+
+    /** Whether a point or spot light reaches the job. Every directional light is in the list as well. */
+    bool HasLocalLight(const RenderJob& job)
+    {
+      return std::any_of(job.lights.begin(),
+                         job.lights.end(),
+                         [](Light* light) -> bool { return light->GetLightType() != Light::LightType::Directional; });
+    }
   } // namespace
 
   void ForwardRenderPass::BuildPrograms()
@@ -172,11 +184,14 @@ namespace ToolKit
     // programs of the previous range are dropped. Building the instanced one once in ConfigureProgram
     // left the masked range batched with DrawAlphaMasked = 0, so an instanced masked mesh filled the
     // holes its mask cuts and wrote depth where it is transparent.
-    for (GpuProgramPtr(&row)[IndirectVariantCount] : m_programs)
+    for (auto& vertexVariant : m_programs)
     {
-      for (GpuProgramPtr& program : row)
+      for (auto& indirectVariant : vertexVariant)
       {
-        program = nullptr;
+        for (GpuProgramPtr& program : indirectVariant)
+        {
+          program = nullptr;
+        }
       }
     }
   }
@@ -185,10 +200,13 @@ namespace ToolKit
   {
     // Renderer marks a draw skinned exactly when its mesh is (Renderer::FeedUniforms), and a
     // skinned mesh never shares an instanced draw.
-    const bool skinned     = !instanced && job.Mesh->IsSkinned();
-    const int vertex       = instanced ? 1 : (skinned ? 2 : 0);
-    const int indirect     = IndirectLightOf(job, m_probeGIDensity == 1);
-    GpuProgramPtr& program = m_programs[vertex][indirect];
+    const bool skinned           = !instanced && job.Mesh->IsSkinned();
+    const int vertex             = instanced ? 1 : (skinned ? 2 : 0);
+    const int indirect           = IndirectLightOf(job, m_probeGIDensity == 1);
+    const int localLights        = HasLocalLight(job) ? 1 : 0;
+
+    GpuProgramPtr* programs      = m_programs[vertex][indirect];
+    const GpuProgramPtr& program = programs[localLights];
     if (program != nullptr)
     {
       return program;
@@ -196,19 +214,29 @@ namespace ToolKit
 
     // The defines are flipped on the shared shaders, the program is created (and cached under that
     // state), and the defines are put back so every other user of the shaders still builds the per
-    // object program that decides the indirect light at run time.
+    // object program that decides the indirect light and the lights at run time.
     ShaderPtr frag = m_programConfigMat->GetFragmentShaderVal();
     ShaderPtr vert = m_programConfigMat->GetVertexShaderVal();
 
     frag->SetDefine("IndirectLight", std::to_string(indirect));
     frag->SetDefine("SSAO", m_occlusionInRange ? "1" : "0");
+    frag->SetDefine("SingleDirectionalLight", GetRenderer()->GetDirectionalLightCount() <= 1 ? "1" : "0");
     vert->SetDefine("Skinned", skinned ? "1" : "0");
     if (instanced)
     {
       vert->SetDefine("INSTANCE_TABLE", "1");
     }
 
-    program = GetRenderer()->GetGpuProgramManager()->CreateProgram(vert, frag);
+    // In a scene with point or spot lights the program this job does not need is built along with its own. The
+    // game would otherwise stop for that compile the moment a lamp reaches an object for the first time.
+    for (int variant = 0; variant < LocalLightVariantCount; variant++)
+    {
+      if (variant == localLights || m_params.sceneHasLocalLights)
+      {
+        frag->SetDefine("LocalLights", std::to_string(variant));
+        programs[variant] = GetRenderer()->GetGpuProgramManager()->CreateProgram(vert, frag);
+      }
+    }
 
     if (instanced)
     {
@@ -216,6 +244,8 @@ namespace ToolKit
     }
     vert->SetDefine("Skinned", "1");
     frag->SetDefine("SSAO", "1");
+    frag->SetDefine("SingleDirectionalLight", "0");
+    frag->SetDefine("LocalLights", "1");
     frag->SetDefine("IndirectLight", IndirectRuntime);
 
     return program;
@@ -532,6 +562,13 @@ namespace ToolKit
     {
       m_cascadeBlend = cascadeBlend;
       frag->SetDefine("CascadeBlend", std::to_string(m_cascadeBlend));
+    }
+
+    const int cascadeCount = shadows->GetCascadeCountVal();
+    if (cascadeCount != m_cascadeCount)
+    {
+      m_cascadeCount = cascadeCount;
+      frag->SetDefine("CascadeCount", std::to_string(m_cascadeCount));
     }
 
     const int castShadow = shadows->GetCastShadowVal() ? 1 : 0;

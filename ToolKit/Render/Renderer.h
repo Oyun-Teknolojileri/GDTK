@@ -84,6 +84,8 @@ namespace ToolKit
 
     void SetActiveDirectionalLightCount(int count) { global1.z = (float) count; }
 
+    int GetActiveDirectionalLightCount() const { return (int) global1.z; }
+
     // --- Per-volume setters ---
 
     void SetVolumeIntensity(int vol, float intensity) { Params(vol).x = intensity; }
@@ -183,6 +185,11 @@ namespace ToolKit
 
     /** x: variance scale of the geometric specular AA term, y: ceiling on the roughness it may add. */
     Vec4 specularAntiAliasing;
+
+    float shadowFadeStart;      //!< Distance from the camera the shadows begin to fade out at.
+    float shadowFadeScale;      //!< 1 / length of the fade, which ends at shadowDistance.
+    float shadowAtlasTexelSize; //!< 1 / shadowAtlasSize.
+    float pad0;                 //!< Padding for alignment.
   };
 
   typedef GpuBufferBase<GraphicConstatsDataLayout> GraphicConstantsGpuBuffer;
@@ -202,7 +209,8 @@ namespace ToolKit
   /**
    * Head of PerDrawUboLayout: the fields every program reads, depth only programs included. A program
    * whose shaders declare PER_DRAW_GEOMETRY_ONLY ends its PerDrawData block after these, and only
-   * this many bytes are uploaded for its draws (GpuProgram::m_perDrawDataSize).
+   * this many bytes are uploaded for its draws (GpuProgram::m_perDrawDataSize). One that declares
+   * PER_DRAW_INSTANCES goes on with the matrices of its instances, see PerDrawInstancesLayout.
    */
   struct PerDrawGeometryLayout
   {
@@ -254,9 +262,45 @@ namespace ToolKit
     Vec4 lightmapParams;
   };
 
+  /** Model matrix of an instance as its upper three rows. The fourth row of an affine matrix is always 0 0 0 1. */
+  struct InstanceRows
+  {
+    InstanceRows() {}
+
+    explicit InstanceRows(const Mat4& model)
+    {
+      for (int row = 0; row < RowCount; row++)
+      {
+        rows[row] = Vec4(model[0][row], model[1][row], model[2][row], model[3][row]);
+      }
+    }
+
+    static constexpr int RowCount = 3;
+    Vec4 rows[RowCount];
+  };
+
+  /**
+   * PerDrawData block of a program whose shaders declare PER_DRAW_INSTANCES, the shadow map programs: the geometry
+   * head and the model matrices of the draw's instances. A draw uploads the instances it has and no more.
+   */
+  struct PerDrawInstancesLayout
+  {
+    /**
+     * As many as fit into the room PerDrawUboLayout takes, because the backends keep one kind of buffer for both.
+     * Update PER_DRAW_MAX_INSTANCES in perDrawDataInc.shader accordingly.
+     */
+    static constexpr uint MaxInstances = 20;
+
+    PerDrawGeometryLayout geometry;
+    InstanceRows instances[MaxInstances];
+  };
+
   // std140 places every member of the GLSL block on a 16 byte line; the C++ mirror must not differ.
   static_assert(sizeof(PerDrawGeometryLayout) % 16 == 0, "PerDrawGeometryLayout must end on a vec4 boundary");
   static_assert(sizeof(PerDrawUboLayout) % 16 == 0, "PerDrawUboLayout must end on a vec4 boundary");
+  static_assert(sizeof(InstanceRows) == InstanceRows::RowCount * 16, "InstanceRows must be three vec4");
+  static_assert(sizeof(PerDrawInstancesLayout) <= sizeof(PerDrawUboLayout),
+                "The instances must fit into the buffer the backends keep for PerDrawUboLayout");
 
   typedef GpuBufferBase<PerDrawUboLayout> PerDrawUboBuffer;
 
@@ -551,6 +595,14 @@ namespace ToolKit
      */
     void RenderBatch(const struct RenderJob& job, uint instanceCount, uint firstInstance);
 
+    /**
+     * Draws instances that share mesh, material and program with a program that takes their model matrices from
+     * the per draw block (PER_DRAW_INSTANCES). It makes a draw for every PerDrawInstancesLayout::MaxInstances.
+     * @param job supplies everything but the transform.
+     * @param instances are the model matrices, one after the other.
+     */
+    void RenderInstances(const struct RenderJob& job, const InstanceRows* instances, uint instanceCount);
+
     /** Per instance model matrices, read in the vertex stage by instanced shaders. */
     void SetInstanceData(const TexturePtr& data);
 
@@ -636,6 +688,9 @@ namespace ToolKit
       * directional lights. No need to set it per object.
       */
     void SetDirectionalLights(const LightRawPtrArray& lights);
+
+    /** Number of lights given to the last SetDirectionalLights call. Every draw is lit by all of them. */
+    int GetDirectionalLightCount() const { return m_drawCommand.GetActiveDirectionalLightCount(); }
 
     /** Sets the graphics backend. Ownership is transferred to the Renderer. */
     void SetBackend(IGraphicsBackend* backend) { m_backend = backend; }
@@ -738,11 +793,17 @@ namespace ToolKit
     std::unordered_map<String, TexturePtr> m_postPipelineTextures;
 
     /** Instance table bound for a batched draw; see RenderBatch. */
-    TexturePtr m_instanceData = nullptr;
+    TexturePtr m_instanceData            = nullptr;
 
     /** .x = first instance of the current batch; 0 count means "not instanced". */
-    uint m_batchFirstInstance = 0;
-    uint m_batchInstanceCount = 1;
+    uint m_batchFirstInstance            = 0;
+    uint m_batchInstanceCount            = 1;
+
+    /** Model matrices of the draw RenderInstances is making. Null for any other, which has the one of its job. */
+    const InstanceRows* m_batchInstances = nullptr;
+
+    /** Per draw block of a PER_DRAW_INSTANCES program, put together here for the upload. */
+    PerDrawInstancesLayout m_perDrawInstances;
 
     /** One shot log that says the probe binding path ran, so a silent no-op is visible. */
     bool m_loggedProbeBinding = false;

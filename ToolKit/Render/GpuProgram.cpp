@@ -97,21 +97,38 @@ namespace ToolKit
     m_shaders.push_back(vertex);
     m_shaders.push_back(fragment);
 
-    // A depth only program declares PER_DRAW_GEOMETRY_ONLY in both stages, which ends its PerDrawData
-    // block after the geometry head. Both stages have to agree: GL refuses to link two different
-    // blocks, but Vulkan would not, and a stage reading past the head would see another draw's data.
-    const auto declaresGeometryOnly = [](const ShaderPtr& shader)
+    // A program that reads less than the whole PerDrawData block declares which part in both stages:
+    // PER_DRAW_GEOMETRY_ONLY ends the block after the geometry head, PER_DRAW_INSTANCES goes on with the
+    // matrices of the instances. Both stages have to agree: GL refuses to link two different blocks, but
+    // Vulkan would not, and a stage reading past the end would see another draw's data.
+    const auto bothDeclare = [&vertex, &fragment](const char* name) -> bool
     {
-      const ShaderDefineArray& defines = shader->m_defineArray;
-      return std::any_of(defines.begin(),
-                         defines.end(),
-                         [](const ShaderDefine& def) { return def.define == "PER_DRAW_GEOMETRY_ONLY"; });
+      const auto declares = [name](const ShaderPtr& shader) -> bool
+      {
+        if (shader == nullptr)
+        {
+          return false;
+        }
+
+        const ShaderDefineArray& defines = shader->m_defineArray;
+        return std::any_of(defines.begin(),
+                           defines.end(),
+                           [name](const ShaderDefine& def) { return def.define == name; });
+      };
+
+      const bool inVertex   = declares(vertex);
+      const bool inFragment = declares(fragment);
+      assert(inVertex == inFragment && "A per draw block define must be declared by both stages.");
+
+      return inVertex && inFragment;
     };
 
-    const bool vertexGeometryOnly = vertex != nullptr && declaresGeometryOnly(vertex);
-    const bool fragGeometryOnly   = fragment != nullptr && declaresGeometryOnly(fragment);
-    assert(vertexGeometryOnly == fragGeometryOnly && "PER_DRAW_GEOMETRY_ONLY must be declared by both stages.");
-    if (vertexGeometryOnly && fragGeometryOnly)
+    if (bothDeclare("PER_DRAW_INSTANCES"))
+    {
+      m_perDrawDataSize  = sizeof(PerDrawInstancesLayout);
+      m_perDrawInstances = true;
+    }
+    else if (bothDeclare("PER_DRAW_GEOMETRY_ONLY"))
     {
       m_perDrawDataSize = sizeof(PerDrawGeometryLayout);
     }

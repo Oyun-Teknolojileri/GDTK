@@ -36,6 +36,12 @@ namespace ToolKit
     GraphicBitFields clearBuffer      = GraphicBitFields::AllBits;
     bool hasForwardPrePass            = false;
     uint activeDirectionalLightCount  = 0;
+
+    /**
+     * The scene has point or spot lights, so a job that has none now may get one later. The programs for the
+     * jobs with and for the jobs without such a light are then built together (ForwardRenderPass::ProgramFor).
+     */
+    bool sceneHasLocalLights          = false;
     FramebufferPtr resolveFrameBuffer = nullptr;
 
     /**
@@ -84,9 +90,10 @@ namespace ToolKit
     /**
      * The forward program a job draws with: per object or instanced, with or without skinning
      * (Skinned in defaultVertex.shader), and compiled for the job's baked indirect light
-     * (IndirectLight in defaultFragment.shader). Built on first use per range, so a scene without
-     * skinned meshes, lightmaps or probe volumes never compiles those variants.
-     * @param job The job, or the first job of an instanced run (a run never mixes indirect sources).
+     * (IndirectLight in defaultFragment.shader) and lights (LocalLights and SingleDirectionalLight in
+     * lighting.shader). Built on first use per range, so a scene without skinned meshes, lightmaps,
+     * probe volumes or local lights never compiles those variants.
+     * @param job The job, or the first job of an instanced run (a run shares its lights and indirect source).
      * @param instanced True for the instance table variant of the vertex shader.
      * @return The program, or null when it failed to build.
      */
@@ -116,6 +123,9 @@ namespace ToolKit
     /** Cascade blend state the fragment shader was built for. -1 so the first frame always sets it. */
     int m_cascadeBlend      = -1;
 
+    /** Number of shadow cascades the fragment shader was built for. -1 so the first frame always sets it. */
+    int m_cascadeCount      = -1;
+
     /** Shadow master switch the fragment shader was built for. -1 so the first frame always sets it. */
     int m_castShadow        = -1;
 
@@ -131,17 +141,20 @@ namespace ToolKit
     RenderState m_translucentPassState;
 
     /** Values of the IndirectLight define in defaultFragment.shader that ProgramFor() selects. */
-    static constexpr int IndirectVariantCount = 3;
+    static constexpr int IndirectVariantCount   = 3;
 
     /** Vertex variants ProgramFor() selects: per object, instanced (INSTANCE_TABLE), skinned. */
-    static constexpr int VertexVariantCount   = 3;
+    static constexpr int VertexVariantCount     = 3;
+
+    /** Values of the LocalLights define in lighting.shader: without and with point and spot lights. */
+    static constexpr int LocalLightVariantCount = 2;
 
     /**
-     * Programs of the current job range, by [vertex variant][IndirectLight]. A skinned mesh is never
-     * instanced (CanShareDraw), so there is no instanced skinned variant. Filled lazily by
+     * Programs of the current job range, by [vertex variant][IndirectLight][LocalLights]. A skinned mesh
+     * is never instanced (CanShareDraw), so there is no instanced skinned variant. Filled lazily by
      * ProgramFor(), dropped by BuildPrograms().
      */
-    GpuProgramPtr m_programs[VertexVariantCount][IndirectVariantCount];
+    GpuProgramPtr m_programs[VertexVariantCount][IndirectVariantCount][LocalLightVariantCount];
 
     /** The table the instanced draws read their transforms from. */
     DataTexturePtr m_instanceTable = nullptr;

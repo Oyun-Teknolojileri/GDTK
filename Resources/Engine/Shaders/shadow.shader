@@ -60,20 +60,24 @@ void ShadowAtlasLut(in float size, in vec2 startCoord, in int queriedMap, out in
 // Filament-style EVSM evaluation
 // ---------------------------------------------------------------------------
 
+// bleedingScale is 1 / (1 - light bleeding reduction), see ShadowBleedingScale.
 float EvaluateEVSM
 (
 	vec2 positiveMoments,
 	float positiveWarpedDepth,
 	float shadowBias,
-	float lightBleedReduction
+	float bleedingScale
 )
 {
 	// Filament-style EVSM evaluation (2-component, positive warp only)
 	float pw = positiveWarpedDepth;
 	float posMinVariance = shadowBias * (pw * pw);
-	float posContrib = ChebyshevUpperBound(positiveMoments, pw, posMinVariance, lightBleedReduction);
+	return ChebyshevUpperBound(positiveMoments, pw, posMinVariance, bleedingScale);
+}
 
-	return posContrib;
+float ShadowBleedingScale(float lightBleedReduction)
+{
+	return 1.0 / max(1.0 - lightBleedReduction, 1e-4);
 }
 
 // ---------------------------------------------------------------------------
@@ -93,7 +97,7 @@ vec2 ShadowPCFFilter(sampler2DArray atlas, vec3 uvLayer, vec2 coordStart, vec2 c
 {
 	vec2 result = vec2(0.0);
 
-#define SHADOW_TAP(ox, oy) texture(atlas, vec3(clamp(uvLayer.xy + vec2(ox, oy) * texelSize, coordStart, coordEnd), uvLayer.z)).xy
+#define SHADOW_TAP(ox, oy) textureLod(atlas, vec3(clamp(uvLayer.xy + vec2(ox, oy) * texelSize, coordStart, coordEnd), uvLayer.z), 0.0).xy
 
 #if ShadowPCF == 4
 	// 4 bilinear taps at +-0.5 texel offsets -> effective ~3x3 kernel
@@ -148,8 +152,21 @@ vec2 ShadowPCFFilter(sampler2DArray atlas, vec3 uvLayer, vec2 coordStart, vec2 c
 }
 #endif
 
+// Moments of a shadow map around a uv of the atlas, with the jitter and the pcf filter. uvRect holds the lowest and the
+// highest uv the map may be read at, its slot half a texel in, so that no tap picks up a neighbour. The atlas has no
+// mips; naming the level saves the derivatives and allows the lookup inside a branch.
+vec2 SampleShadowMoments(sampler2DArray shadowAtlas, vec2 uv, float layer, vec4 uvRect, float texelSize)
+{
+	vec3 jitteredUV = vec3(clamp(uv + ShadowDitherJitter(texelSize), uvRect.xy, uvRect.zw), layer);
+	#if ShadowPCF >= 4
+	return ShadowPCFFilter(shadowAtlas, jitteredUV, uvRect.xy, uvRect.zw, texelSize);
+	#else
+	return textureLod(shadowAtlas, jitteredUV, 0.0).xy;
+	#endif
+}
+
 // ---------------------------------------------------------------------------
-// 2D Shadow Sampling (Directional + Spot)
+// 2D Shadow Sampling (Spot)
 // ---------------------------------------------------------------------------
 
 float SampleShadow2D
@@ -164,29 +181,12 @@ float SampleShadow2D
 	float shadowBias
 )
 {
-	float halfPixel = (1.0 / graphicConstants.shadowAtlasSize) * 0.5;
-	vec2 clampMin = coordStart + halfPixel;
-	vec2 clampMax = coordEnd - halfPixel;
-
-	vec2 jitter = ShadowDitherJitter(texelSize);
-	vec3 jitteredUV = vec3(clamp(uvLayer.xy + jitter, clampMin, clampMax), uvLayer.z);
-
 #if CastShadow
-	#if ShadowPCF >= 4
-	vec2 moments = ShadowPCFFilter(shadowAtlas, jitteredUV, clampMin, clampMax, texelSize);
-	#else
-	vec2 moments = texture(shadowAtlas, jitteredUV).xy;
-	#endif
+	float halfPixel = 0.5 * texelSize;
+	vec4 uvRect = vec4(coordStart + halfPixel, coordEnd - halfPixel);
+	vec2 moments = SampleShadowMoments(shadowAtlas, uvLayer.xy, uvLayer.z, uvRect, texelSize);
 
-	float warpedDepth = WarpDepth(currDepth);
-
-	return EvaluateEVSM
-	(
-		moments.xy,
-		warpedDepth,
-		shadowBias,
-		LBR
-	);
+	return EvaluateEVSM(moments, WarpDepth(currDepth), shadowBias, ShadowBleedingScale(LBR));
 #else
 	// No shadow in this frame: nothing is sampled and the term is fully lit.
 	return 1.0;
@@ -231,7 +231,7 @@ float SampleShadowOmni
 	float shadowBias
 )
 {
-	float halfPixel = (1.0 / graphicConstants.shadowAtlasSize) * 0.5;
+	float halfPixel = 0.5 * texelSize;
 	float shadowMapSize = shadowAtlasResRatio * graphicConstants.shadowAtlasSize;
 
 	vec3 d = normalize(dir);
@@ -299,29 +299,17 @@ float SampleShadowOmni
 	vec2 endCoord = beginCoord + shadowAtlasResRatio;
 
 	vec2 texCoord = beginCoord + (shadowAtlasResRatio * uvInMap);
-	texCoord = clamp(texCoord, beginCoord + halfPixel, endCoord - halfPixel);
-
-	vec2 jitter = ShadowDitherJitter(texelSize);
-	vec2 jitteredXY = clamp(texCoord + jitter, beginCoord + halfPixel, endCoord - halfPixel);
-
-	vec3 sampleCoord = vec3(jitteredXY, float(layer));
+	vec4 uvRect = vec4(beginCoord + halfPixel, endCoord - halfPixel);
 
 #if CastShadow
-	#if ShadowPCF >= 4
-	vec2 moments = ShadowPCFFilter(shadowAtlas, sampleCoord, beginCoord + halfPixel, endCoord - halfPixel, texelSize);
-	#else
-	vec2 moments = texture(shadowAtlas, sampleCoord).xy;
-	#endif
+	// Clamped before the jitter is added as well: the rim of a paraboloid lands outside of its map.
+	vec2 moments = SampleShadowMoments(shadowAtlas,
+	                                   clamp(texCoord, uvRect.xy, uvRect.zw),
+	                                   float(layer),
+	                                   uvRect,
+	                                   texelSize);
 
-	float warpedDepth = WarpDepth(currDepth);
-
-	return EvaluateEVSM
-	(
-		moments.xy,
-		warpedDepth,
-		shadowBias,
-		LBR
-	);
+	return EvaluateEVSM(moments, WarpDepth(currDepth), shadowBias, ShadowBleedingScale(LBR));
 #else
 	// No shadow in this frame: nothing is sampled and the term is fully lit.
 	return 1.0;

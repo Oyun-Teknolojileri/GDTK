@@ -26,17 +26,22 @@
 // shifted (kTextureBindingBase = 0); s_textureN's N is its binding directly.
 //
 // See VulkanBindings.h for the full Vulkan binding map.
+//
+// TK_INSTANCE_ID is the number of the instance being drawn. Vulkan knows it as gl_InstanceIndex, which
+// also counts the first instance of the draw; the backend always draws from instance zero.
 
 #ifdef VULKAN
   #define TK_UBO_BINDING(n)     layout(std140, binding = n)
   #define TK_SAMPLER_BINDING(n) layout(binding = n)
   #define TK_LOC(n)             layout(location = n)
+  #define TK_INSTANCE_ID        gl_InstanceIndex
   #define NDC_NEAR				0.0
   #define TEX_COORD_Y(tc)		1.0 - tc.y;         					
 #else
   #define TK_UBO_BINDING(n)     layout(std140)
   #define TK_SAMPLER_BINDING(n)
   #define TK_LOC(n)
+  #define TK_INSTANCE_ID        gl_InstanceID
   #define NDC_NEAR				-1.0
   #define TEX_COORD_Y(tc)		tc.y;
 #endif

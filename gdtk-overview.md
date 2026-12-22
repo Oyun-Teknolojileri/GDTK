@@ -992,11 +992,12 @@ merged into one job (`RenderJobProcessor::MergeSkinnedDepthParts`, drawing `Skin
 a depth draw reads nothing else from an opaque material, and skinned casters are never instanced.
 
 Each frame `ShadowPass::CullShadowViews` culls the casters of every shadow map (each cascade, point
-light map and spot) before the atlas pass opens, in the order `RenderShadowMaps` draws them, and packs
-the surviving matrices back to back into one instance table upload (`UploadShadowSegment`).
-`RenderShadowCasters` then only draws the runs its view recorded. An upload per cascade made Mesa's
-GL thread drain everything queued before it, four times a frame; a frame whose views outgrow the
-device's largest texture is split into segments, each uploaded before its first view.
+light map and spot) before the atlas pass opens, in the order `RenderShadowMaps` draws them, and keeps
+the surviving matrices back to back (`m_keptInstances`). `RenderShadowCasters` then only draws the runs its
+view recorded, through `Renderer::RenderInstances`: the matrices travel in the per draw block of the draw
+(`PER_DRAW_INSTANCES`, 20 a draw, a longer run takes more draws) and not in the instance table the other
+passes read. A shadow map is nothing but vertices, and on a tile based GPU every one of them waited for the
+four texels of its matrix: 6 of the 8 ms the maps took on the reference phone.
 A view keeps four run lists (opaque, opaque skinned, masked, masked skinned), each drawn with its own
 variant of the depth shaders (`DrawAlphaMasked`, `Skinned`): the skinning path compiled into every
 caster's vertex shader cost the directional depth pass 7-11 % even though no draw took it.
@@ -1044,14 +1045,32 @@ measured not to flip while the camera moves (the threshold that switches to +X n
 Scenes with a skinned or animated job disable the cache (`m_jobCacheUnusable`): those transforms
 move without a spatial invalidation, which no counter can see.
 
+**Reading a directional shadow.** What is the same for all pixels is worked out on the CPU:
+`DirectionalLight::GetShadowData` fills a `DirectionalShadowData` per light (UBO slot 6). The cascades look
+along the same axes, so `lighting.shader` takes a surface to the map of the first cascade once, and from there
+by a scale and an offset to the one it needs; the atlas rectangle, the layer and the bleeding reduction of each
+cascade come ready with them. In the graphic constants the last cascade has no end, so the distance along the
+view axis alone picks the cascade. The blocks are read with constant indices wherever that is possible: an index
+found in the shader costs a tile based GPU a memory access in the middle of it, and those took longer than the
+shadow map lookup itself.
+
+Code for lights that are not there costs time as well, though no pixel runs it: the registers it needs are taken
+from the rest of the shader. `ForwardRenderPass` therefore builds the fragment shader for the lights of a draw:
+`CascadeCount` (the shadow setting), `SingleDirectionalLight` (no loop over further directional lights) and
+`LocalLights` (0 leaves out the point and spot lights with their shadows, picked per job in `ProgramFor`). In a
+scene with point or spot lights both `LocalLights` programs are built together, so the game does not stop for a
+compile when a lamp first reaches an object. Every other user of the shader keeps the defaults, which are right
+for any set of lights. With the caster matrices above, the city scene went from 62.8 to 42.9 ms a frame on the
+reference phone, 6 of them the point and spot light code alone; about 8 ms of the shadows are left.
+
 **Shadow atlas placement.** Local lights take slots from a fixed atlas layout (4 Half for cascades, 12
 Quarter and 16 Eighth for locals). The layout is ratio based (`ShadowAtlas`), so it follows the atlas size
 and a slot scale: the 2x slots setting (`ShadowSettings::Use2XShadowAtlasSlots`) halves every slot's
 resolution, which doubles the slot grid on each axis at the same atlas size and turns the layout into
 16 Half, 48 Quarter and 64 Eighth slots. Slot coordinates are a row major grid because
-`ShadowAtlasLut` in `shadow.shader` rebuilds a slot from its index; cascade runs are allocated as one
-run that stays inside a row (`ShadowAtlas::AllocateRowRun`), since the shader finds cascade k by stepping
-the grid from cascade 0. A light is ranked by the coverage it projects onto the screen weighted
+`ShadowAtlasLut` in `shadow.shader` rebuilds the slot of a point light's map from its index; cascade runs
+are allocated as one run that stays inside a row (`ShadowAtlas::AllocateRowRun`), and the shader gets the slot
+of every cascade from `DirectionalLight::GetShadowData`. A light is ranked by the coverage it projects onto the screen weighted
 by the irradiance it delivers (`intensity` over the square of the distance to its centre), quantised into
 power-of-two buckets so camera drift does not reorder the list; ties resolve by distance and then id,
 neither of which moves on its own. A light whose volume reaches past the last cascade distance gets no
@@ -1108,9 +1127,11 @@ Heavyweight class that drives the GPU. Key responsibilities:
   `glBufferData` per draw made the driver allocate storage on every draw. GL ES 3.0 / WebGL 2 core only; a persistent
   mapped ring (`glBufferStorage`) was measured and dropped for that reason. Vulkan copies the block into its per frame
   dynamic offset ring. The layout opens with `PerDrawGeometryLayout` (model, inverse transpose, instance, skin / anim and
-  material data). A program whose two stages declare the `PER_DRAW_GEOMETRY_ONLY` define (the shadow depth shaders and
-  the forward pre-process pair) ends its block after that head, and `GpuProgram::m_perDrawDataSize` makes its draws fill
-  and upload only those bytes; every other program takes the whole layout.
+  material data). A program whose two stages declare the `PER_DRAW_GEOMETRY_ONLY` define (the forward pre-process pair)
+  ends its block after that head, and `GpuProgram::m_perDrawDataSize` makes its draws fill and upload only those bytes.
+  The shadow depth programs declare `PER_DRAW_INSTANCES` instead: their block goes on with the model matrices of up to 20
+  instances, three rows each (`PerDrawInstancesLayout`), and a draw uploads the ones it has. Every other program takes the
+  whole layout.
 - **Timer queries** (`StartTimerQuery`/`EndTimerQuery`/`GetElapsedTime` for CPU/GPU profiling).
 
 #### Renderer global UBO layout
@@ -1121,8 +1142,8 @@ All bind at fixed slots (0-6 are the global engine buffers, 7 and up are pass sp
 | Layout | Slot | Used by |
 |---|---|---|
 | `CameraGpuBuffer` | 0 | every pass |
-| `GraphicConstantsGpuBuffer` | 1 | every pass (shadow distance, atlas size, IBL lod, cascades, specular AA amount and limit) |
-| `DirectionalLightBuffer` | 3 | forward pass |
+| `GraphicConstantsGpuBuffer` | 1 | every pass (shadow distance and fade, atlas size, IBL lod, cascades, specular AA amount and limit) |
+| `DirectionalLightBuffer` | 3 / 6 | forward pass: the lights, and how to read their shadow maps (`DirectionalShadowData`) |
 | `PointLightCache` / `SpotLightCache` | 4 / 5 | forward pass |
 | `PerDrawUboBuffer` | 2 | per-draw (model matrix etc., mirror in `perDrawDataInc.shader`); geometry head first, ends with `lightmapScaleOffset` and `lightmapParams` (x enabled, y intensity) |
 | `DilatePassDataLayout` | 7 | outline/dilate pass |

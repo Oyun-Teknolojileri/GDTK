@@ -153,9 +153,7 @@ namespace ToolKit
     Renderer* renderer        = GetRenderer();
     const Vec4 lastClearColor = renderer->m_clearColor;
 
-    // Every shadow map is culled first so their instance tables go up in one upload, before any
-    // shadow draw. An upload per cascade made the driver drain everything queued before it, four
-    // times a frame, which showed up as frame time spikes and as GPU time spent on the copies.
+    // Every shadow map is culled first, so the atlas pass below does nothing but draw.
     CullShadowViews();
 
     // Clear every atlas layer to the VSM neutral value. Per-layer FB + LOAD_OP_CLEAR variant
@@ -646,7 +644,7 @@ namespace ToolKit
         // instance in it. Batching skinned casters therefore drew them with the pose of whichever one
         // came first, or with the bind pose when the bones were not bound at all. The forward and the
         // prepass have always excluded them for the same reason; each skinned caster gets its own
-        // batch, which is one instance and reads its own matrix out of the table.
+        // batch, which is one instance.
         //
         // The batch groups are built the same way whether or not instanced batching is on, because the
         // group is also the granularity the culling works at: a per caster batch is a per caster box,
@@ -668,34 +666,6 @@ namespace ToolKit
 
     addBatches(opaqueBegin, maskedBegin, false);
     addBatches(maskedBegin, translucentBegin, true);
-
-    // Instance table: eight texels per job, the model matrix and its inverse transpose, in the
-    // layout the shader include declares. The depth shaders only need the model matrix, but the
-    // stride is shared with the forward pass so there is one layout to keep right.
-    const int jobCount   = (int) jobs.size();
-    const int texelCount = jobCount * InstanceTexelsPerItem;
-    const int rows       = glm::max(1, (texelCount + InstanceTexWidth - 1) / InstanceTexWidth);
-
-    m_instanceData.assign(size_t(rows) * size_t(InstanceTexWidth) * 4, 0.0f);
-
-    for (int i = 0; i < jobCount; i++)
-    {
-      const Mat4& m     = jobs[i].WorldTransform;
-      const Mat4 normal = glm::transpose(glm::inverse(m));
-      float* out        = m_instanceData.data() + size_t(i) * InstanceTexelsPerItem * 4;
-
-      for (int c = 0; c < 4; c++)
-      {
-        out[c * 4 + 0]      = m[c].x;
-        out[c * 4 + 1]      = m[c].y;
-        out[c * 4 + 2]      = m[c].z;
-        out[c * 4 + 3]      = m[c].w;
-        out[16 + c * 4 + 0] = normal[c].x;
-        out[16 + c * 4 + 1] = normal[c].y;
-        out[16 + c * 4 + 2] = normal[c].z;
-        out[16 + c * 4 + 3] = normal[c].w;
-      }
-    }
   }
 
   void ShadowPass::SetPointShadowCamera(Light* light, int map, bool cube)
@@ -727,13 +697,10 @@ namespace ToolKit
   {
     TK_PROFILE_FUNCTION();
 
-    m_shadowViewCount    = 0;
-    m_nextShadowView     = 0;
-    m_frameInstanceCount = 0;
-    m_uploadedSegment    = -1;
-    m_keptJobs.clear();
-    m_segmentStarts.assign(1, 0);
-    m_unseenCasterCount       = 0;
+    m_shadowViewCount   = 0;
+    m_nextShadowView    = 0;
+    m_unseenCasterCount = 0;
+    m_keptInstances.clear();
 
     ShadowSettingsPtr shadows = GetEngineSettings().m_graphics->m_shadows;
 
@@ -811,67 +778,7 @@ namespace ToolKit
       }
     }
 
-    m_segmentStarts.push_back(m_frameInstanceCount);
-
     Stats::AddStat(FrameStatType::DepthGridCulledShadowCaster, (uint64) m_unseenCasterCount);
-
-    // The first segment goes up before the atlas pass opens, so no draw of this pass waits on it.
-    if (GetEngineSettings().m_graphics->GetInstancedBatchingVal())
-    {
-      UploadShadowSegment(0);
-    }
-  }
-
-  void ShadowPass::UploadShadowSegment(int segment)
-  {
-    if (segment == m_uploadedSegment || segment + 1 >= (int) m_segmentStarts.size())
-    {
-      return;
-    }
-
-    m_uploadedSegment     = segment;
-    const int first       = m_segmentStarts[segment];
-    const int count       = m_segmentStarts[segment + 1] - first;
-    const int itemsPerRow = InstanceTexWidth / InstanceTexelsPerItem;
-    const size_t itemSize = size_t(InstanceTexelsPerItem) * 4;
-    const int rows        = glm::max(1, (count + itemsPerRow - 1) / itemsPerRow);
-
-    // The table only grows, and with some headroom, so a camera that moves does not recreate it
-    // every time a few casters more come into view.
-    int tableRows         = m_instanceTable != nullptr ? m_instanceTable->m_height : 0;
-    if (tableRows < rows)
-    {
-      tableRows = glm::min(rows + rows / 4 + 8, glm::max(rows, GetRenderer()->GetMaxTextureSize()));
-    }
-
-    // The whole table goes up, not only the rows this segment fills. A full upload lets the driver
-    // give the texture fresh storage while the previous frame may still read the old one; a partial
-    // one into a texture in use became a copy on the GPU, which cost the depth pass 0.1 ms on a
-    // Radeon 660M. Init and Map read the whole table, so the source has to reach that far.
-    const size_t needed = (size_t(first) + size_t(glm::max(rows, tableRows)) * itemsPerRow) * itemSize;
-    if (m_frameInstanceData.size() < needed)
-    {
-      m_frameInstanceData.resize(needed, 0.0f);
-    }
-
-    float* data = m_frameInstanceData.data() + size_t(first) * itemSize;
-    if (m_instanceTable == nullptr || m_instanceTable->m_height < rows)
-    {
-      TextureSettings settings;
-      settings.Target         = GraphicTypes::Target2D;
-      settings.WarpS          = GraphicTypes::UVClampToEdge;
-      settings.WarpT          = GraphicTypes::UVClampToEdge;
-      settings.InternalFormat = GraphicTypes::FormatRGBA32F;
-      settings.Format         = GraphicTypes::FormatRGBA;
-      settings.Type           = GraphicTypes::TypeFloat;
-
-      m_instanceTable         = MakeNewPtr<DataTexture>(InstanceTexWidth, tableRows, settings, "ShadowInstanceTable");
-      m_instanceTable->Init(data);
-    }
-    else
-    {
-      m_instanceTable->Map(data);
-    }
   }
 
   void ShadowPass::CullShadowCasters(Light* light,
@@ -967,11 +874,10 @@ namespace ToolKit
       return FrustumBoxIntersection(frustum, box);
     };
 
-    // Only the casters of a batch which survive this view are packed into the instance table.
-    // Culling on the batch bounding box instead drew whole batches whose union box merely touched
-    // the frustum, which was about seven times the geometry the per object path submitted.
+    // Only the casters of a batch which survive this view become instances of its draw. Culling on the
+    // batch bounding box instead drew whole batches whose union box merely touched the frustum, which
+    // was about seven times the geometry the per object path submitted.
     const RenderJobArray& jobs = m_shadowRenderData.jobs;
-    const size_t itemFloats    = size_t(InstanceTexelsPerItem) * 4;
 
     // The batches index into the job array they were built from. A frame where that array shrank
     // (casters removed, the scene emptied) can leave a batch pointing past the end, and indexing
@@ -990,15 +896,6 @@ namespace ToolKit
     view.maskedRuns.clear();
     view.maskedSkinnedRuns.clear();
 
-    // A view keeps at most every caster, so this is the most it can append.
-    const int viewStart = m_frameInstanceCount;
-    int instance        = viewStart;
-    const size_t needed = size_t(viewStart + jobCount) * itemFloats;
-    if (m_frameInstanceData.size() < needed)
-    {
-      m_frameInstanceData.resize(needed + needed / 2, 0.0f);
-    }
-
     const auto cullBatches = [&](bool maskedPass, bool skinnedPass, std::vector<ShadowDrawRun>& runs) -> void
     {
       for (const ShadowBatch& batch : m_shadowBatches)
@@ -1014,7 +911,7 @@ namespace ToolKit
           continue;
         }
 
-        const int firstInstance = instance;
+        const int firstInstance = (int) m_keptInstances.size();
 
         for (int k = 0; k < batch.jobCount; k++)
         {
@@ -1037,17 +934,13 @@ namespace ToolKit
             continue;
           }
 
-          const float* src = m_instanceData.data() + size_t(jobIndex) * itemFloats;
-          float* dst       = m_frameInstanceData.data() + size_t(instance) * itemFloats;
-          std::memcpy(dst, src, itemFloats * sizeof(float));
-          m_keptJobs.push_back(jobIndex);
-          instance++;
+          m_keptInstances.emplace_back(jobs[jobIndex].WorldTransform);
         }
 
-        const int count = instance - firstInstance;
+        const int count = (int) m_keptInstances.size() - firstInstance;
         if (count > 0)
         {
-          runs.push_back({batch.firstJob, firstInstance, int(m_keptJobs.size()) - count, count});
+          runs.push_back({batch.firstJob, firstInstance, count});
         }
       }
     };
@@ -1057,29 +950,6 @@ namespace ToolKit
     cullBatches(false, true, view.opaqueSkinnedRuns);
     cullBatches(true, false, view.maskedRuns);
     cullBatches(true, true, view.maskedSkinnedRuns);
-    m_frameInstanceCount  = instance;
-
-    // The views share one table upload. A frame whose views together outgrow the largest texture the
-    // device takes is split into segments, each uploaded before its first view draws; the run offsets
-    // are kept relative to the segment they are uploaded with.
-    const int itemsPerRow = InstanceTexWidth / InstanceTexelsPerItem;
-    const int capacity    = GetRenderer()->GetMaxTextureSize() * itemsPerRow;
-    int segmentStart      = m_segmentStarts.back();
-    if (instance - segmentStart > capacity && viewStart > segmentStart)
-    {
-      m_segmentStarts.push_back(viewStart);
-      segmentStart = viewStart;
-    }
-
-    view.segment = (int) m_segmentStarts.size() - 1;
-    for (std::vector<ShadowDrawRun>* runs :
-         {&view.opaqueRuns, &view.opaqueSkinnedRuns, &view.maskedRuns, &view.maskedSkinnedRuns})
-    {
-      for (ShadowDrawRun& run : *runs)
-      {
-        run.firstInstance -= segmentStart;
-      }
-    }
   }
 
   void ShadowPass::RenderShadowCasters(Light* light, CameraPtr shadowCamera)
@@ -1105,16 +975,11 @@ namespace ToolKit
     const bool orthogonalShadowMap = lightType == Light::LightType::Directional;
     const bool cubeShadowMap       = UseCubeShadowMap(light);
 
-    if (mayBatch)
-    {
-      UploadShadowSegment(view.segment);
-    }
-
     // Set material and program.
     // A paraboloid point light projects each hemisphere rather than rendering six cube faces, and the
     // projection is not a matrix the camera could supply, so it takes its own vertex shader. A cube
     // point light is a plain perspective camera per face and uses the same material as a spot light.
-    MaterialPtr shadowMaterial = m_shadowMatOrtho;
+    MaterialPtr shadowMaterial     = m_shadowMatOrtho;
     if (lightType == Light::LightType::Point)
     {
       shadowMaterial = cubeShadowMap ? m_shadowMatPersp : m_shadowMatParaboloid;
@@ -1137,22 +1002,14 @@ namespace ToolKit
       frag->SetDefine("Pancake", pancake);
     }
 
-    // Builds and binds the programs of one caster list. Casters are drawn as instanced batches, so the
-    // vertex shader takes the model matrix from the instance table instead of the per draw block. The
-    // plain variant exists for the frames where the editor has instanced batching switched off: it
-    // reads the per draw block again, which is the path the batching replaced.
+    // Builds and binds the program of one caster list.
     const auto bindVariant = [&](bool masked, bool skinned) -> void
     {
       frag->SetDefine("DrawAlphaMasked", masked ? "1" : "0");
       vert->SetDefine("DrawAlphaMasked", masked ? "1" : "0");
       vert->SetDefine("Skinned", skinned ? "1" : "0");
 
-      vert->SetDefine("INSTANCE_TABLE", "1");
       m_program = gpuProgramManager->CreateProgram(vert, frag);
-      vert->SetDefine("INSTANCE_TABLE", "0");
-      m_plainProgram = gpuProgramManager->CreateProgram(vert, frag);
-      vert->SetDefine("INSTANCE_TABLE", "1");
-
       renderer->BindProgram(m_program);
     };
 
@@ -1166,55 +1023,22 @@ namespace ToolKit
 
     const auto drawRuns = [&](const std::vector<ShadowDrawRun>& runs) -> void
     {
-      if (runs.empty())
-      {
-        return;
-      }
-
-      // With instanced batching off the casters go out one draw each, with the plain program, which is
-      // the path the batches replaced. The ones that survived the test above are drawn from the list
-      // that recorded them: they are not a contiguous range of the job array, so drawing the first N
-      // of the batch would submit the wrong casters.
-      if (!mayBatch)
-      {
-        renderer->BindProgram(m_plainProgram);
-
-        for (const ShadowDrawRun& run : runs)
-        {
-          for (int k = 0; k < run.count; k++)
-          {
-            const size_t kept = size_t(run.firstKept) + size_t(k);
-            if (kept >= m_keptJobs.size())
-            {
-              continue;
-            }
-
-            const int jobIndex = m_keptJobs[kept];
-            if (jobIndex < 0 || jobIndex >= jobCount)
-            {
-              continue;
-            }
-
-            renderer->Render(jobs[jobIndex]);
-          }
-        }
-
-        return;
-      }
-
-      renderer->SetInstanceData(m_instanceTable);
-
       for (const ShadowDrawRun& run : runs)
       {
-        if (run.firstJob < 0 || run.firstJob >= jobCount || run.count == 0)
+        if (run.firstJob < 0 || run.firstJob >= jobCount)
         {
           continue;
         }
 
-        renderer->RenderBatch(jobs[run.firstJob], (uint) run.count, (uint) run.firstInstance);
+        // The casters of a run differ in nothing but their transform, so the first job of the batch stands for
+        // all of them. With instanced batching off they go out one draw each.
+        const InstanceRows* instances = m_keptInstances.data() + run.firstInstance;
+        const int perDraw             = mayBatch ? run.count : 1;
+        for (int first = 0; first < run.count; first += perDraw)
+        {
+          renderer->RenderInstances(jobs[run.firstJob], instances + first, (uint) perDraw);
+        }
       }
-
-      renderer->SetInstanceData(nullptr);
     };
 
     // Opaque first, then alpha masked; each with its skinned casters last.

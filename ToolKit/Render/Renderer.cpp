@@ -96,8 +96,24 @@ namespace ToolKit
     graphicConstantsBuffer.m_data.shadowAtlasSize     = (float) shadows->GetShadowAtlasResolution();
     graphicConstantsBuffer.m_data.iblMaxReflectionLod = RHIConstants::SpecularIBLLods - 1;
     graphicConstantsBuffer.m_data.cascadeDistances    = *((Vec4*) &shadows->GetCascadeDistancesVal());
+
+    // The last cascade has no end, and neither have the ones past it. A shader built for more cascades than there
+    // are (CascadeCount in lighting.shader) then still finds the right one.
+    const int lastCascade                             = glm::max(shadows->GetCascadeCountVal() - 1, 0);
+    for (int i = lastCascade; i < (int) RHIConstants::MaxCascadeCount; i++)
+    {
+      graphicConstantsBuffer.m_data.cascadeDistances[i] = TK_FLT_MAX;
+    }
+
     graphicConstantsBuffer.m_data.specularAntiAliasing =
         Vec4(graphics->GetSpecularAAAmountVal(), graphics->GetSpecularAALimitVal(), 0.0f, 0.0f);
+
+    // The shadows fade out over the last tenth of their distance.
+    constexpr float fadeStart                          = 0.9f;
+    const float shadowDistance                         = graphicConstantsBuffer.m_data.shadowDistance;
+    graphicConstantsBuffer.m_data.shadowFadeStart      = shadowDistance * fadeStart;
+    graphicConstantsBuffer.m_data.shadowFadeScale      = 1.0f / (shadowDistance * (1.0f - fadeStart));
+    graphicConstantsBuffer.m_data.shadowAtlasTexelSize = 1.0f / graphicConstantsBuffer.m_data.shadowAtlasSize;
     graphicConstantsBuffer.Invalidate();
   }
 
@@ -505,6 +521,31 @@ namespace ToolKit
     Render(job);
 
     m_batchFirstInstance = 0;
+    m_batchInstanceCount = 1;
+  }
+
+  void Renderer::RenderInstances(const RenderJob& job, const InstanceRows* instances, uint instanceCount)
+  {
+    TK_PROFILE_FUNCTION();
+
+    assert((m_currentProgram == nullptr || m_currentProgram->m_perDrawInstances) &&
+           "The program does not read its instances from the per draw block.");
+
+    for (uint first = 0; first < instanceCount; first += PerDrawInstancesLayout::MaxInstances)
+    {
+      m_batchInstances     = instances + first;
+      m_batchInstanceCount = glm::min(instanceCount - first, PerDrawInstancesLayout::MaxInstances);
+
+      if (m_batchInstanceCount > 1)
+      {
+        Stats::IncrementStat(FrameStatType::InstancedBatch);
+        Stats::AddStat(FrameStatType::InstancedObject, m_batchInstanceCount);
+      }
+
+      Render(job);
+    }
+
+    m_batchInstances     = nullptr;
     m_batchInstanceCount = 1;
   }
 
@@ -1544,7 +1585,7 @@ namespace ToolKit
     static_assert(RHIConstants::MaxSpotLightPerObject == 24, "PerDrawUboLayout assumes 24 spot indices");
 
     PerDrawUboLayout& ubo           = m_globalGpuBuffers->perDrawBuffer.m_data;
-    PerDrawGeometryLayout& geometry = ubo.geometry;
+    PerDrawGeometryLayout& geometry = program->m_perDrawInstances ? m_perDrawInstances.geometry : ubo.geometry;
     geometry.model                  = m_model;
     geometry.inverseTransposeModel  = m_inverseTransposeModel;
     // Instance base for a batched draw. A non instanced draw leaves the flag at zero and the
@@ -1588,10 +1629,28 @@ namespace ToolKit
     geometry.animBlendFactorAndPad = Vec4(job.animData.animationBlendFactor, 0.0f, 0.0f, 0.0f);
     geometry.materialData          = job.Material->GetCacheItem().data;
 
-    // A depth only program reads the geometry head alone, so neither the rest is filled nor sent.
     // The block never goes through perDrawBuffer.Map: GL uploads it into a buffer of its own for this
     // draw, Vulkan copies it into the per frame dynamic offset ring slot the descriptor set points at.
-    const size_t dataSize          = program->m_perDrawDataSize;
+    if (program->m_perDrawInstances)
+    {
+      uint instanceCount = 1;
+      if (m_batchInstances != nullptr)
+      {
+        instanceCount = m_batchInstanceCount;
+        std::memcpy(m_perDrawInstances.instances, m_batchInstances, instanceCount * sizeof(InstanceRows));
+      }
+      else
+      {
+        m_perDrawInstances.instances[0] = InstanceRows(m_model);
+      }
+
+      m_backend->SubmitPerDrawData(&m_perDrawInstances,
+                                   sizeof(PerDrawGeometryLayout) + instanceCount * sizeof(InstanceRows));
+      return;
+    }
+
+    // A depth only program reads the geometry head alone, so neither the rest is filled nor sent.
+    const size_t dataSize = program->m_perDrawDataSize;
     if (dataSize == sizeof(PerDrawGeometryLayout))
     {
       m_backend->SubmitPerDrawData(&ubo, dataSize);
@@ -2380,13 +2439,13 @@ namespace ToolKit
     perDrawBuffer.Init();
 
     // Set global buffers to reserved slots.
-    cameraGpuBuffer.GetBuffer().m_slot              = ReservedUniformBufferSlots::CameraData;
-    graphicConstantBuffer.GetBuffer().m_slot        = ReservedUniformBufferSlots::GraphicConstantsData;
-    perDrawBuffer.GetBuffer().m_slot                = ReservedUniformBufferSlots::PerDrawData;
-    directionalLightBuffer.m_lightDataBuffer.m_slot = ReservedUniformBufferSlots::DirectionalLightBuffer;
-    directionalLightBuffer.m_pvms.m_slot            = ReservedUniformBufferSlots::DirectionalLightPVMBuffer;
-    pointLighBuffer.m_gpuBuffer.m_slot              = ReservedUniformBufferSlots::PointLightCache;
-    spotLightBuffer.m_gpuBuffer.m_slot              = ReservedUniformBufferSlots::SpotLightCache;
+    cameraGpuBuffer.GetBuffer().m_slot               = ReservedUniformBufferSlots::CameraData;
+    graphicConstantBuffer.GetBuffer().m_slot         = ReservedUniformBufferSlots::GraphicConstantsData;
+    perDrawBuffer.GetBuffer().m_slot                 = ReservedUniformBufferSlots::PerDrawData;
+    directionalLightBuffer.m_lightDataBuffer.m_slot  = ReservedUniformBufferSlots::DirectionalLightBuffer;
+    directionalLightBuffer.m_shadowDataBuffer.m_slot = ReservedUniformBufferSlots::DirectionalShadowBuffer;
+    pointLighBuffer.m_gpuBuffer.m_slot               = ReservedUniformBufferSlots::PointLightCache;
+    spotLightBuffer.m_gpuBuffer.m_slot               = ReservedUniformBufferSlots::SpotLightCache;
 
     // Fill lookup table.
     m_bufferTable[0] = {"CameraData", ReservedUniformBufferSlots::CameraData, &cameraGpuBuffer.GetBuffer()};
@@ -2397,9 +2456,9 @@ namespace ToolKit
     m_bufferTable[3] = {"DirectionalLightBuffer",
                         ReservedUniformBufferSlots::DirectionalLightBuffer,
                         &directionalLightBuffer.m_lightDataBuffer};
-    m_bufferTable[4] = {"DirectionalLightPVMBuffer",
-                        ReservedUniformBufferSlots::DirectionalLightPVMBuffer,
-                        &directionalLightBuffer.m_pvms};
+    m_bufferTable[4] = {"DirectionalShadowBuffer",
+                        ReservedUniformBufferSlots::DirectionalShadowBuffer,
+                        &directionalLightBuffer.m_shadowDataBuffer};
     m_bufferTable[5] = {"PointLightCache", ReservedUniformBufferSlots::PointLightCache, &pointLighBuffer.m_gpuBuffer};
     m_bufferTable[6] = {"SpotLightCache", ReservedUniformBufferSlots::SpotLightCache, &spotLightBuffer.m_gpuBuffer};
   }

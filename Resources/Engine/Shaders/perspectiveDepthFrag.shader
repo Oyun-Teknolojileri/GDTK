@@ -1,6 +1,6 @@
 ﻿<shader>
 	<type name = "fragmentShader" />
-	<define name = "PER_DRAW_GEOMETRY_ONLY" val="1" />
+	<define name = "PER_DRAW_INSTANCES" val="1" />
 	<include name = "vulkanCompatInc.shader" />
 	<include name = "VSMCommon.shader" />
 	<include name = "materialCacheInc.shader" />

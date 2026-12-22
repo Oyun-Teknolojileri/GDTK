@@ -1,13 +1,12 @@
 <shader>
 	<type name = "vertexShader" />
-	<define name = "PER_DRAW_GEOMETRY_ONLY" val="1" />
+	<define name = "PER_DRAW_INSTANCES" val="1" />
 	<include name = "skinning.shader" />
 	<include name = "cameraDataInc.shader" />
 	<define name = "DrawAlphaMasked" val="0,1" />
 	<define name = "Skinned" val="0,1" />
 	<include name = "perDrawDataInc.shader" />
-	<include name = "instanceDataInc.shader" />
-	<define name = "INSTANCE_TABLE" val = "0,1" />
+	<include name = "instanceRowsInc.shader" />
 	<define name = "PARABOLOID_RIM_INV" val = "0.98039216" />
 	<source>
 	<!--
@@ -52,7 +51,7 @@
 			}
 #endif
 
-			vec4 worldPos = INSTANCE_MODEL_MATRIX * skinnedVPos;
+			vec4 worldPos = InstanceWorldPosition(skinnedVPos);
 			vec4 viewPos  = camera.view * worldPos;
 
 			vec3 dir   = normalize(viewPos.xyz);
