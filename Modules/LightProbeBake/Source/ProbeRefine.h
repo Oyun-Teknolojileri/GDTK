@@ -22,7 +22,14 @@
  * into split^3 children, each still 8 probes a side; the code calls a child an octant whatever the
  * split. Which children are kept depends on ProbeRefineParams::placement.
  *
- * RefinePlacement::Feature, the default, places by the size of what is in the octant. The whole
+ * RefinePlacement::Light, the default, takes the bricks Feature finds and lets the light decide which of
+ * them a budget pays for. More of them than the budget holds are traced, and the air a character stands
+ * in is read at every level and compared with the finest one that covers it. The budget goes, over the
+ * whole tree at once, to the bricks that take away the most error each, a hard jump counting for far
+ * more than a mild difference: a doorway where a coarse cell sees none of its probes and reads the
+ * street comes before the long face of a container. Without a budget it is Feature.
+ *
+ * RefinePlacement::Feature places by the size of what is in the octant. The whole
  * octree is first built from the geometry alone: a child is a candidate when its visible faces stand
  * next to something smaller than the parent's spacing - a solid thinner than it, a sheet (a face with
  * nothing behind it that is not ground), or a gap narrower than it in front of the face - over at
@@ -82,7 +89,12 @@ namespace ToolKit
        * Open ground and the face of a large solid stay at the coarser level. Nothing is traced to
        * decide; see ProbeRefineParams::minFeatureCells.
        */
-      Feature
+      Feature,
+      /**
+       * Feature's children, the budget spent on those that correct the light in the air a character
+       * stands in. Traces lightCandidates times the budget to find out.
+       */
+      Light
     };
 
     /** The step of a refinement a progress report is about. */
@@ -114,7 +126,7 @@ namespace ToolKit
     struct ProbeRefineParams
     {
       /** Which children are kept; minWrongArea and the other error thresholds apply to RefinePlacement::Error only. */
-      RefinePlacement placement                                  = RefinePlacement::Feature;
+      RefinePlacement placement                                  = RefinePlacement::Light;
 
       /**
        * RefinePlacement::Feature: face area, in cells of the child's spacing, that has to stand next
@@ -122,6 +134,18 @@ namespace ToolKit
        * pole or a short wall; more ignores small props. This is the quality knob of the placement.
        */
       float minFeatureCells                                      = 1.0f;
+
+      /**
+       * RefinePlacement::Light: bricks traced and measured per brick the budget holds, Feature's order
+       * deciding which. It bounds the time and memory a large map takes.
+       */
+      size_t lightCandidates                                     = 4;
+
+      /**
+       * RefinePlacement::Light: power of a wrong read's contrast, in steps of errorRatio, in the error a
+       * brick is credited with. At 1 a wide mild error outweighs a narrow jump, higher favours the jump.
+       */
+      float lightSeverity                                        = 2.0f;
 
       /**
        * Levels below the base lattice, each at 1 / split the spacing of the one above. The default
@@ -167,7 +191,7 @@ namespace ToolKit
        * Most bricks the levels may add together; zero is no limit. The octants that passed are
        * taken a level at a time, coarse first, and within a level by the surface they read wrong
        * (Error) or the surface they hold (Geometry), largest first, so a budget cuts the least
-       * visible ones.
+       * visible ones. Feature and Light spend it over the whole tree instead.
        */
       size_t maxAddedBricks                                      = 0;
 
@@ -282,7 +306,10 @@ namespace ToolKit
       int level                = 0;
       uint points              = 0;
       uint wrongPoints         = 0;
-      /** Square world units of surface the level above reads wrong in the octant. */
+      /**
+       * Square world units of surface the level above reads wrong in the octant. With
+       * RefinePlacement::Light under a budget: the error in the air the brick takes away.
+       */
       float wrongArea          = 0.0f;
       /** Wrong points that also read a probe they can not see. */
       uint occludedWrongPoints = 0;

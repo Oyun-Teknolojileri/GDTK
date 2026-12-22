@@ -1123,15 +1123,347 @@ namespace ToolKit
       }
     } // namespace
 
+    namespace
+    {
+      /** Heights above the ground a character is lit at. The grading reads the same ones. */
+      constexpr float StandingHeights[]  = {0.5f, 1.2f, 1.8f};
+
+      /** The directions a standing point is read along. */
+      const Vec3 StandingAxes[]          = {Vec3(1.0f, 0.0f, 0.0f),
+                                            Vec3(-1.0f, 0.0f, 0.0f),
+                                            Vec3(0.0f, 1.0f, 0.0f),
+                                            Vec3(0.0f, -1.0f, 0.0f),
+                                            Vec3(0.0f, 0.0f, 1.0f),
+                                            Vec3(0.0f, 0.0f, -1.0f)};
+
+      constexpr size_t StandingAxisCount = 6;
+
+      /**
+       * Points in the box a character can stand at: over a grid of columns `step` apart, StandingHeights
+       * above every upward face with clear air over it. World space. Columns rather than points on the
+       * triangles, so a ground triangle as large as the map is sampled as densely as a stair.
+       */
+      void FindStandingPoints(const BakeScene& scene,
+                              const Mat4& transform,
+                              const Vec3& boxMin,
+                              const Vec3& boxMax,
+                              float step,
+                              std::vector<Vec3>& out)
+      {
+        // Floors met on the way down a column, and how far past a face the walk goes on.
+        constexpr int MaxFloors  = 32;
+        constexpr float WalkStep = 1.0e-3f;
+
+        const Mat4 inverse       = glm::inverse(transform);
+        const Vec3 up(0.0f, 1.0f, 0.0f);
+        const float tallest = StandingHeights[std::size(StandingHeights) - 1];
+        const int columnsX  = glm::max(1, (int) glm::round((boxMax.x - boxMin.x) / step));
+        const int columnsZ  = glm::max(1, (int) glm::round((boxMax.z - boxMin.z) / step));
+        const float length  = boxMax.y - StandingHeights[0] - (boxMin.y - tallest);
+        for (int column = 0; column < columnsX * columnsZ; ++column)
+        {
+          const Vec3 topLocal(boxMin.x + ((float) (column % columnsX) + 0.5f) * step,
+                              boxMax.y - StandingHeights[0],
+                              boxMin.z + ((float) (column / columnsX) + 0.5f) * step);
+          const Vec3 top = Vec3(transform * Vec4(topLocal, 1.0f));
+
+          float start    = 0.0f;
+          for (int floor = 0; floor < MaxFloors && start < length; ++floor)
+          {
+            RayHit hit;
+            if (!scene.bvh.Intersect(top - up * start, -up, length - start, hit))
+            {
+              break;
+            }
+
+            const Vec3 ground       = top - up * (start + hit.t);
+            start                  += hit.t + WalkStep;
+
+            const Triangle& tri     = scene.triangles[hit.triangle];
+            const Vec3 cross        = glm::cross(tri.p1 - tri.p0, tri.p2 - tri.p0);
+            const float doubleArea  = glm::length(cross);
+            if (doubleArea <= 1.0e-10f || glm::abs(cross.y) < GroundNormalY * doubleArea ||
+                ShadingNormal(tri, hit).y <= 0.0f || !IsExposed(scene, ground + up * WalkStep, up))
+            {
+              continue;
+            }
+
+            for (const float height : StandingHeights)
+            {
+              if (scene.bvh.Occluded(ground + up * WalkStep, up, height, &scene.materialsPassingLight))
+              {
+                break;
+              }
+
+              const Vec3 point = ground + up * height;
+              const Vec3 local = Vec3(inverse * Vec4(point, 1.0f));
+              if (glm::all(glm::greaterThanEqual(local, boxMin)) && glm::all(glm::lessThan(local, boxMax)))
+              {
+                out.push_back(point);
+              }
+            }
+          }
+        }
+      }
+
+      /** RefinePlacement::Light's choice among the bricks the levels traced. */
+      struct LightChoice
+      {
+        /** Per brick, every level's after another from level 1 on: whether the budget takes it. */
+        std::vector<uint8> kept;
+        /** Per brick: the error in the air it takes away from the level above. */
+        std::vector<float> gain;
+      };
+
+      /**
+       * Spends `budget` bricks where they correct the light characters stand in.
+       *
+       * Every standing point is read at each level that covers it and compared with the finest one. What
+       * a level reads better than the one above it is credited to its brick. A level is never compared
+       * with its neighbour alone: two coarse levels that both see none of their probes agree, both wrong.
+       *
+       * A brick needs its parent, so the pick is of the best mean gain over a brick and the part of its
+       * tree that raises the mean (Horn's rule for a tree of precedences), not of the best brick.
+       */
+      LightChoice ChooseByLight(const BakeScene& scene,
+                                const Mat4& transform,
+                                const ProbeBrickPool& basePool,
+                                const std::vector<std::vector<Unit>>& levelUnits,
+                                const std::vector<float>& featureAreas,
+                                float baseBrickSize,
+                                size_t budget,
+                                const ProbeRefineParams& params)
+      {
+        // Columns of standing points per cell of the finest level around, along an axis.
+        constexpr float ColumnsPerCell   = 2.0f;
+        // Bricks that correct nothing are taken last, by their feature area.
+        constexpr float FeatureTieWeight = 1.0e-6f;
+        // Contrast steps past which a wrong read counts no more.
+        constexpr float MaxSeveritySteps = 6.0f;
+        // Light below which a contrast is not worth telling apart.
+        constexpr float DarkFloor        = 1.0e-3f;
+
+        struct Node
+        {
+          const Unit* unit = nullptr;
+          size_t level     = 0;
+          int parent       = -1;
+          std::vector<int> children;
+        };
+
+        std::vector<Node> nodes;
+        std::vector<std::unordered_map<uint64, int>> byKey(levelUnits.size());
+        const auto sizeOf = [&](size_t level)
+        { return baseBrickSize / std::pow((float) ProbeBrickPool::LevelSplit, (float) level); };
+        const auto brickAt = [&](size_t level, const Vec3& local) -> int
+        {
+          if (level >= levelUnits.size())
+          {
+            return -1;
+          }
+          const float size = sizeOf(level);
+          const Vec3 min   = basePool.boxMin + glm::floor((local - basePool.boxMin) / size) * size;
+          const auto found = byKey[level].find(OctantKey(min, basePool.boxMin, size));
+          return found != byKey[level].end() ? found->second : -1;
+        };
+
+        for (size_t level = 1; level < levelUnits.size(); ++level)
+        {
+          for (const Unit& unit : levelUnits[level])
+          {
+            Node node;
+            node.unit    = &unit;
+            node.level   = level;
+            node.parent  = level > 1 ? brickAt(level - 1, 0.5f * (unit.boxMin + unit.boxMax)) : -1;
+            const int id = (int) nodes.size();
+            if (node.parent >= 0)
+            {
+              nodes[node.parent].children.push_back(id);
+            }
+            byKey[level][OctantKey(unit.boxMin, basePool.boxMin, sizeOf(level))] = id;
+            nodes.push_back(node);
+          }
+        }
+
+        const auto errorOf = [&](float read, float weight, float truth) -> float
+        {
+          float steps = MaxSeveritySteps;
+          if (weight >= MinLookupWeight)
+          {
+            if (!Wrong(read, truth, params))
+            {
+              return 0.0f;
+            }
+            const float low  = glm::max(glm::min(read, truth), DarkFloor);
+            const float high = glm::max(glm::max(read, truth), DarkFloor);
+            steps            = std::log(high / low) / std::log(glm::max(params.errorRatio, 1.01f));
+            steps            = glm::clamp(steps, 1.0f, MaxSeveritySteps);
+          }
+          return std::pow(steps, params.lightSeverity);
+        };
+
+        // Each brick measures the points no finer brick covers, and credits its parents along with itself.
+        using Chain = std::array<float, ProbeBrickPool::MaxLevels + 1>;
+        std::vector<Chain> credits(nodes.size(), Chain {});
+        const Mat4 inverse = glm::inverse(transform);
+
+        using poolstl::iota_iter;
+        std::for_each(TKExecByConditional(true, WorkerManager::BulkPool),
+                      iota_iter<size_t>(0),
+                      iota_iter<size_t>(nodes.size()),
+                      [&](size_t index)
+                      {
+                        if (params.cancel != nullptr && params.cancel->load())
+                        {
+                          return;
+                        }
+
+                        const Node& node                                           = nodes[index];
+                        const ProbeBrickPool* pools[ProbeBrickPool::MaxLevels + 1] = {&basePool};
+                        for (int at = (int) index; at >= 0; at = nodes[at].parent)
+                        {
+                          pools[nodes[at].level] = nodes[at].unit->pool.get();
+                        }
+
+                        const float step = sizeOf(node.level) / ((float) ProbeBrickPool::BrickProbes * ColumnsPerCell);
+                        std::vector<Vec3> points;
+                        FindStandingPoints(scene, transform, node.unit->boxMin, node.unit->boxMax, step, points);
+
+                        const float share = step * step / (float) StandingAxisCount;
+                        for (const Vec3& point : points)
+                        {
+                          if (brickAt(node.level + 1, Vec3(inverse * Vec4(point, 1.0f))) >= 0)
+                          {
+                            continue;
+                          }
+
+                          for (const Vec3& axis : StandingAxes)
+                          {
+                            float weight = 0.0f;
+                            const float truth =
+                                MeanIrradiance(SampleProbeBrickPoolCPU(*pools[node.level], point, axis, &weight));
+                            if (weight < MinLookupWeight)
+                            {
+                              continue;
+                            }
+
+                            float above = 0.0f;
+                            for (size_t level = 0; level <= node.level; ++level)
+                            {
+                              float error = 0.0f;
+                              if (level < node.level)
+                              {
+                                float readWeight = 0.0f;
+                                const float read =
+                                    MeanIrradiance(SampleProbeBrickPoolCPU(*pools[level], point, axis, &readWeight));
+                                error = errorOf(read, readWeight, truth);
+                              }
+                              if (level > 0)
+                              {
+                                credits[index][level] += (above - error) * share;
+                              }
+                              above = error;
+                            }
+                          }
+                        }
+                      });
+
+        LightChoice choice;
+        choice.kept.assign(nodes.size(), 0);
+        choice.gain.assign(nodes.size(), 0.0f);
+        for (size_t index = 0; index < nodes.size(); ++index)
+        {
+          for (int at = (int) index; at >= 0; at = nodes[at].parent)
+          {
+            choice.gain[at] += credits[index][nodes[at].level];
+          }
+        }
+
+        // A bundle is a brick and the bundles under it that raise its mean, parents first in `members`.
+        struct Bundle
+        {
+          double gain = 0.0;
+          std::vector<int> members;
+          std::vector<int> waiting;
+
+          double Mean() const { return gain / (double) members.size(); }
+        };
+
+        std::vector<Bundle> bundles(nodes.size());
+        const auto lower = [&](int a, int b) { return bundles[a].Mean() < bundles[b].Mean(); };
+        for (size_t i = nodes.size(); i-- > 0;)
+        {
+          Bundle& bundle = bundles[i];
+          bundle.gain    = (double) choice.gain[i] + (double) (FeatureTieWeight * featureAreas[i]);
+          bundle.members = {(int) i};
+          bundle.waiting = nodes[i].children;
+          while (!bundle.waiting.empty())
+          {
+            const auto best = std::max_element(bundle.waiting.begin(), bundle.waiting.end(), lower);
+            Bundle& child   = bundles[*best];
+            if (child.Mean() <= bundle.Mean())
+            {
+              break;
+            }
+
+            bundle.waiting.erase(best);
+            bundle.gain += child.gain;
+            bundle.members.insert(bundle.members.end(), child.members.begin(), child.members.end());
+            bundle.waiting.insert(bundle.waiting.end(), child.waiting.begin(), child.waiting.end());
+          }
+        }
+
+        using Entry = std::pair<double, int>;
+        std::priority_queue<Entry> open;
+        for (size_t i = 0; i < nodes.size(); ++i)
+        {
+          if (nodes[i].parent < 0)
+          {
+            open.push({bundles[i].Mean(), (int) i});
+          }
+        }
+
+        size_t taken = 0;
+        while (!open.empty() && taken < budget)
+        {
+          const Bundle& bundle = bundles[open.top().second];
+          open.pop();
+          for (size_t i = 0; i < bundle.members.size() && taken < budget; ++i, ++taken)
+          {
+            choice.kept[bundle.members[i]] = 1;
+          }
+          for (const int child : bundle.waiting)
+          {
+            open.push({bundles[child].Mean(), child});
+          }
+        }
+
+        return choice;
+      }
+    } // namespace
+
     bool AnalyzeProbeRefinement(const BakeScene& scene,
                                 const BakeRequest& request,
                                 const BakeResult& base,
-                                const ProbeRefineParams& params,
+                                const ProbeRefineParams& callerParams,
                                 ProbeRefineReport& report,
                                 String& error)
     {
-      const auto startTime           = std::chrono::steady_clock::now();
-      report                         = ProbeRefineReport {};
+      const auto startTime         = std::chrono::steady_clock::now();
+      report                       = ProbeRefineReport {};
+
+      // Light traces what Feature would place under a larger budget, then hands the real one out.
+      ProbeRefineParams params     = callerParams;
+      ProbeRefineParams planParams = callerParams;
+      size_t lightBudget           = 0;
+      if (callerParams.placement == RefinePlacement::Light)
+      {
+        lightBudget               = callerParams.maxAddedBricks;
+        params.placement          = RefinePlacement::Feature;
+        params.maxAddedBricks     = 0;
+        planParams.placement      = RefinePlacement::Feature;
+        planParams.maxAddedBricks = lightBudget * glm::max<size_t>(callerParams.lightCandidates, 1);
+      }
 
       const ProbeBrickPool& basePool = base.bricks;
       if (basePool.Empty() || basePool.indirection.size() != basePool.BrickCount())
@@ -1233,7 +1565,8 @@ namespace ToolKit
         {
           baseMins.push_back(unit.boxMin);
         }
-        featurePlan = BuildFeaturePlan(scene, request, transform, inverse, baseMins, basePool.boxMin, baseCell, params);
+        featurePlan =
+            BuildFeaturePlan(scene, request, transform, inverse, baseMins, basePool.boxMin, baseCell, planParams);
       }
 
       float cell = baseCell;
@@ -1653,6 +1986,62 @@ namespace ToolKit
         cell  = fineCell;
       }
       levelUnits.push_back(units);
+
+      if (lightBudget > 0 && report.addedBricks > lightBudget)
+      {
+        std::vector<float> featureAreas;
+        for (const ProbeRefinedRegion& region : report.regions)
+        {
+          featureAreas.push_back(region.featureArea);
+        }
+
+        const LightChoice choice =
+            ChooseByLight(scene, transform, basePool, levelUnits, featureAreas, baseBrickSize, lightBudget, params);
+        if (params.cancel != nullptr && params.cancel->load())
+        {
+          error = "The refinement was cancelled.";
+          return false;
+        }
+
+        // The regions, the output bricks and the units after the base all hold the bricks in one order.
+        std::vector<ProbeRefinedRegion> regions;
+        std::vector<KeptBrick> bricks;
+        size_t index = 0;
+        for (size_t level = 1; level < levelUnits.size(); ++level)
+        {
+          ProbeRefineLevel& stats = report.levels[level - 1];
+          stats.kept              = 0;
+          stats.featureArea       = 0.0f;
+          std::vector<Unit> chosen;
+          for (const Unit& unit : levelUnits[level])
+          {
+            const size_t brick = index++;
+            if (choice.kept[brick] == 0)
+            {
+              continue;
+            }
+
+            ProbeRefinedRegion region  = report.regions[brick];
+            region.wrongArea           = choice.gain[brick];
+            stats.wrongArea           += region.wrongArea;
+            stats.featureArea         += region.featureArea;
+            ++stats.kept;
+            regions.push_back(region);
+            chosen.push_back(unit);
+            if (params.output != nullptr)
+            {
+              bricks.push_back(keptBricks[brick]);
+            }
+          }
+          levelUnits[level] = std::move(chosen);
+        }
+
+        TK_LOG("Probe refine: the light in the air chose %zu of %zu traced bricks.", regions.size(), index);
+        report.regions       = std::move(regions);
+        report.addedBricks   = report.regions.size();
+        report.budgetReached = true;
+        keptBricks           = std::move(bricks);
+      }
 
       if (params.output != nullptr)
       {

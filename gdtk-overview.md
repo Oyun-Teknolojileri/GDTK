@@ -1271,12 +1271,19 @@ Base class for every loadable asset. Inherits Object. Has lifecycle: `Load()` (C
   a patch on a wall is found without knowing its coordinates; `--refine <levels>` runs the varying
   density refinement (`ProbeRefine.h`; finer bricks at a third of the spacing per level, stored in
   the pool behind a two level indirection, `.pbs` version 4) after a bake, the component's
-  `RefineLevels` does the same in the editor. Placement is by feature size by default
-  (`RefinePlacement::Feature`): before anything is traced the whole octree is built from the geometry,
+  `RefineLevels` does the same in the editor. The default placement, `RefinePlacement::Light`, takes the
+  children `RefinePlacement::Feature` finds and spends a budget on them by the light: `lightCandidates`
+  (4) times the budget is traced, the air a character stands in (0.5 / 1.2 / 1.8 above every upward face)
+  is read at each level and compared with the finest one around, and the bricks that take away the most
+  error each are kept, over the whole tree at once (`ChooseByLight`). Error counts by the contrast to the
+  power `lightSeverity` (2, `--refine-severity`), so a narrow doorway where a coarse cell sees none of its
+  probes and reads the street comes before a wide mild error. On Lucy's Battle scene at 12 MB it read 1.04
+  percent of that air wrong where `Feature` read 1.55. Without a budget the two are the same.
+  `Feature` places by feature size: before anything is traced the whole octree is built from the geometry,
   a child kept where its visible faces stand next to something thinner than the parent spacing - a
   solid (ray behind the face), a sheet (nothing or a front face behind a non ground face, a sheet laid
   on another surface within a child cell excepted), or a gap (ray in front) - over `minFeatureCells`
-  child cells (`--refine-feature`, default 1, the quality knob). A budget is spent over the whole tree
+  child cells (`--refine-feature`, default 1, the quality knob). Its own budget is spent over the whole tree
   at once by the feature area a brick buys along a path down, not coarse level first. Open ground and
   big solid faces stay coarse. On Lucy's Battle map (9 m base, three levels to 0.33 m, graded at
   character height against a 0.5 m bake of the middle 300 x 300 m) it read 0.64 percent of the air

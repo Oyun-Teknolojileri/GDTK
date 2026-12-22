@@ -1290,13 +1290,18 @@ namespace ToolKit
       printf(
           "                     Paths per probe the --refine verification traces. Default 128, 0 is as --samples.\n");
       printf("  --refine-split <n> Children per axis a brick splits into, 2 or 3. Default 3.\n");
-      printf("  --refine-placement feature|geometry|error\n");
-      printf("                     feature (default): keep the children next to a solid, sheet or gap\n");
+      printf("  --refine-placement light|feature|geometry|error\n");
+      printf("                     light (default): the bricks feature finds, a budget going to those that\n");
+      printf("                     correct the light most in the air a character stands in.\n");
+      printf("                     feature: keep the children next to a solid, sheet or gap\n");
       printf("                     thinner than the parent spacing, decided over the whole tree before\n");
       printf("                     anything is traced; a budget goes to the thinnest features first.\n");
       printf("                     geometry: keep every child a triangle reaches into, as Unity's APV\n");
       printf("                     places bricks. error: keep the children the level above reads wrong\n");
       printf("                     against a finer trace; the area / share / weight flags tune it.\n");
+      printf("  --refine-severity <p>\n");
+      printf("                     light placement: how much more a hard jump counts than a mild error.\n");
+      printf("                     Power of the contrast, default 2.\n");
       printf("  --refine-feature <cells>\n");
       printf("                     feature placement: face area, in child cells, next to such a feature\n");
       printf("                     that keeps a child. Default 1.\n");
@@ -1698,7 +1703,9 @@ namespace ToolKit
     String refineWrongFile;
     String listLevelsFile;
     bool refineOnlyOccluded                         = false;
-    LightProbeBake::RefinePlacement refinePlacement = LightProbeBake::RefinePlacement::Feature;
+    LightProbeBake::RefinePlacement refinePlacement = LightProbeBake::RefinePlacement::Light;
+    /** --refine-severity: lightSeverity, zero for the default. */
+    float refineSeverity                            = 0.0f;
     float refineArea                                = -1.0f;
     float refineFeatureCells                        = -1.0f;
     float refineShare                               = -1.0f;
@@ -1834,6 +1841,15 @@ namespace ToolKit
         }
         (flag == "--refine-area" ? refineArea : refineShare) = std::max(0.0f, (float) std::atof(value));
       }
+      else if (flag == "--refine-severity")
+      {
+        const char* value = next("--refine-severity");
+        if (value == nullptr)
+        {
+          return 1;
+        }
+        refineSeverity = (float) std::atof(value);
+      }
       else if (flag == "--refine-placement")
       {
         const char* value = next("--refine-placement");
@@ -1850,13 +1866,17 @@ namespace ToolKit
         {
           refinePlacement = LightProbeBake::RefinePlacement::Error;
         }
+        else if (placement == "light")
+        {
+          refinePlacement = LightProbeBake::RefinePlacement::Light;
+        }
         else if (placement == "feature")
         {
           refinePlacement = LightProbeBake::RefinePlacement::Feature;
         }
         else
         {
-          printf("--refine-placement takes geometry, error or feature.\n");
+          printf("--refine-placement takes light, feature, geometry or error.\n");
           return 1;
         }
       }
@@ -2781,6 +2801,10 @@ namespace ToolKit
       refineParams.split         = refineSplit;
       refineParams.onlyOccluded  = refineOnlyOccluded;
       refineParams.placement     = refinePlacement;
+      if (refineSeverity > 0.0f)
+      {
+        refineParams.lightSeverity = refineSeverity;
+      }
       if (refineFeatureCells >= 0.0f)
       {
         refineParams.minFeatureCells = refineFeatureCells;
