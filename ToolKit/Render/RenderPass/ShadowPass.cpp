@@ -66,6 +66,24 @@ namespace ToolKit
           return 1;
       }
     }
+
+    /**
+     * How far next to a texel the filters read a shadow map, in texels: the blur of the map, and what the lighting
+     * shader adds when it samples it.
+     */
+    float ShadowFilterReach()
+    {
+      // The widest pcf kernel, the jitter, the bilinear tap and the half texel a caster is rasterized short of its
+      // edge. See shadow.shader.
+      constexpr float samplingReach   = 4.0f;
+
+      // Every blur pass is a binomial kernel of its own, see Renderer::ApplyGaussianBlurToArrayLayerSlots.
+      const ShadowSettingsPtr shadows = GetEngineSettings().m_graphics->m_shadows;
+      const int kernelSize            = shadows->GetVSMBlurKernelSizeVal().GetValue<int>();
+      const int passCount             = shadows->GetVSMBlurTapCountVal().GetValue<int>();
+
+      return samplingReach + float((kernelSize - 1) * passCount) * 0.5f;
+    }
   } // namespace
 
   ShadowPass::ShadowPass() : Pass("ShadowPass")
@@ -715,8 +733,13 @@ namespace ToolKit
     m_uploadedSegment    = -1;
     m_keptJobs.clear();
     m_segmentStarts.assign(1, 0);
+    m_unseenCasterCount       = 0;
 
     ShadowSettingsPtr shadows = GetEngineSettings().m_graphics->m_shadows;
+
+    // The depth grid is taken once, by the first directional light that has a map.
+    const bool depthKnown     = m_params.visibleDepth.depth != nullptr;
+    bool depthTaken           = false;
 
     // The same lights, maps and order the render loop below walks; RenderShadowCasters takes the
     // views in the order they are recorded here.
@@ -743,10 +766,32 @@ namespace ToolKit
           DirectionalLight* dLight = static_cast<DirectionalLight*>(light);
           dLight->UpdateShadowFrustum(m_params.viewCamera, m_params.scene);
 
+          if (depthKnown && !depthTaken)
+          {
+            depthTaken = true;
+            m_receiverMask.SetVisibleDepth(m_params.visibleDepth,
+                                           m_params.viewCamera->GetViewMatrix(),
+                                           m_params.viewCamera->GetProjectionMatrix());
+          }
+
           const int cascadeCount = shadows->GetCascadeCountVal();
           for (int cascade = 0; cascade < cascadeCount; cascade++)
           {
-            CullShadowCasters(light, dLight->m_cascadeShadowCameras[cascade], dLight->m_cascadeCullCameras[cascade]);
+            const CameraPtr& shadowCamera = dLight->m_cascadeShadowCameras[cascade];
+            if (depthKnown)
+            {
+              const Vec2 range = DirectionalLight::GetCascadeViewRange(cascade);
+              m_receiverMask.Build(shadowCamera->GetProjectViewMatrix(),
+                                   shadowCamera->Direction(),
+                                   range.x,
+                                   range.y,
+                                   ShadowFilterReach() / light->m_shadowResolution);
+            }
+
+            CullShadowCasters(light,
+                              shadowCamera,
+                              dLight->m_cascadeCullCameras[cascade],
+                              depthKnown ? &m_receiverMask : nullptr);
           }
         }
         else if (light->GetLightType() == Light::LightType::Point)
@@ -767,6 +812,8 @@ namespace ToolKit
     }
 
     m_segmentStarts.push_back(m_frameInstanceCount);
+
+    Stats::AddStat(FrameStatType::DepthGridCulledShadowCaster, (uint64) m_unseenCasterCount);
 
     // The first segment goes up before the atlas pass opens, so no draw of this pass waits on it.
     if (GetEngineSettings().m_graphics->GetInstancedBatchingVal())
@@ -827,7 +874,10 @@ namespace ToolKit
     }
   }
 
-  void ShadowPass::CullShadowCasters(Light* light, CameraPtr shadowCamera, CameraPtr cullCamera)
+  void ShadowPass::CullShadowCasters(Light* light,
+                                     CameraPtr shadowCamera,
+                                     CameraPtr cullCamera,
+                                     const ShadowReceiverMask* receivers)
   {
     TK_PROFILE_FUNCTION();
 
@@ -977,6 +1027,13 @@ namespace ToolKit
           // A batch entirely inside the volume needs no per caster test.
           if (batchHit != IntersectResult::Inside && classify(jobs[jobIndex].BoundingBox) == IntersectResult::Outside)
           {
+            continue;
+          }
+
+          // A skinned caster always stays: its pose moves without the box following it.
+          if (receivers != nullptr && !skinnedPass && receivers->IsShadowUnseen(jobs[jobIndex].BoundingBox))
+          {
+            m_unseenCasterCount++;
             continue;
           }
 

@@ -603,7 +603,7 @@ slots, polled by `ConsumeDepthGridReads` in the next frame's `PreRender` - so th
 of waiting for it. Building it at the end of the frame rather than at the top of the next one starts the read a frame
 earlier: where the GPU keeps up, the grid a frame culls against is one frame old instead of two (see the measurements
 below); a GPU bound phone reads it two frames late either way, and neither point costs frame time. Two cullers read
-that grid, both through `IsOccludedByGrid`, which projects a world space box, takes the volume's nearest depth along
+that grid through `IsOccludedByGrid`, which projects a world space box, takes the volume's nearest depth along
 the view, and answers true only when every grid block inside the on-screen footprint holds a depth nearer than that
 point:
 
@@ -618,6 +618,10 @@ point:
   shader material (its vertices are wherever its own code puts them), the editor's grid entity, and anything
   with an invalid box. An entity that straddles an occluder edge survives on its own: the test needs every
   block it covers to be nearer, and the block holding its visible part is not.
+
+The third reader is the shadow pass, which asks another question: not whether a caster is hidden - one behind a wall
+can well throw its shadow into the picture - but whether its shadow falls where the picture shows anything. See
+`ShadowReceiverMask` in the shadow section.
 
 An orthographic camera is not culled at all (`OcclusionCullingEnabled`). The test reads distances out of the
 perspective division, and without one a volume in plain sight can read as hidden: in some orthographic views most of
@@ -999,6 +1003,21 @@ caster's vertex shader cost the directional depth pass 7-11 % even though no dra
 `defaultVertex.shader` has the same `Skinned` define for the forward pass: `ForwardRenderPass::ProgramFor`
 builds the `Skinned 0` variant for every job whose mesh is not skinned (32 VGPR, 48 instanced, instead of 80 on a
 Radeon 660M); its default `1` keeps the runtime check for every other user of the shader.
+
+With `OcclusionCulling` on, a directional map also leaves out the casters whose shadow nobody sees
+(`ShadowReceiverMask`; the stat is `DepthGridCulledShadowCaster`). A cascade covers its whole slice of the view, but
+in a street most of that slice is behind the walls. The depth grid bounds what the picture shows: along the rays
+through a block nothing is visible past the block's distance. The mask sweeps those ray bundles over the map, between
+the view distances that read the cascade (`DirectionalLight::GetCascadeViewRange`), and keeps for each of its 64 x 64
+cells how far from the light the visible space reaches. A caster is left out when, in every cell its box covers after
+it is grown by the reach of the blur and the pcf kernel, it starts behind that. It errs towards drawing: a bundle
+holds the empty space in front of the surface too, so a translucent surface or an object that has just moved there
+finds its shadows, and a block the grid knows nothing about counts as open. Casters close behind the visible surfaces
+stay as well (`DepthPerReach`), because the EVSM blur mixes their depth into the penumbras, and so do skinned ones.
+There is no streak: the mask is rebuilt from the warped grid every frame. In the city scene 28 to 58 % of the
+triangles are left and the picture stays the same; the exception found is a rim of up to 35 pixels in a 957 x 541
+frame with the sun at 15 degrees. The reference phone went from 70.3 to 65.9 ms a frame, for about 1.2 ms of CPU on
+its big core (0.5 ms on a desktop). Point and spot maps draw all their casters.
 
 `ShadowSettings::CastShadow` is the master switch, off by default in a project that does not need
 shadows. Off, `ShadowPass::PreRender` clears its light list and `ShadowPass::Render` returns before
@@ -3366,7 +3385,8 @@ When writing/editing any `.h`/`.cpp` in this repo:
 | Renderer | `ToolKit/Render/Renderer.h` |
 | Pass base | `ToolKit/Render/Pass.h` |
 | Forward scene path | `ToolKit/Render/ForwardSceneRenderPath.h` |
-| Depth grid reduction shader (light and mesh occlusion) | `Resources/Engine/Shaders/depthGridFrag.shader` |
+| Depth grid reduction shader (light, mesh and shadow caster culling) | `Resources/Engine/Shaders/depthGridFrag.shader` |
+| Shadow casters nobody sees the shadow of | `ToolKit/Render/ShadowReceiverMask.h` |
 | Game renderer | `ToolKit/Render/GameRenderer.h` |
 | Backend iface | `ToolKit/Render/IGraphicsBackend.h` |
 | GL backend | `ToolKit/Render/OpenGL/GLBackend.h` |

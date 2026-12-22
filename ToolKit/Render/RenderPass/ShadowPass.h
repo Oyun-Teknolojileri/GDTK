@@ -9,6 +9,7 @@
 
 #include "Pass.h"
 #include "ShadowAtlas.h"
+#include "ShadowReceiverMask.h"
 #include "Texture.h"
 
 #include <vector>
@@ -25,6 +26,11 @@ namespace ToolKit
     /** Set by the render path on the frames where an entity changed, because the casters it built
      *  against are then stale even though the scene version did not move. */
     bool castersDirty = false;
+
+    /** What the picture shows, in the view of viewCamera. Casters whose shadow nothing in it reads are left out of the
+     *  directional shadow maps. Empty when nothing is known, and then every caster is drawn. It points into the render
+     *  path, which sets it anew for every frame. */
+    DepthGridView visibleDepth;
   };
 
   /** Create shadow map buffers for all given lights. */
@@ -82,8 +88,14 @@ namespace ToolKit
      */
     void CullShadowViews();
 
-    /** Culls the casters of one shadow map and records them as the next view; see CullShadowViews. */
-    void CullShadowCasters(Light* light, CameraPtr shadowCamera, CameraPtr cullCamera);
+    /**
+     * Culls the casters of one shadow map and records them as the next view; see CullShadowViews.
+     * @param receivers is the part of the map the picture reads, null when that is not known.
+     */
+    void CullShadowCasters(Light* light,
+                           CameraPtr shadowCamera,
+                           CameraPtr cullCamera,
+                           const ShadowReceiverMask* receivers = nullptr);
 
     /** Points the shadow camera of a point light at one of its maps. */
     void SetPointShadowCamera(Light* light, int map, bool cube);
@@ -255,6 +267,12 @@ namespace ToolKit
     std::vector<ShadowView> m_shadowViews;
     int m_shadowViewCount = 0;
     int m_nextShadowView  = 0;
+
+    /** The part the picture reads of the cascade being culled. */
+    ShadowReceiverMask m_receiverMask;
+
+    /** Casters the mask left out of the frame's shadow maps. One that several maps leave out counts in each. */
+    int m_unseenCasterCount = 0;
 
     /** Job indices that survived the culling of each view, in the order their matrices were packed. */
     std::vector<int> m_keptJobs;

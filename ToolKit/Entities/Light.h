@@ -203,6 +203,12 @@ namespace ToolKit
 
     LightType GetLightType() const override { return LightType::Directional; }
 
+    /**
+     * The distances along the view axis between which a surface reads a cascade. With ShadowSettings::CascadeBlend on
+     * a cascade starts inside the one in front of it, where the shader already mixes it in.
+     */
+    static Vec2 GetCascadeViewRange(int cascade);
+
     const DirectionalLightCacheItem& GetCacheItem() override;
 
     void InvalidateCacheItem() override;

@@ -54,6 +54,8 @@ namespace ToolKit
     DepthGridCulledLight,
     /** Meshes the depth grid dropped this frame, which cost neither a draw nor a batch slot. */
     DepthGridCulledEntity,
+    /** Casters the depth grid kept out of the shadow maps, because nothing in the picture shows their shadow. */
+    DepthGridCulledShadowCaster,
     RenderPass,
     Count
   };

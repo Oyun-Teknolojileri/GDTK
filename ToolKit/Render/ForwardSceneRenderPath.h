@@ -125,6 +125,9 @@ namespace ToolKit
        *  make the asynchronous grid read land sooner than it would in a real frame. */
       bool auditCompare = true;
 
+      /** Whether the depth grid also keeps the casters nobody sees the shadow of out of the shadow maps. */
+      bool cullShadowCasters = true;
+
       /** Written by the audit, read by the probe. */
       OcclusionAuditResult lastAudit;
     };
@@ -337,23 +340,8 @@ namespace ToolKit
     /** Set when this frame's culling filled m_occlusionCandidates, so the audit never reads an older list. */
     bool m_occlusionCandidatesFresh = false;
 
-    /**
-     * Grid being tested by GridTest: depths in view space distance, row major, with an optional mask of the
-     * blocks that hold one, and the view it is in.
-     */
-    struct GridView
-    {
-      const float* depth   = nullptr;
-      const uint8* covered = nullptr; //!< Null when every block holds a depth.
-      int width            = 0;
-      int height           = 0;
-      Vec2 blocksOnScreen  = Vec2(0.0f); //!< See m_depthGridBlocksOnScreen.
-      Mat4 viewProj        = Mat4(1.0f);
-      float nearClip       = 0.1f;
-    };
-
     /** The grid test, on any grid. See IsOccludedByGrid. */
-    static GridVerdict GridTest(const GridView& grid, const Vec3& boxMin, const Vec3& boxMax, float nearestDepth);
+    static GridVerdict GridTest(const DepthGridView& grid, const Vec3& boxMin, const Vec3& boxMax, float nearestDepth);
 
     /** The nearest distance of a box from the camera along the view axis of @p view. */
     static float NearestBoxDepth(const BoundingBox& box, const Mat4& view);
@@ -463,7 +451,7 @@ namespace ToolKit
     }
 
     /** The warped grid in the form GridTest takes it. Holds no depths when there is none to test against. */
-    GridView WarpedGridView() const;
+    DepthGridView WarpedGridView() const;
 
     /** Drops the grid and every streak: whatever the grid proved about the last frame is now worthless. */
     void InvalidateDepthGrid();

@@ -427,6 +427,11 @@ namespace ToolKit
                  counters[(int) FrameStatType::DepthGridCulledLight],
                  statsOn,
                  "Local lights the depth grid proved hidden, with their shadow maps.");
+      CounterRow("Shadow casters culled",
+                 counters[(int) FrameStatType::DepthGridCulledShadowCaster],
+                 statsOn,
+                 "Casters left out of the directional shadow maps, because the depth grid proved that nothing in the\n"
+                 "picture shows their shadow. Counted once for every cascade.");
 
       SectionRow("Updates");
       CounterRow("Camera", counters[(int) FrameStatType::CameraUpdate], statsOn, "Camera data uploads.");

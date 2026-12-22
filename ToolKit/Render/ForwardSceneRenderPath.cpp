@@ -882,9 +882,9 @@ namespace ToolKit
     return true;
   }
 
-  ForwardSceneRenderPath::GridView ForwardSceneRenderPath::WarpedGridView() const
+  DepthGridView ForwardSceneRenderPath::WarpedGridView() const
   {
-    GridView grid;
+    DepthGridView grid;
 
     const size_t cells = size_t(m_depthGridWarpSize.x) * size_t(m_depthGridWarpSize.y);
     if (!m_depthGridValid || cells == 0 || m_depthGridWarped.size() != cells)
@@ -910,7 +910,7 @@ namespace ToolKit
     return GridTest(WarpedGridView(), boxMin, boxMax, nearestDepth) == GridVerdict::Hidden;
   }
 
-  ForwardSceneRenderPath::GridVerdict ForwardSceneRenderPath::GridTest(const GridView& grid,
+  ForwardSceneRenderPath::GridVerdict ForwardSceneRenderPath::GridTest(const DepthGridView& grid,
                                                                        const Vec3& boxMin,
                                                                        const Vec3& boxMax,
                                                                        float nearestDepth)
@@ -1582,7 +1582,7 @@ namespace ToolKit
       depth = decoder.Distance(depth);
     }
 
-    GridView grid;
+    DepthGridView grid;
     grid.depth          = m_auditDepth.data();
     grid.width          = gridW;
     grid.height         = gridH;
@@ -2146,6 +2146,11 @@ namespace ToolKit
     m_shadowPass->m_params.scene        = m_params.Scene;
     m_shadowPass->m_params.viewCamera   = m_params.Cam;
     m_shadowPass->m_params.lights       = lights;
+
+    // The light culling above has carried the depth grid into this view, unless there is none to carry. The shadow
+    // pass leaves the casters out whose shadow falls where the grid shows nothing.
+    const bool cullShadowCasters        = OcclusionDebug().cullShadowCasters && WarpedDepthGridReady();
+    m_shadowPass->m_params.visibleDepth = cullShadowCasters ? WarpedGridView() : DepthGridView();
 
     // The shadow pass keeps its caster jobs between frames, so it has to hear about the frames where
     // an entity changed without the scene version moving: when the cache rebuilt some ranges (a
