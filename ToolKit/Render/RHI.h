@@ -50,6 +50,12 @@ namespace ToolKit
 
     /** Update drawDataInc.shader MAX_SPOT_LIGHT_PER_OBJECT accordingly. */
     static constexpr uint MaxSpotLightPerObject          = 24;
+
+    /**
+     * Instances one draw can carry, see Renderer::RenderInstances. A longer run takes more draws.
+     * Update perDrawDataInc.shader PER_DRAW_MAX_INSTANCES accordingly.
+     */
+    static constexpr uint MaxInstancesPerDraw            = 20;
   };
 
   /** Reserved uniform buffer slot assignments for global engine UBOs.

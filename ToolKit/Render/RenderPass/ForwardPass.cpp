@@ -224,7 +224,7 @@ namespace ToolKit
     vert->SetDefine("Skinned", skinned ? "1" : "0");
     if (instanced)
     {
-      vert->SetDefine("INSTANCE_TABLE", "1");
+      vert->SetDefine("PER_DRAW_INSTANCES", "1");
     }
 
     // In a scene with point or spot lights the program this job does not need is built along with its own. The
@@ -240,7 +240,7 @@ namespace ToolKit
 
     if (instanced)
     {
-      vert->SetDefine("INSTANCE_TABLE", "0");
+      vert->SetDefine("PER_DRAW_INSTANCES", "0");
     }
     vert->SetDefine("Skinned", "1");
     frag->SetDefine("SSAO", "1");
@@ -410,122 +410,43 @@ namespace ToolKit
     // runs are long for the usual case of many objects of one type.
     const bool mayBatch  = GetEngineSettings().m_graphics->GetInstancedBatchingVal();
 
-    // Every draw the range produces, in the order the jobs are in. Batching is allowed to make a run of
-    // them cheaper, never to move them: the order decides which surface wins where two of them meet at the
-    // same depth, and the scene query that fills the job array does not promise the same order on two
-    // frames. Drawing the runs first and the leftover jobs afterwards reordered the frame, so a pair of
-    // surfaces at equal depth swapped winners whenever the order moved under it.
-    struct DrawRun
-    {
-      int begin          = 0; //!< First job, as an index into jobs.
-      int count          = 0; //!< 1 for a job that could not share a draw.
-      uint firstInstance = 0; //!< Row in the instance table, for a shared draw.
-    };
-
-    std::vector<DrawRun> draws;
-    uint instanceCount = 0;
+    // The range is drawn in the order it is in, a run through the instanced program and a lone job through the per
+    // object one. Batching is allowed to make a run cheaper, never to move it: the order decides which surface wins
+    // where two of them meet at the same depth, and the scene query that fills the job array does not promise the
+    // same order on two frames. Drawing the runs first and the leftover jobs afterwards reordered the frame, so a
+    // pair of surfaces at equal depth swapped winners whenever the order moved under it. Switching program instead
+    // of order is what keeps the frame identical to the one the per object path would have produced.
     for (int i = first; i < last;)
     {
-      int j = i + 1;
-      while (mayBatch && j < last && CanShareDraw(jobs[i], jobs[j]))
+      int runEnd = i + 1;
+      while (mayBatch && runEnd < last && CanShareDraw(jobs[i], jobs[runEnd]))
       {
-        j++;
+        runEnd++;
       }
 
-      const int count = j - i;
-      if (count > 1)
-      {
-        draws.push_back({i, count, instanceCount});
-        instanceCount += (uint) count;
-      }
-      else
-      {
-        draws.push_back({i, 1, 0u});
-      }
-      i = j;
-    }
-
-    // Pack every batched transform first, then upload once: the table is one texture for the
-    // whole pass, not one per run.
-
-    if (instanceCount > 0)
-    {
-      const int texelCount = instanceCount * InstanceTexelsPerItem;
-      const int rows       = glm::max(1, (texelCount + InstanceTexWidth - 1) / InstanceTexWidth);
-      m_instanceData.assign(size_t(rows) * size_t(InstanceTexWidth) * 4, 0.0f);
-
-      for (const DrawRun& draw : draws)
-      {
-        // Only a shared draw owns rows. A lone job is drawn per object and reads its transform from the
-        // per draw block, so packing it here would overwrite the first shared draw's row with it.
-        if (draw.count < 2)
-        {
-          continue;
-        }
-
-        for (int k = 0; k < draw.count; k++)
-        {
-          const Mat4& m       = jobs[draw.begin + k].WorldTransform;
-          const Mat4 normal   = glm::transpose(glm::inverse(m));
-          const uint instance = draw.firstInstance + (uint) k;
-          float* out          = m_instanceData.data() + size_t(instance) * InstanceTexelsPerItem * 4;
-
-          for (int c = 0; c < 4; c++)
-          {
-            out[c * 4 + 0]      = m[c].x;
-            out[c * 4 + 1]      = m[c].y;
-            out[c * 4 + 2]      = m[c].z;
-            out[c * 4 + 3]      = m[c].w;
-            out[16 + c * 4 + 0] = normal[c].x;
-            out[16 + c * 4 + 1] = normal[c].y;
-            out[16 + c * 4 + 2] = normal[c].z;
-            out[16 + c * 4 + 3] = normal[c].w;
-          }
-        }
-      }
-
-      if (m_instanceTable == nullptr || m_instanceTable->m_height != rows)
-      {
-        TextureSettings settings;
-        settings.Target         = GraphicTypes::Target2D;
-        settings.WarpS          = GraphicTypes::UVClampToEdge;
-        settings.WarpT          = GraphicTypes::UVClampToEdge;
-        settings.InternalFormat = GraphicTypes::FormatRGBA32F;
-        settings.Format         = GraphicTypes::FormatRGBA;
-        settings.Type           = GraphicTypes::TypeFloat;
-
-        m_instanceTable         = MakeNewPtr<DataTexture>(InstanceTexWidth, rows, settings, "ForwardInstanceTable");
-        m_instanceTable->Init(m_instanceData.data());
-      }
-      else
-      {
-        m_instanceTable->Map(m_instanceData.data());
-      }
-
-      renderer->SetInstanceData(m_instanceTable);
-    }
-
-    // The range is drawn in the order it is in, one draw per entry: a shared draw through the instanced
-    // program and the table, a lone job through the per object one. Switching program instead of order is
-    // what keeps the frame identical to the one the per object path would have produced.
-    for (const DrawRun& draw : draws)
-    {
-      if (draw.count > 1)
+      if (runEnd - i > 1)
       {
         // A run shares its probe volume and is never lightmapped (CanShareDraw), so its first job
         // picks the indirect light variant for all of it.
-        if (GpuProgramPtr instanced = ProgramFor(jobs[draw.begin], true))
+        if (GpuProgramPtr instanced = ProgramFor(jobs[i], true))
         {
+          m_runInstances.clear();
+          for (int k = i; k < runEnd; k++)
+          {
+            m_runInstances.emplace_back(jobs[k].WorldTransform);
+          }
+
           renderer->BindProgram(instanced);
-          renderer->RenderBatch(jobs[draw.begin], (uint) draw.count, draw.firstInstance);
+          renderer->RenderInstances(jobs[i], m_runInstances.data(), (uint) m_runInstances.size());
+          i = runEnd;
           continue;
         }
       }
 
       // A lone job, or a run whose instanced program failed to build: per object draws, in order.
-      for (int k = 0; k < draw.count; k++)
+      for (; i < runEnd; i++)
       {
-        RenderJob& job = jobs[draw.begin + k];
+        RenderJob& job = jobs[i];
         if (job.Material->IsShaderMaterial())
         {
           renderer->RenderWithProgramFromMaterial(job);
@@ -536,11 +457,6 @@ namespace ToolKit
           renderer->Render(job);
         }
       }
-    }
-
-    if (instanceCount > 0)
-    {
-      renderer->SetInstanceData(nullptr);
     }
   }
 

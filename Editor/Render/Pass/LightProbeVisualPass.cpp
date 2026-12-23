@@ -145,7 +145,7 @@ namespace ToolKit
       job.WorldTransform = Mat4(1.0f);
 
       renderer->BindProgramOfMaterial(m_material.get());
-      renderer->RenderBatch(job, m_pointCount, 0);
+      renderer->RenderBatch(job, m_pointCount);
     }
 
     void LightProbeVisualPass::PostRender() { Pass::PostRender(); }

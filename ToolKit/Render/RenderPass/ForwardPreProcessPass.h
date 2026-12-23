@@ -60,14 +60,11 @@ namespace ToolKit
      */
     void RenderBatches(RenderJobItr begin, RenderJobItr end, bool masked);
 
-    /** Instanced variant of the prepass program and the table its transforms live in. */
+    /** Instanced variant of the prepass program. */
     GpuProgramPtr m_instancedProgram = nullptr;
-    DataTexturePtr m_instanceTable    = nullptr;
-    std::vector<float> m_instanceData;
 
-    /** Must match INSTANCE_TEX_WIDTH and INSTANCE_TEXELS_PER_ITEM in instanceDataInc.shader. */
-    static constexpr int InstanceTexWidth      = 256;
-    static constexpr int InstanceTexelsPerItem = 8;
+    /** Model matrices of the run being drawn. A member to keep its memory from draw to draw. */
+    std::vector<InstanceRows> m_runInstances;
   };
 
   typedef std::shared_ptr<ForwardPreProcessPass> ForwardPreProcessPassPtr;

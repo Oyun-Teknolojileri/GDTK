@@ -403,13 +403,14 @@ namespace ToolKit
 
     // Fence the blocks the frame that ended wrote, then wait until the gpu is done with the set this
     // frame writes. Only a cpu more than PerDrawBufferSets frames ahead of the gpu waits here.
-    if (m_perDrawNext > 0)
+    if (m_perDrawPool.next > 0 || m_perDrawInstancePool.next > 0)
     {
       m_perDrawFences[m_perDrawSet] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     }
 
-    m_perDrawSet  = (m_perDrawSet + 1) % PerDrawBufferSets;
-    m_perDrawNext = 0;
+    m_perDrawSet               = (m_perDrawSet + 1) % PerDrawBufferSets;
+    m_perDrawPool.next         = 0;
+    m_perDrawInstancePool.next = 0;
 
     if (GLsync fence = (GLsync) m_perDrawFences[m_perDrawSet])
     {
@@ -703,23 +704,26 @@ namespace ToolKit
       return;
     }
 
-    // The size is what the draw reads of its program's block: the whole layout, its geometry head, or
-    // the head and the draw's instances. A buffer is shared by every kind of program, so it is always
-    // created at the whole layout.
-    assert(size <= sizeof(PerDrawUboLayout) && "Per draw block larger than PerDrawUboLayout.");
+    // The size is what the draw reads of its program's block: the whole layout or its geometry head, and
+    // the draw's instances. The programs of a pool differ in what they read, so its buffers are always
+    // created for the largest block among them.
+    const bool shadedInstances = size > sizeof(PerDrawUboLayout);
+    const size_t bufferSize    = sizeof(PerDrawUboLayout) + (shadedInstances ? MaxInstanceDataSize : 0);
+    assert(size <= bufferSize && "Per draw block larger than the buffers it is written to.");
 
-    std::vector<uint>& set = m_perDrawBuffers[m_perDrawSet];
-    if (m_perDrawNext == set.size())
+    PerDrawPool& pool      = shadedInstances ? m_perDrawInstancePool : m_perDrawPool;
+    std::vector<uint>& set = pool.buffers[m_perDrawSet];
+    if (pool.next == set.size())
     {
       GLuint buffer = 0;
       glGenBuffers(1, &buffer);
       glBindBuffer(GL_UNIFORM_BUFFER, buffer);
-      glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr) sizeof(PerDrawUboLayout), nullptr, GL_DYNAMIC_DRAW);
+      glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr) bufferSize, nullptr, GL_DYNAMIC_DRAW);
       set.push_back(buffer);
     }
 
     // Binding the slot also makes the buffer the generic GL_UNIFORM_BUFFER binding the upload writes.
-    const GLuint buffer = set[m_perDrawNext++];
+    const GLuint buffer = set[pool.next++];
     glBindBufferBase(GL_UNIFORM_BUFFER, (GLuint) ReservedUniformBufferSlots::PerDrawData, buffer);
     glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr) size, data);
   }
@@ -735,12 +739,15 @@ namespace ToolKit
       }
     }
 
-    for (std::vector<uint>& set : m_perDrawBuffers)
+    for (PerDrawPool* pool : {&m_perDrawPool, &m_perDrawInstancePool})
     {
-      if (!set.empty())
+      for (std::vector<uint>& set : pool->buffers)
       {
-        glDeleteBuffers((GLsizei) set.size(), set.data());
-        set.clear();
+        if (!set.empty())
+        {
+          glDeleteBuffers((GLsizei) set.size(), set.data());
+          set.clear();
+        }
       }
     }
   }
@@ -1333,13 +1340,13 @@ namespace ToolKit
         glUniformBlockBinding(pid, (GLuint) loc, b.slot);
 
 #ifndef NDEBUG
-        // The draws of this program upload m_perDrawDataSize bytes; a block that reads further
-        // would see what another draw left in the buffer.
+        // The draws of this program upload no more than this; a block that reads further would see
+        // what another draw left in the buffer.
         if (b.slot == (int) ReservedUniformBufferSlots::PerDrawData)
         {
           GLint blockSize = 0;
           glGetActiveUniformBlockiv(pid, (GLuint) loc, GL_UNIFORM_BLOCK_DATA_SIZE, &blockSize);
-          assert((size_t) blockSize <= program->m_perDrawDataSize && "PerDrawData block outgrows the upload.");
+          assert((size_t) blockSize <= program->GetPerDrawBlockSize() && "Per draw block outgrows the upload.");
         }
 #endif
 

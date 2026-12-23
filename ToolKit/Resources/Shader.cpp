@@ -375,6 +375,20 @@ namespace ToolKit
     return key;
   }
 
+  String Shader::GetDefine(const StringView name) const
+  {
+    for (const ShaderDefineIndex& selection : m_currentDefineValues)
+    {
+      const ShaderDefine& definition = m_defineArray[selection.define];
+      if (definition.define == name)
+      {
+        return definition.variants[selection.variant];
+      }
+    }
+
+    return String();
+  }
+
   void Shader::SetDefine(const StringView name, const StringView val)
   {
     // Sanity checks.

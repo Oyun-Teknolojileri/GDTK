@@ -97,41 +97,23 @@ namespace ToolKit
     m_shaders.push_back(vertex);
     m_shaders.push_back(fragment);
 
-    // A program that reads less than the whole PerDrawData block declares which part in both stages:
-    // PER_DRAW_GEOMETRY_ONLY ends the block after the geometry head, PER_DRAW_INSTANCES goes on with the
-    // matrices of the instances. Both stages have to agree: GL refuses to link two different blocks, but
-    // Vulkan would not, and a stage reading past the end would see another draw's data.
-    const auto bothDeclare = [&vertex, &fragment](const char* name) -> bool
-    {
-      const auto declares = [name](const ShaderPtr& shader) -> bool
-      {
-        if (shader == nullptr)
-        {
-          return false;
-        }
+    // PER_DRAW_GEOMETRY_ONLY ends the per draw block after the geometry head. Both stages have to agree: GL
+    // refuses to link two different blocks, but Vulkan would not, and a stage reading past the end would see
+    // another draw's data. PER_DRAW_INSTANCES is a matter of the vertex stage, which has a block name of its
+    // own for it.
+    const auto selects = [](const ShaderPtr& shader, const char* define) -> bool
+    { return shader != nullptr && shader->GetDefine(define) == "1"; };
 
-        const ShaderDefineArray& defines = shader->m_defineArray;
-        return std::any_of(defines.begin(),
-                           defines.end(),
-                           [name](const ShaderDefine& def) { return def.define == name; });
-      };
+    const bool vertexHeadOnly   = selects(vertex, "PER_DRAW_GEOMETRY_ONLY");
+    const bool fragmentHeadOnly = selects(fragment, "PER_DRAW_GEOMETRY_ONLY");
+    assert(vertexHeadOnly == fragmentHeadOnly && "PER_DRAW_GEOMETRY_ONLY must be declared by both stages.");
 
-      const bool inVertex   = declares(vertex);
-      const bool inFragment = declares(fragment);
-      assert(inVertex == inFragment && "A per draw block define must be declared by both stages.");
-
-      return inVertex && inFragment;
-    };
-
-    if (bothDeclare("PER_DRAW_INSTANCES"))
-    {
-      m_perDrawDataSize  = sizeof(PerDrawInstancesLayout);
-      m_perDrawInstances = true;
-    }
-    else if (bothDeclare("PER_DRAW_GEOMETRY_ONLY"))
+    if (vertexHeadOnly && fragmentHeadOnly)
     {
       m_perDrawDataSize = sizeof(PerDrawGeometryLayout);
     }
+
+    m_perDrawInstances  = selects(vertex, "PER_DRAW_INSTANCES");
 
     // Aggregate resource declarations from all stages, deduplicated by (type, slot, name).
     auto mergeResources = [this](const ShaderPtr& shader)
@@ -187,6 +169,11 @@ namespace ToolKit
     {
       m_backend->DestroyGpuProgram(this);
     }
+  }
+
+  size_t GpuProgram::GetPerDrawBlockSize() const
+  {
+    return m_perDrawDataSize + (m_perDrawInstances ? MaxInstanceDataSize : 0);
   }
 
   /**

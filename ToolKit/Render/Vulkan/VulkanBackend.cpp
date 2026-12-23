@@ -3335,7 +3335,7 @@ namespace ToolKit
     data->vert                      = vertSm->module;
     data->frag                      = fragSm->module;
     data->resources                 = program->m_resources;
-    data->perDrawBlockSize          = program->m_perDrawDataSize;
+    data->perDrawBlockSize          = program->GetPerDrawBlockSize();
 
     // Every program references the shared kitchen-sink descriptor set layout. Unused bindings
     // are simply not written. Per-draw data routes through the dynamic UBO, not push constants.

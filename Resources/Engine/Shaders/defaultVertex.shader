@@ -5,8 +5,8 @@
     <include name = "materialCacheInc.shader" />
     <include name = "drawDataInc.shader" />
     <include name = "perDrawDataInc.shader" />
-    <include name = "instanceDataInc.shader" />
-    <define name = "INSTANCE_TABLE" val = "0,1" />
+    <include name = "instanceRowsInc.shader" />
+    <define name = "PER_DRAW_INSTANCES" val = "0,1" />
     <define name = "Skinned" val = "1,0" />
 	<source>
 	<!--
@@ -60,7 +60,7 @@
 	  // World-space normal / TBN. The normal is resolved on both paths: an out that is never written
 	  // is undefined to the spec, and the branch that samples the normal map used to leave this one
 	  // alone, because the map supplied the normal the fragment shader used.
-	  mat3 normalMatrix = mat3(INSTANCE_NORMAL_MATRIX);
+	  mat3 normalMatrix = InstanceNormalMatrix();
 
 	  vec3 wN       = normalize(normalMatrix * N);
 	  v_worldNormal = wN;
@@ -73,7 +73,7 @@
 			v_worldBitangent = cross(wN, wT) * bitangentSign;
 		}
 
-      vec4 worldPos = INSTANCE_MODEL_MATRIX * localPos;
+      vec4 worldPos = InstanceWorldPosition(localPos);
       v_worldPos = worldPos.xyz;
       v_viewDepth = (camera.view * worldPos).z;
       v_texture = vTexture;

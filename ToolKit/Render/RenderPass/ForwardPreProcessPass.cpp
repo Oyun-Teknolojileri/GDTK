@@ -122,9 +122,9 @@ namespace ToolKit
     // Instanced variant of the same program. The define is flipped on the shared shader only for
     // the duration of the program build, then put back for everyone else, which is the same
     // pattern the forward pass uses.
-    vert->SetDefine("INSTANCE_TABLE", "1");
+    vert->SetDefine("PER_DRAW_INSTANCES", "1");
     m_instancedProgram = gpuProgramManager->CreateProgram(vert, frag);
-    vert->SetDefine("INSTANCE_TABLE", "0");
+    vert->SetDefine("PER_DRAW_INSTANCES", "0");
 
     renderer->SetPassState(m_passState);
     renderer->BindProgram(m_program);
@@ -151,9 +151,9 @@ namespace ToolKit
     // the masked range draws through both programs, and the one built above carries DrawAlphaMasked = 0.
     // Batched with that, a masked mesh fills the holes its mask cuts and writes the depth of alpha it does
     // not have.
-    vert->SetDefine("INSTANCE_TABLE", "1");
+    vert->SetDefine("PER_DRAW_INSTANCES", "1");
     m_instancedProgram = gpuProgramManager->CreateProgram(vert, frag);
-    vert->SetDefine("INSTANCE_TABLE", "0");
+    vert->SetDefine("PER_DRAW_INSTANCES", "0");
 
     renderer->BindProgram(m_program);
 
@@ -213,105 +213,33 @@ namespace ToolKit
         j++;
       }
 
-      if (j - i > 1)
-      {
-        runs.push_back({i, j - i});
-      }
+      runs.push_back({i, j - i});
       i = j;
     }
 
-    if (runs.empty())
-    {
-      for (int i = first; i < last; i++)
-      {
-        renderer->Render(jobs[i]);
-      }
-      return;
-    }
-
-    int instanceCount = 0;
+    // The shared draws first and then the jobs nothing could join, so the program changes once.
+    renderer->BindProgram(m_instancedProgram);
     for (const PreProcessRun& run : runs)
     {
-      instanceCount += run.count;
-    }
-
-    const int texelCount = instanceCount * InstanceTexelsPerItem;
-    const int rows       = glm::max(1, (texelCount + InstanceTexWidth - 1) / InstanceTexWidth);
-    m_instanceData.assign(size_t(rows) * size_t(InstanceTexWidth) * 4, 0.0f);
-
-    int instance = 0;
-    for (const PreProcessRun& run : runs)
-    {
-      for (int k = 0; k < run.count; k++)
+      if (run.count > 1)
       {
-        const Mat4& m     = jobs[run.begin + k].WorldTransform;
-        const Mat4 normal = glm::transpose(glm::inverse(m));
-        float* out        = m_instanceData.data() + size_t(instance) * InstanceTexelsPerItem * 4;
-
-        for (int c = 0; c < 4; c++)
+        m_runInstances.clear();
+        for (int k = 0; k < run.count; k++)
         {
-          out[c * 4 + 0]      = m[c].x;
-          out[c * 4 + 1]      = m[c].y;
-          out[c * 4 + 2]      = m[c].z;
-          out[c * 4 + 3]      = m[c].w;
-          out[16 + c * 4 + 0] = normal[c].x;
-          out[16 + c * 4 + 1] = normal[c].y;
-          out[16 + c * 4 + 2] = normal[c].z;
-          out[16 + c * 4 + 3] = normal[c].w;
+          m_runInstances.emplace_back(jobs[run.begin + k].WorldTransform);
         }
 
-        instance++;
+        renderer->RenderInstances(jobs[run.begin], m_runInstances.data(), (uint) run.count);
       }
     }
 
-    if (m_instanceTable == nullptr || m_instanceTable->m_height != rows)
-    {
-      TextureSettings settings;
-      settings.Target         = GraphicTypes::Target2D;
-      settings.WarpS          = GraphicTypes::UVClampToEdge;
-      settings.WarpT          = GraphicTypes::UVClampToEdge;
-      settings.InternalFormat = GraphicTypes::FormatRGBA32F;
-      settings.Format         = GraphicTypes::FormatRGBA;
-      settings.Type           = GraphicTypes::TypeFloat;
-
-      m_instanceTable = MakeNewPtr<DataTexture>(InstanceTexWidth, rows, settings, "PreProcessInstanceTable");
-      m_instanceTable->Init(m_instanceData.data());
-    }
-    else
-    {
-      m_instanceTable->Map(m_instanceData.data());
-    }
-
-    renderer->SetInstanceData(m_instanceTable);
-    renderer->BindProgram(m_instancedProgram);
-
-    int firstInstance = 0;
+    renderer->BindProgram(m_program);
     for (const PreProcessRun& run : runs)
     {
-      renderer->RenderBatch(jobs[run.begin], (uint) run.count, (uint) firstInstance);
-      firstInstance += run.count;
-    }
-
-    renderer->SetInstanceData(nullptr);
-
-    // Jobs that could not join a run are drawn per object, so the per object program has to be
-    // bound again: the instanced one would read a table that is no longer there.
-    renderer->BindProgram(m_program);
-
-    // Jobs that could not join a run still have to be drawn.
-    for (int i = first; i < last;)
-    {
-      int j = i + 1;
-      while (j < last && PreProcessCanShare(jobs[i], jobs[j], masked))
+      if (run.count == 1)
       {
-        j++;
+        renderer->Render(jobs[run.begin]);
       }
-
-      if (j - i == 1)
-      {
-        renderer->Render(jobs[i]);
-      }
-      i = j;
     }
   }
 

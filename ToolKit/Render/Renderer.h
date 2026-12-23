@@ -19,6 +19,7 @@
 #include "Types.h"
 #include "Viewport.h"
 
+#include <array>
 #include <unordered_map>
 
 namespace ToolKit
@@ -209,18 +210,12 @@ namespace ToolKit
   /**
    * Head of PerDrawUboLayout: the fields every program reads, depth only programs included. A program
    * whose shaders declare PER_DRAW_GEOMETRY_ONLY ends its PerDrawData block after these, and only
-   * this many bytes are uploaded for its draws (GpuProgram::m_perDrawDataSize). One that declares
-   * PER_DRAW_INSTANCES goes on with the matrices of its instances, see PerDrawInstancesLayout.
+   * this many bytes are uploaded for its draws (GpuProgram::m_perDrawDataSize).
    */
   struct PerDrawGeometryLayout
   {
     Mat4 model;
     Mat4 inverseTransposeModel;
-
-    /** .x = first instance in the instance table, .y = 1 when the draw is instanced.
-        The vertex shader then reads the model matrix of instance i from the instance
-        texture at (firstInstance + gl_InstanceID) instead of from this block. */
-    IVec4 instanceParams;
 
     Vec4 keyFrameData;
     Vec4 blendFrameData;
@@ -262,7 +257,13 @@ namespace ToolKit
     Vec4 lightmapParams;
   };
 
-  /** Model matrix of an instance as its upper three rows. The fourth row of an affine matrix is always 0 0 0 1. */
+  /**
+   * Model matrix of an instance as its upper three rows. The fourth row of an affine matrix is always 0 0 0 1.
+   *
+   * A program whose vertex stage declares PER_DRAW_INSTANCES finds the rows of its draw's instances right behind the
+   * fields it declares of the per draw block, be it PerDrawGeometryLayout or all of PerDrawUboLayout. A draw uploads
+   * the instances it has and no more.
+   */
   struct InstanceRows
   {
     InstanceRows() {}
@@ -279,28 +280,16 @@ namespace ToolKit
     Vec4 rows[RowCount];
   };
 
-  /**
-   * PerDrawData block of a program whose shaders declare PER_DRAW_INSTANCES, the shadow map programs: the geometry
-   * head and the model matrices of the draw's instances. A draw uploads the instances it has and no more.
-   */
-  struct PerDrawInstancesLayout
-  {
-    /**
-     * As many as fit into the room PerDrawUboLayout takes, because the backends keep one kind of buffer for both.
-     * Update PER_DRAW_MAX_INSTANCES in perDrawDataInc.shader accordingly.
-     */
-    static constexpr uint MaxInstances = 20;
-
-    PerDrawGeometryLayout geometry;
-    InstanceRows instances[MaxInstances];
-  };
+  /** Bytes the most instances a draw can carry add to its per draw block. */
+  constexpr size_t MaxInstanceDataSize = RHIConstants::MaxInstancesPerDraw * sizeof(InstanceRows);
 
   // std140 places every member of the GLSL block on a 16 byte line; the C++ mirror must not differ.
   static_assert(sizeof(PerDrawGeometryLayout) % 16 == 0, "PerDrawGeometryLayout must end on a vec4 boundary");
   static_assert(sizeof(PerDrawUboLayout) % 16 == 0, "PerDrawUboLayout must end on a vec4 boundary");
   static_assert(sizeof(InstanceRows) == InstanceRows::RowCount * 16, "InstanceRows must be three vec4");
-  static_assert(sizeof(PerDrawInstancesLayout) <= sizeof(PerDrawUboLayout),
-                "The instances must fit into the buffer the backends keep for PerDrawUboLayout");
+  // The shadow maps make most of the instanced draws. Theirs fit into the buffer any other draw gets.
+  static_assert(sizeof(PerDrawGeometryLayout) + MaxInstanceDataSize <= sizeof(PerDrawUboLayout),
+                "The geometry head and its instances must fit into the room of PerDrawUboLayout");
 
   typedef GpuBufferBase<PerDrawUboLayout> PerDrawUboBuffer;
 
@@ -424,7 +413,10 @@ namespace ToolKit
     const GlobalBufferInfo* FindGlobalBufferInfo(const char* blockName) const;
 
    private:
-    GlobalBufferInfo m_bufferTable[ReservedUniformBufferSlots::GlobalBufferCount];
+    /** Every global buffer has one block name, the per draw buffer has two. See perDrawDataInc.shader. */
+    static constexpr int BlockNameCount = ReservedUniformBufferSlots::GlobalBufferCount + 1;
+
+    GlobalBufferInfo m_bufferTable[BlockNameCount];
   };
 
   // Renderer
@@ -586,25 +578,19 @@ namespace ToolKit
     void Render(const struct RenderJob& job);
 
     /**
-     * Draws a batch of instances that share mesh, material and program, differing only in
-     * their model matrix.
-     *
-     * The per instance matrices come from the instance table set with SetInstanceData, at
-     * [firstInstance, firstInstance + instanceCount). Skinning is not handled here: skinned
-     * casters stay on the per object path.
+     * Draws the mesh of the job instanceCount times in one draw. The instances get no matrices of their own, a
+     * vertex shader that places them has to know them by their number. See RenderInstances for the ones that do.
      */
-    void RenderBatch(const struct RenderJob& job, uint instanceCount, uint firstInstance);
+    void RenderBatch(const struct RenderJob& job, uint instanceCount);
 
     /**
-     * Draws instances that share mesh, material and program with a program that takes their model matrices from
-     * the per draw block (PER_DRAW_INSTANCES). It makes a draw for every PerDrawInstancesLayout::MaxInstances.
+     * Draws instances that share mesh, material and program and differ only in their model matrix. The program must
+     * take the matrices from the per draw block (PER_DRAW_INSTANCES). It makes a draw for every
+     * RHIConstants::MaxInstancesPerDraw of them.
      * @param job supplies everything but the transform.
      * @param instances are the model matrices, one after the other.
      */
     void RenderInstances(const struct RenderJob& job, const InstanceRows* instances, uint instanceCount);
-
-    /** Per instance model matrices, read in the vertex stage by instanced shaders. */
-    void SetInstanceData(const TexturePtr& data);
 
     void Render(const RenderJobArray& jobs);
 
@@ -714,6 +700,12 @@ namespace ToolKit
     void FeedUniforms(const GpuProgramPtr& program, const RenderJob& job);
 
     /**
+     * Hands the per draw block that FeedUniforms filled to the backend, with the matrices of the draw's instances
+     * behind it if the program reads them.
+     */
+    void SubmitPerDrawData(const GpuProgramPtr& program);
+
+    /**
      * Scissors the draw to the job's clip box (RenderJob::clipEnabled) projected with the bound camera. Render
      * turns it off again right after the draw: a scissor left on also limits blits and resolves, which do not go
      * through a job.
@@ -792,18 +784,14 @@ namespace ToolKit
      * The owning pass must clear its entry when done. */
     std::unordered_map<String, TexturePtr> m_postPipelineTextures;
 
-    /** Instance table bound for a batched draw; see RenderBatch. */
-    TexturePtr m_instanceData            = nullptr;
-
-    /** .x = first instance of the current batch; 0 count means "not instanced". */
-    uint m_batchFirstInstance            = 0;
+    /** Instances of the draw RenderBatch or RenderInstances is making. */
     uint m_batchInstanceCount            = 1;
 
     /** Model matrices of the draw RenderInstances is making. Null for any other, which has the one of its job. */
     const InstanceRows* m_batchInstances = nullptr;
 
-    /** Per draw block of a PER_DRAW_INSTANCES program, put together here for the upload. */
-    PerDrawInstancesLayout m_perDrawInstances;
+    /** Per draw block of a PER_DRAW_INSTANCES program, put together here with its instances for the upload. */
+    std::array<ubyte, sizeof(PerDrawUboLayout) + MaxInstanceDataSize> m_instancedDrawData;
 
     /** One shot log that says the probe binding path ran, so a silent no-op is visible. */
     bool m_loggedProbeBinding = false;

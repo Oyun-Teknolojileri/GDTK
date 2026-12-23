@@ -175,15 +175,24 @@ namespace ToolKit
      * presents, or the gpu is idle) writes buffers the gpu still reads, and the driver copies the
      * upload aside instead of writing it.
      *
-     * Every buffer holds the whole PerDrawUboLayout. A depth only program uploads its geometry head
-     * alone, a shadow map program the head and the matrices of its instances; the rest of the buffer
-     * keeps whatever an earlier draw wrote and the draw never reads it.
+     * There are two sizes. PerDrawUboLayout is all most draws read; a depth only program uploads its
+     * geometry head alone, a shadow map draw the head and the matrices of its instances, and the rest of
+     * the buffer keeps whatever an earlier draw wrote, which the draw never reads. An instanced draw of a
+     * shading program has its matrices behind the whole layout. Few draws of a frame are of that kind, so
+     * they have a pool of their own instead of making every buffer larger.
      */
     static constexpr int PerDrawBufferSets = 3;
-    std::vector<uint> m_perDrawBuffers[PerDrawBufferSets];
+
+    struct PerDrawPool
+    {
+      std::vector<uint> buffers[PerDrawBufferSets];
+      size_t next = 0; //!< Buffer of the current set that the next draw takes.
+    };
+
+    PerDrawPool m_perDrawPool;
+    PerDrawPool m_perDrawInstancePool; //!< For blocks larger than PerDrawUboLayout.
     void* m_perDrawFences[PerDrawBufferSets] = {};
     int m_perDrawSet                         = 0;
-    size_t m_perDrawNext                     = 0;
 
     RenderState m_lastAppliedState;
     bool m_firstBind = true;

@@ -324,15 +324,15 @@ Two invariants hold that path together:
 
 **Precision is stated, not inherited.** GLSL ES defaults a sampler to `lowp`, and a `lowp` fetch does not
 return what the texture holds: it comes back rounded to about eleven bits, which is half float on a desktop
-driver. That is enough for albedo and not for anything else this engine samples - an instanced model matrix
-out of the instance table lands the object a fraction of a unit from its transform, two instances that stand
-close together round onto each other and fight for the depth, and the occlusion grid's depths come back
+driver. That is enough for albedo and not for anything else this engine samples - a matrix fetched from a
+texture lands the object a fraction of a unit from its transform (instanced draws read theirs that way once, and
+two instances that stood close together fought for the depth), and the occlusion grid's depths come back
 quantized to 1/2048 of the window range, which near the far plane is metres. `Shader::Load` therefore writes
 `precision highp sampler2D / sampler2DArray / samplerCube / sampler3D;` directly after the `#version` line, which is the
 one place that sees every shader whole - `HandleShaderIncludes` strips `precision` statements out of included
 files, so a default declared in an include would be lost, and one declared in a shader would not reach the
 samplers its includes declare. `precision highp int` matters for the same reason: a `lowp` int is only
-guaranteed to reach 2^9, and texel coordinates (an instance table row, a depth grid block index) go further. Half
+guaranteed to reach 2^9, and texel coordinates (a depth grid block index) go further. Half
 precision is where a mobile GPU actually pays, so lowering anything back to `lowp` / `mediump` is a
 measurement to make per fetch, not a default to inherit.
 
@@ -994,10 +994,7 @@ a depth draw reads nothing else from an opaque material, and skinned casters are
 Each frame `ShadowPass::CullShadowViews` culls the casters of every shadow map (each cascade, point
 light map and spot) before the atlas pass opens, in the order `RenderShadowMaps` draws them, and keeps
 the surviving matrices back to back (`m_keptInstances`). `RenderShadowCasters` then only draws the runs its
-view recorded, through `Renderer::RenderInstances`: the matrices travel in the per draw block of the draw
-(`PER_DRAW_INSTANCES`, 20 a draw, a longer run takes more draws) and not in the instance table the other
-passes read. A shadow map is nothing but vertices, and on a tile based GPU every one of them waited for the
-four texels of its matrix: 6 of the 8 ms the maps took on the reference phone.
+view recorded, through `Renderer::RenderInstances` (see 4.5).
 A view keeps four run lists (opaque, opaque skinned, masked, masked skinned), each drawn with its own
 variant of the depth shaders (`DrawAlphaMasked`, `Skinned`): the skinning path compiled into every
 caster's vertex shader cost the directional depth pass 7-11 % even though no draw took it.
@@ -1126,12 +1123,22 @@ Heavyweight class that drives the GPU. Key responsibilities:
   before the set is written again, so the upload always lands in an idle buffer. Orphaning one shared buffer with
   `glBufferData` per draw made the driver allocate storage on every draw. GL ES 3.0 / WebGL 2 core only; a persistent
   mapped ring (`glBufferStorage`) was measured and dropped for that reason. Vulkan copies the block into its per frame
-  dynamic offset ring. The layout opens with `PerDrawGeometryLayout` (model, inverse transpose, instance, skin / anim and
-  material data). A program whose two stages declare the `PER_DRAW_GEOMETRY_ONLY` define (the forward pre-process pair)
-  ends its block after that head, and `GpuProgram::m_perDrawDataSize` makes its draws fill and upload only those bytes.
-  The shadow depth programs declare `PER_DRAW_INSTANCES` instead: their block goes on with the model matrices of up to 20
-  instances, three rows each (`PerDrawInstancesLayout`), and a draw uploads the ones it has. Every other program takes the
-  whole layout.
+  dynamic offset ring. The layout opens with `PerDrawGeometryLayout` (model, inverse transpose, skin / anim and material
+  data). A program whose two stages declare the `PER_DRAW_GEOMETRY_ONLY` define (the shadow depth programs and the
+  forward pre-process pair) ends its block after that head, and `GpuProgram::m_perDrawDataSize` makes its draws fill and
+  upload only those bytes. Every other program takes the whole layout.
+- **Instanced draws** (`Renderer::RenderInstances`, used by the shadow maps, the forward pre-process and the forward
+  pass). The model matrices of a draw's instances, three rows each (`InstanceRows`), go up right behind what its program
+  declares of the per draw block, `RHIConstants::MaxInstancesPerDraw` (20) at most; a longer run takes more draws. Only
+  the vertex stage knows about them: it selects `PER_DRAW_INSTANCES` (always on in the shadow depth shaders, a variant of
+  `defaultVertex` and `forwardPreProcessVert`) and declares the block as `PerDrawInstanceData`, a second name for slot 2.
+  GL links no program whose stages declare one block in two ways, and a define in both stages would compile the forward
+  fragment shader twice. `instanceRowsInc.shader` holds the accessors for both variants. Its position is the same matrix
+  product as that of an object drawn alone, not three dot products: the forward pass tests its depth against the one the
+  prepass wrote, and an object can be an instance in one and alone in the other. GL has a second, larger pool for the
+  instanced draws that carry the whole layout. The matrices used to come from a texture, and on a tile based GPU every
+  vertex waited for its texels: 6 of the 8 ms of the shadow maps on the reference phone, and in a map whose shared draws
+  hold many vertices 3 of the 37 ms of the whole frame, 8 of 46 once the phone had slowed down.
 - **Timer queries** (`StartTimerQuery`/`EndTimerQuery`/`GetElapsedTime` for CPU/GPU profiling).
 
 #### Renderer global UBO layout

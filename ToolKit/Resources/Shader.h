@@ -95,6 +95,9 @@ namespace ToolKit
      */
     void SetDefine(const StringView name, const StringView val);
 
+    /** Value the define has in the current selection. Empty if the shader does not declare the define. */
+    String GetDefine(const StringView name) const;
+
     /**
      * The define combination the shader is selecting right now, in the "Define:Value|Define:Value"
      * form the variant map and the program cache are keyed by. Init seeds it with the first variant

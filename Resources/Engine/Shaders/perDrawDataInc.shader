@@ -2,6 +2,7 @@
 	<type name = "includeShader" />
 	<include name = "vulkanCompatInc.shader" />
 	<uniform slot = "2" name = "PerDrawData" />
+	<uniform slot = "2" name = "PerDrawInstanceData" />
 	<source>
 	<!--
 #ifndef PER_DRAW_DATA
@@ -76,27 +77,28 @@ struct MaterialDataLayout
 #define PER_DRAW_GEOMETRY_ONLY 0
 #endif
 
-// A program whose two stages declare PER_DRAW_INSTANCES (the shadow maps) finds the model matrices of
-// the draw's instances after the head, PerDrawInstancesLayout in Renderer.h, and nothing else. Its
-// vertex stage reads them through instanceRowsInc.shader.
+// The vertex stage of a program that draws instances declares PER_DRAW_INSTANCES and finds their model
+// matrices behind the block's last field, see instanceRowsInc.shader. The fragment stage does not know
+// about them. GL links no program whose stages declare one block in two ways, so the vertex stage has a
+// name of its own for it; both names stand for the one buffer of the draw. The alternative, declaring
+// the matrices in both stages, would compile the forward fragment shader a second time for them.
 #ifndef PER_DRAW_INSTANCES
 #define PER_DRAW_INSTANCES 0
 #endif
 
-// PerDrawInstancesLayout::MaxInstances and the rows of an InstanceRows.
+// RHIConstants::MaxInstancesPerDraw and the rows of an InstanceRows.
 #define PER_DRAW_MAX_INSTANCES 20
 #define PER_DRAW_ROWS_PER_INSTANCE 3
 
+#if PER_DRAW_INSTANCES
+TK_UBO_BINDING(2) uniform PerDrawInstanceData
+#else
 TK_UBO_BINDING(2) uniform PerDrawData
+#endif
 {
 	// Geometry head, read by every program.
 	mat4 _model;
 	mat4 _inverseTransposeModel;
-
-	// .x = first instance index in the instance texture, .y = 1 when the draw is instanced.
-	// Instanced vertex shaders read the model matrix of their own instance from there, so a
-	// batch of N objects becomes one draw call.
-	ivec4 _instanceParams;
 
 	vec4 _keyFrameData;
 	vec4 _blendFrameData;
@@ -105,9 +107,7 @@ TK_UBO_BINDING(2) uniform PerDrawData
 
 	MaterialDataLayout _materialData;
 
-#if PER_DRAW_INSTANCES
-	vec4 _instanceRows[PER_DRAW_MAX_INSTANCES * PER_DRAW_ROWS_PER_INSTANCE];
-#elif !PER_DRAW_GEOMETRY_ONLY
+#if !PER_DRAW_GEOMETRY_ONLY
 	mat4 _modelWithoutTranslate;
 	mat4 _iblRotation;
 	mat4 _iblSecondaryRotation;
@@ -124,6 +124,10 @@ TK_UBO_BINDING(2) uniform PerDrawData
 	// params .x = 1 when the draw is lightmapped, .y = intensity.
 	vec4 _lightmapScaleOffset;
 	vec4 _lightmapParams;
+#endif
+
+#if PER_DRAW_INSTANCES
+	vec4 _instanceRows[PER_DRAW_MAX_INSTANCES * PER_DRAW_ROWS_PER_INSTANCE];
 #endif
 } perDraw;
 

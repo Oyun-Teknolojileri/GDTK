@@ -399,16 +399,6 @@ namespace ToolKit
     SetMaterial(job.Material);
     SetDataTextures(job);
 
-    // Instance table for a batched draw. Only programs that declare the sampler get it, so
-    // the per object path is untouched.
-    if (m_instanceData != nullptr)
-    {
-      if (int slot = m_currentProgram->GetTextureSlot("s_instanceData"); slot != -1)
-      {
-        SetTexture((ubyte) slot, m_instanceData);
-      }
-    }
-
     // Apply post-pipeline explicit binding for utility passes. Must happen AFTER
     // SetMaterial / SetDataTextures so it can't be overwritten, but BEFORE Draw()
     // where FlushDescriptorState reads the state.
@@ -498,20 +488,20 @@ namespace ToolKit
     }
   }
 
-  void Renderer::RenderBatch(const RenderJob& job, uint instanceCount, uint firstInstance)
+  void Renderer::RenderBatch(const RenderJob& job, uint instanceCount)
   {
     TK_PROFILE_FUNCTION();
+
+    assert((m_currentProgram == nullptr || !m_currentProgram->m_perDrawInstances) &&
+           "The program reads a matrix for every instance, draw it with RenderInstances.");
 
     if (instanceCount == 0)
     {
       return;
     }
 
-    m_batchFirstInstance = firstInstance;
     m_batchInstanceCount = instanceCount;
 
-    // A batch of one is not an instanced draw. The passes fall back to a one element run whenever
-    // they cannot share, so counting those made the instancing switch look like it did nothing.
     if (instanceCount > 1)
     {
       Stats::IncrementStat(FrameStatType::InstancedBatch);
@@ -520,7 +510,6 @@ namespace ToolKit
 
     Render(job);
 
-    m_batchFirstInstance = 0;
     m_batchInstanceCount = 1;
   }
 
@@ -531,11 +520,14 @@ namespace ToolKit
     assert((m_currentProgram == nullptr || m_currentProgram->m_perDrawInstances) &&
            "The program does not read its instances from the per draw block.");
 
-    for (uint first = 0; first < instanceCount; first += PerDrawInstancesLayout::MaxInstances)
+    constexpr uint maxPerDraw = RHIConstants::MaxInstancesPerDraw;
+    for (uint first = 0; first < instanceCount; first += maxPerDraw)
     {
       m_batchInstances     = instances + first;
-      m_batchInstanceCount = glm::min(instanceCount - first, PerDrawInstancesLayout::MaxInstances);
+      m_batchInstanceCount = glm::min(instanceCount - first, maxPerDraw);
 
+      // A draw of one is not an instanced draw. The shadow maps make one for every caster that cannot share,
+      // so counting those made the instancing switch look like it did nothing.
       if (m_batchInstanceCount > 1)
       {
         Stats::IncrementStat(FrameStatType::InstancedBatch);
@@ -548,8 +540,6 @@ namespace ToolKit
     m_batchInstances     = nullptr;
     m_batchInstanceCount = 1;
   }
-
-  void Renderer::SetInstanceData(const TexturePtr& data) { m_instanceData = data; }
 
   void Renderer::RenderWithProgramFromMaterial(const RenderJobArray& jobs)
   {
@@ -1585,12 +1575,9 @@ namespace ToolKit
     static_assert(RHIConstants::MaxSpotLightPerObject == 24, "PerDrawUboLayout assumes 24 spot indices");
 
     PerDrawUboLayout& ubo           = m_globalGpuBuffers->perDrawBuffer.m_data;
-    PerDrawGeometryLayout& geometry = program->m_perDrawInstances ? m_perDrawInstances.geometry : ubo.geometry;
+    PerDrawGeometryLayout& geometry = ubo.geometry;
     geometry.model                  = m_model;
     geometry.inverseTransposeModel  = m_inverseTransposeModel;
-    // Instance base for a batched draw. A non instanced draw leaves the flag at zero and the
-    // shader takes the model matrix from this block.
-    geometry.instanceParams         = IVec4((int) m_batchFirstInstance, m_batchInstanceCount > 0 ? 1 : 0, 0, 0);
 
     // Animation / skinning
     Vec4 keyFrameData               = Vec4(0.0f);
@@ -1629,31 +1616,10 @@ namespace ToolKit
     geometry.animBlendFactorAndPad = Vec4(job.animData.animationBlendFactor, 0.0f, 0.0f, 0.0f);
     geometry.materialData          = job.Material->GetCacheItem().data;
 
-    // The block never goes through perDrawBuffer.Map: GL uploads it into a buffer of its own for this
-    // draw, Vulkan copies it into the per frame dynamic offset ring slot the descriptor set points at.
-    if (program->m_perDrawInstances)
-    {
-      uint instanceCount = 1;
-      if (m_batchInstances != nullptr)
-      {
-        instanceCount = m_batchInstanceCount;
-        std::memcpy(m_perDrawInstances.instances, m_batchInstances, instanceCount * sizeof(InstanceRows));
-      }
-      else
-      {
-        m_perDrawInstances.instances[0] = InstanceRows(m_model);
-      }
-
-      m_backend->SubmitPerDrawData(&m_perDrawInstances,
-                                   sizeof(PerDrawGeometryLayout) + instanceCount * sizeof(InstanceRows));
-      return;
-    }
-
     // A depth only program reads the geometry head alone, so neither the rest is filled nor sent.
-    const size_t dataSize = program->m_perDrawDataSize;
-    if (dataSize == sizeof(PerDrawGeometryLayout))
+    if (program->m_perDrawDataSize == sizeof(PerDrawGeometryLayout))
     {
-      m_backend->SubmitPerDrawData(&ubo, dataSize);
+      SubmitPerDrawData(program);
       return;
     }
 
@@ -1680,7 +1646,31 @@ namespace ToolKit
       ubo.lightmapParams      = Vec4(0.0f);
     }
 
-    m_backend->SubmitPerDrawData(&ubo, dataSize);
+    SubmitPerDrawData(program);
+  }
+
+  void Renderer::SubmitPerDrawData(const GpuProgramPtr& program)
+  {
+    // The block never goes through perDrawBuffer.Map: GL uploads it into a buffer of its own for this
+    // draw, Vulkan copies it into the per frame dynamic offset ring slot the descriptor set points at.
+    const PerDrawUboLayout& ubo = m_globalGpuBuffers->perDrawBuffer.m_data;
+    const size_t dataSize       = program->m_perDrawDataSize;
+    if (!program->m_perDrawInstances)
+    {
+      m_backend->SubmitPerDrawData(&ubo, dataSize);
+      return;
+    }
+
+    // The matrices go right behind what the program reads of the block. A draw that did not come through
+    // RenderInstances has one instance, the job itself.
+    const InstanceRows ownRows(m_model);
+    const bool ownInstance        = m_batchInstances == nullptr;
+    const InstanceRows* instances = ownInstance ? &ownRows : m_batchInstances;
+    const size_t instanceDataSize = (ownInstance ? 1 : m_batchInstanceCount) * sizeof(InstanceRows);
+
+    std::memcpy(m_instancedDrawData.data(), &ubo, dataSize);
+    std::memcpy(m_instancedDrawData.data() + dataSize, instances, instanceDataSize);
+    m_backend->SubmitPerDrawData(m_instancedDrawData.data(), dataSize + instanceDataSize);
   }
 
   TexturePtr Renderer::GetDefaultTexture(int slot)
@@ -2461,11 +2451,14 @@ namespace ToolKit
                         &directionalLightBuffer.m_shadowDataBuffer};
     m_bufferTable[5] = {"PointLightCache", ReservedUniformBufferSlots::PointLightCache, &pointLighBuffer.m_gpuBuffer};
     m_bufferTable[6] = {"SpotLightCache", ReservedUniformBufferSlots::SpotLightCache, &spotLightBuffer.m_gpuBuffer};
+
+    // The vertex stage of an instanced program declares the per draw block under this name.
+    m_bufferTable[7] = {"PerDrawInstanceData", ReservedUniformBufferSlots::PerDrawData, &perDrawBuffer.GetBuffer()};
   }
 
   const GlobalBufferInfo* GlobalGpuBuffers::FindGlobalBufferInfo(const char* blockName) const
   {
-    for (int i = 0; i < ReservedUniformBufferSlots::GlobalBufferCount; ++i)
+    for (int i = 0; i < BlockNameCount; ++i)
     {
       if (strcmp(blockName, m_bufferTable[i].name) == 0)
         return &m_bufferTable[i];

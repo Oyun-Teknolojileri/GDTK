@@ -143,7 +143,7 @@ namespace ToolKit
     /** Values of the IndirectLight define in defaultFragment.shader that ProgramFor() selects. */
     static constexpr int IndirectVariantCount   = 3;
 
-    /** Vertex variants ProgramFor() selects: per object, instanced (INSTANCE_TABLE), skinned. */
+    /** Vertex variants ProgramFor() selects: per object, instanced (PER_DRAW_INSTANCES), skinned. */
     static constexpr int VertexVariantCount     = 3;
 
     /** Values of the LocalLights define in lighting.shader: without and with point and spot lights. */
@@ -156,13 +156,8 @@ namespace ToolKit
      */
     GpuProgramPtr m_programs[VertexVariantCount][IndirectVariantCount][LocalLightVariantCount];
 
-    /** The table the instanced draws read their transforms from. */
-    DataTexturePtr m_instanceTable = nullptr;
-    std::vector<float> m_instanceData;
-
-    /** Must match INSTANCE_TEX_WIDTH and INSTANCE_TEXELS_PER_ITEM in instanceDataInc.shader. */
-    static constexpr int InstanceTexWidth      = 256;
-    static constexpr int InstanceTexelsPerItem = 8;
+    /** Model matrices of the run being drawn. A member to keep its memory from draw to draw. */
+    std::vector<InstanceRows> m_runInstances;
   };
 
   typedef std::shared_ptr<ForwardRenderPass> ForwardRenderPassPtr;
