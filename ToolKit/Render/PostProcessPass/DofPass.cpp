@@ -89,9 +89,9 @@ namespace ToolKit
     // Depth source - gbuffer normal+depth is MSAA when the scene runs MSAA, and our depth-sampling
     // shader is sampler2D (single-sample). Use the resolved twin in that case, matching SSAOPass.
     TexturePtr depthTex = m_params.DepthRt;
-    if (depthTex != nullptr && depthTex->IsMultiSampled())
+    if (TexturePtr resolved = depthTex != nullptr ? depthTex->GetResolvedTexture() : nullptr)
     {
-      depthTex = m_params.DepthRt->GetResolvedTexture();
+      depthTex = resolved;
     }
 
     // Make sure the quad pass has the right fragment shader + program bound before we ask

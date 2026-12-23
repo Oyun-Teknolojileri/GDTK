@@ -353,7 +353,13 @@ namespace ToolKit
 
     // CPU-side state   no backend calls here, all read later by FeedUniforms.
     SetTransforms(job.WorldTransform);
-    SetLights(job.lights);
+    // A program that reads the geometry head of the per draw block alone, a shadow map or the pre process pass, has no
+    // use for lights, environment or probes.
+    const bool geometryOnly = m_currentProgram->m_perDrawDataSize == sizeof(PerDrawGeometryLayout);
+    if (!geometryOnly)
+    {
+      SetLights(job.lights);
+    }
     m_model                 = job.WorldTransform;
 
     // Compose the draw-time rasterizer state: passive bits come from the per-pass state set via
@@ -397,7 +403,10 @@ namespace ToolKit
     // are independent of the program binding), so this order is safe for both backends.
     updateAndBindSkinningTextures();
     SetMaterial(job.Material);
-    SetDataTextures(job);
+    if (!geometryOnly)
+    {
+      SetDataTextures(job);
+    }
 
     // Apply post-pipeline explicit binding for utility passes. Must happen AFTER
     // SetMaterial / SetDataTextures so it can't be overwritten, but BEFORE Draw()

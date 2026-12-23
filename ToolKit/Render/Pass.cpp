@@ -24,6 +24,8 @@
 #include "ToolKit.h"
 #include "Viewport.h"
 
+#include <tuple>
+
 #include "DebugNew.h"
 
 namespace ToolKit
@@ -620,13 +622,29 @@ namespace ToolKit
 
   void RenderJobProcessor::SortByMaterial(RenderData& renderData)
   {
-    auto sortRangeFn = [](RenderJobItr begin, RenderJobItr end) -> void
+    // Behind the material comes what else keeps two jobs from sharing a draw, so equal jobs become neighbours. The
+    // entity settles the rest: the scene query promises no order, and two surfaces at the same depth would swap winners
+    // with it.
+    const auto jobLess = [](const RenderJob& a, const RenderJob& b) -> bool
     {
-      std::sort(begin,
-                end,
-                [](const RenderJob& a, const RenderJob& b) -> bool
-                { return a.Material->GetIdVal() < b.Material->GetIdVal(); });
+      if (a.Material != b.Material)
+      {
+        return a.Material->GetIdVal() < b.Material->GetIdVal();
+      }
+
+      const auto key = [](const RenderJob& job)
+      {
+        return std::tie(job.Mesh,
+                        job.requireCullFlip,
+                        job.EnvironmentVolume,
+                        job.SecondaryEnvironmentVolume,
+                        job.ProbeVolume,
+                        job.Entity);
+      };
+      return key(a) < key(b);
     };
+
+    auto sortRangeFn = [&jobLess](RenderJobItr begin, RenderJobItr end) -> void { std::sort(begin, end, jobLess); };
 
     RenderJobItr begin, end;
 

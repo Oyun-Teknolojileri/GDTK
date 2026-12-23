@@ -171,6 +171,26 @@ namespace ToolKit
     }
   }
 
+  void GpuProgram::ReleaseMaterialSampler(const char* samplerName)
+  {
+    const std::pair<const char*, int*> samplers[] = {
+        {"s_diffuseColor",      &m_materialSamplers.diffuse          },
+        {"s_emissiveColor",     &m_materialSamplers.emissive         },
+        {"s_metallicRoughness", &m_materialSamplers.metallicRoughness},
+        {"s_normalMap",         &m_materialSamplers.normal           },
+        {"s_brdfLut",           &m_materialSamplers.brdfLut          },
+        {"s_cubeMap",           &m_materialSamplers.cubeMap          }
+    };
+
+    for (const auto& [name, slot] : samplers)
+    {
+      if (strcmp(name, samplerName) == 0)
+      {
+        *slot = -1;
+      }
+    }
+  }
+
   size_t GpuProgram::GetPerDrawBlockSize() const
   {
     return m_perDrawDataSize + (m_perDrawInstances ? MaxInstanceDataSize : 0);

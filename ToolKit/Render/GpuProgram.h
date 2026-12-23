@@ -51,6 +51,9 @@ namespace ToolKit
       int cubeMap           = -1;
     } m_materialSamplers;
 
+    /** Forgets a material sampler the linked program turned out not to read, so no draw binds a texture for it. */
+    void ReleaseMaterialSampler(const char* samplerName);
+
     /** Name to slot, built once from m_resources. GetTextureSlot answers from here instead of
      *  walking the resource list and comparing strings on every call. */
     std::unordered_map<String, int> m_textureSlotsByName;

@@ -183,19 +183,7 @@ namespace ToolKit
   {
     TK_PROFILE_FUNCTION();
 
-    // The frame starts with a clean depth buffer. It has to be cleared here rather than by the composite
-    // pass at the end of the frame, which no longer clears the depth. Every pass of a frame assumes it
-    // starts from a clear buffer - the forward pass skips its own depth clear whenever a pre process pass
-    // exists, so a camera that moved would otherwise be testing this frame's geometry against last
-    // frame's - and the stencil comes along because the composite pass used to clear it in the same call.
-    // The occlusion grid of the depth this clear throws away was already reduced and its read started at the end
-    // of the frame that drew it (see below).
     m_frameIndex++;
-
-    if (m_params.MainFramebuffer != nullptr)
-    {
-      renderer->SetFramebuffer(m_params.MainFramebuffer, GraphicBitFields::DepthStencilBits);
-    }
 
     PreRender(renderer);
 
@@ -1796,6 +1784,21 @@ namespace ToolKit
       const bool shareDepth = !renderer->GetBackend()->UsesMultisampledRenderToTexture();
       m_forwardPreProcessPass->InitBuffers(settings.width, settings.height, settings.msaaCount, shareDepth);
     }
+
+    // Whoever draws into the frame first clears it, the sky or else the forward pass. A pre process pass that shares
+    // the frame's depth has cleared and filled it by then, and the frame tests against what it drew. The frame has no
+    // clear of its own ahead of that: to a tile based gpu it is one more pass, whose attachments are stored only to be
+    // loaded again by the next one.
+    const bool depthDrawn            = RequiresForwardPreProcessPass() && m_forwardPreProcessPass->SharesFrameDepth();
+    const GraphicBitFields clearBits = depthDrawn ? GraphicBitFields::ColorBits : GraphicBitFields::AllBits;
+    if (m_drawSky)
+    {
+      m_skyPass->m_params.clearBuffer = clearBits;
+    }
+    else
+    {
+      m_forwardRenderPass->m_params.clearBuffer = clearBits;
+    }
   }
 
   void ForwardSceneRenderPath::PostRender(Renderer* renderer)
@@ -2234,41 +2237,20 @@ namespace ToolKit
     bool forwardPreProcessExist                     = RequiresForwardPreProcessPass();
     m_forwardRenderPass->m_params.hasForwardPrePass = forwardPreProcessExist;
 
-    if (m_drawSky) // Sky pass will clear frame buffer.
-    {
-      if (forwardPreProcessExist) // We need to keep depth buffer for early Z pass.
-      {
-        m_skyPass->m_params.clearBuffer = GraphicBitFields::ColorBits;
-      }
-      else // Otherwise clear all.
-      {
-        m_skyPass->m_params.clearBuffer = GraphicBitFields::AllBits;
-      }
-    }
-    else // Forward pass will clear frame buffer.
-    {
-      if (forwardPreProcessExist)
-      {
-        m_forwardRenderPass->m_params.clearBuffer = GraphicBitFields::ColorBits;
-      }
-      else
-      {
-        m_forwardRenderPass->m_params.clearBuffer = GraphicBitFields::AllBits;
-      }
-    }
+    m_forwardPreProcessPass->m_params               = m_forwardRenderPass->m_params;
 
-    m_forwardPreProcessPass->m_params       = m_forwardRenderPass->m_params;
+    m_forwardPreProcessPass->m_writeRoughness       = pps->GetSSREnabledVal();
 
-    m_ssaoPass->m_params.GNormalDepthBuffer = m_forwardPreProcessPass->m_normalDepthRt;
-    m_ssaoPass->m_params.Cam                = m_params.Cam;
-    m_ssaoPass->m_params.Radius             = pps->GetSSAORadiusVal();
-    m_ssaoPass->m_params.spread             = pps->GetSSAOSpreadVal();
-    m_ssaoPass->m_params.Bias               = pps->GetSSAOBiasVal();
-    m_ssaoPass->m_params.KernelSize         = pps->GetSSAOKernelSizeVal().GetValue<int>();
+    m_ssaoPass->m_params.GNormalDepthBuffer         = m_forwardPreProcessPass->m_normalDepthRt;
+    m_ssaoPass->m_params.Cam                        = m_params.Cam;
+    m_ssaoPass->m_params.Radius                     = pps->GetSSAORadiusVal();
+    m_ssaoPass->m_params.spread                     = pps->GetSSAOSpreadVal();
+    m_ssaoPass->m_params.Bias                       = pps->GetSSAOBiasVal();
+    m_ssaoPass->m_params.KernelSize                 = pps->GetSSAOKernelSizeVal().GetValue<int>();
     // The occlusion pass derives its size from the target it reads, so this halves whatever that is:
     // half the frame with a half resolution target, a quarter of it when this is on as well. The setting
     // is the project's own quality choice and is not masked here.
-    m_ssaoPass->m_params.HalfResolution     = pps->GetSSAOHalfResolutionVal();
+    m_ssaoPass->m_params.HalfResolution             = pps->GetSSAOHalfResolutionVal();
 
     // The single sample target the color chain starts from: the frame the forward pass resolved, or the
     // frame itself when there is nothing to resolve. The post chain reads single sample textures, and an

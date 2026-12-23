@@ -1083,7 +1083,10 @@ namespace ToolKit
     if (m_settings.Target == GraphicTypes::Target2D)
     {
       int msaaScale = m_settings.msaaCount > MsaaSampleCount::x0 ? (int) m_settings.msaaCount : 1;
-      if (m_settings.msaaCount == MsaaSampleCount::x0)
+
+      // Samples in a renderbuffer are never read by a shader. A target the driver resolves by itself is a plain texture
+      // that is, and without its sampler state it asks for mipmaps it does not have and reads as zero.
+      if (m_settings.msaaCount == MsaaSampleCount::x0 || backend->UsesMultisampledRenderToTexture())
       {
         backend->ApplyTextureSettings(this);
       }

@@ -26,28 +26,37 @@ namespace ToolKit
 
   SSAOPass::SSAOPass() : Pass("SSAOPass")
   {
-    m_ssaoFramebuffer = MakeNewPtr<Framebuffer>("SSAOPassFB");
-    m_blurFramebuffer = MakeNewPtr<Framebuffer>("SSAOBlurFB");
-    m_rawSsaoRt       = MakeNewPtr<RenderTarget>("SSAORawRT");
-    m_ssaoTexture     = MakeNewPtr<RenderTarget>("SSAORT");
-    m_quadPass        = MakeNewPtr<FullQuadPass>();
-    m_blurPass        = MakeNewPtr<FullQuadPass>();
+    m_depthRt          = MakeNewPtr<RenderTarget>("SSAODepthRT");
+    m_depthFramebuffer = MakeNewPtr<Framebuffer>("SSAODepthFB");
+    m_depthPass        = MakeNewPtr<FullQuadPass>();
+    m_depthShader      = GetShaderManager()->Create<Shader>(ShaderPath("ssaoDepthFrag.shader", true));
 
-    m_ssaoShader      = GetShaderManager()->Create<Shader>(ShaderPath("ssaoCalcFrag.shader", true));
-    m_blurShader      = GetShaderManager()->Create<Shader>(ShaderPath("ssaoBlurFrag.shader", true));
+    m_ssaoFramebuffer  = MakeNewPtr<Framebuffer>("SSAOPassFB");
+    m_blurFramebuffer  = MakeNewPtr<Framebuffer>("SSAOBlurFB");
+    m_rawSsaoRt        = MakeNewPtr<RenderTarget>("SSAORawRT");
+    m_ssaoTexture      = MakeNewPtr<RenderTarget>("SSAORT");
+    m_quadPass         = MakeNewPtr<FullQuadPass>();
+    m_blurPass         = MakeNewPtr<FullQuadPass>();
+
+    m_ssaoShader       = GetShaderManager()->Create<Shader>(ShaderPath("ssaoCalcFrag.shader", true));
+    m_blurShader       = GetShaderManager()->Create<Shader>(ShaderPath("ssaoBlurFrag.shader", true));
   }
 
   SSAOPass::SSAOPass(const SSAOPassParams& params) : SSAOPass() { m_params = params; }
 
   SSAOPass::~SSAOPass()
   {
-    m_ssaoFramebuffer = nullptr;
-    m_blurFramebuffer = nullptr;
-    m_rawSsaoRt       = nullptr;
-    m_quadPass        = nullptr;
-    m_blurPass        = nullptr;
-    m_ssaoShader      = nullptr;
-    m_blurShader      = nullptr;
+    m_depthRt          = nullptr;
+    m_depthFramebuffer = nullptr;
+    m_depthPass        = nullptr;
+    m_depthShader      = nullptr;
+    m_ssaoFramebuffer  = nullptr;
+    m_blurFramebuffer  = nullptr;
+    m_rawSsaoRt        = nullptr;
+    m_quadPass         = nullptr;
+    m_blurPass         = nullptr;
+    m_ssaoShader       = nullptr;
+    m_blurShader       = nullptr;
   }
 
   void SSAOPass::Render()
@@ -58,9 +67,9 @@ namespace ToolKit
 
     // Use resolved texture if multisampled, otherwise use the original render target.
     TexturePtr normalDepthBuffer = m_params.GNormalDepthBuffer;
-    if (normalDepthBuffer->IsMultiSampled())
+    if (TexturePtr resolved = normalDepthBuffer->GetResolvedTexture())
     {
-      normalDepthBuffer = m_params.GNormalDepthBuffer->GetResolvedTexture();
+      normalDepthBuffer = resolved;
     }
 
     // The occlusion math reads one texel per sample: the normal in RG and the linear depth in B are
@@ -77,6 +86,14 @@ namespace ToolKit
     ndSettings.WarpT           = GraphicTypes::UVClampToEdge;
     normalDepthBuffer->ApplyTextureSettings(ndSettings);
 
+    PassRequirements depthReqs;
+    GatherRequirements(depthReqs);
+    depthReqs.fragmentShader                    = m_depthShader;
+    depthReqs.frameBuffer                       = m_depthFramebuffer;
+    depthReqs.clearBits                         = GraphicBitFields::None;
+    depthReqs.semanticTextures["s_normalDepth"] = normalDepthBuffer;
+    RunSubPass(m_depthPass, depthReqs);
+
     // Build calc + blur requirements. Each gets its own framebuffer, custom UBO, and
     // semantic-named texture. SSAO shader's s_normalDepth is bound BEFORE the program is
     // bound in the old code, which made the SetTexture("s_normalDepth", ...) call a
@@ -88,6 +105,7 @@ namespace ToolKit
     calcReqs.frameBuffer                       = m_ssaoFramebuffer;
     calcReqs.clearBits                         = GraphicBitFields::None;
     calcReqs.semanticTextures["s_normalDepth"] = normalDepthBuffer;
+    calcReqs.semanticTextures["s_linearDepth"] = m_depthRt;
     calcReqs.customUbos[7]                     = &m_calcPassDataBuffer.GetBuffer();
     m_calcPassDataBuffer.Invalidate();
     m_calcPassDataBuffer.Map();
@@ -99,7 +117,7 @@ namespace ToolKit
     blurReqs.frameBuffer                        = m_blurFramebuffer;
     blurReqs.clearBits                          = GraphicBitFields::None;
     blurReqs.semanticTextures["s_diffuseColor"] = m_rawSsaoRt;
-    blurReqs.semanticTextures["s_normalDepth"]  = normalDepthBuffer; // bilateral weights
+    blurReqs.semanticTextures["s_linearDepth"]  = m_depthRt; // bilateral weights
     blurReqs.customUbos[7]                      = &m_blurPassDataBuffer.GetBuffer();
     m_blurPassDataBuffer.Invalidate();
     m_blurPassDataBuffer.Map();
@@ -134,16 +152,18 @@ namespace ToolKit
     Pass::PreRender();
 
     // Use resolved texture if multisampled to get correct dimensions.
-    TexturePtr normalDepthBuffer = m_params.GNormalDepthBuffer->IsMultiSampled()
-                                       ? m_params.GNormalDepthBuffer->GetResolvedTexture()
-                                       : m_params.GNormalDepthBuffer;
+    TexturePtr normalDepthBuffer = m_params.GNormalDepthBuffer;
+    if (TexturePtr resolved = normalDepthBuffer->GetResolvedTexture())
+    {
+      normalDepthBuffer = resolved;
+    }
 
-    int fullWidth                = normalDepthBuffer->m_width;
-    int fullHeight               = normalDepthBuffer->m_height;
+    int fullWidth    = normalDepthBuffer->m_width;
+    int fullHeight   = normalDepthBuffer->m_height;
 
     // Optionally render SSAO at half resolution for performance.
-    int renderWidth              = m_params.HalfResolution ? glm::max(1, fullWidth / 2) : fullWidth;
-    int renderHeight             = m_params.HalfResolution ? glm::max(1, fullHeight / 2) : fullHeight;
+    int renderWidth  = m_params.HalfResolution ? glm::max(1, fullWidth / 2) : fullWidth;
+    int renderHeight = m_params.HalfResolution ? glm::max(1, fullHeight / 2) : fullHeight;
 
     // Clamp kernel size to valid values (8, 16 or 32).
     if (m_params.KernelSize <= 8)
@@ -190,6 +210,19 @@ namespace ToolKit
 
     m_blurFramebuffer->ReconstructIfNeeded({renderWidth, renderHeight, false, false});
     m_blurFramebuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_ssaoTexture);
+
+    TextureSettings depthSet = blurOutSet;
+    depthSet.InternalFormat  = GraphicTypes::FormatR16F;
+    depthSet.Type            = GraphicTypes::TypeFloat;
+    m_depthRt->Settings(depthSet);
+    m_depthRt->ReconstructIfNeeded(fullWidth, fullHeight);
+
+    m_depthFramebuffer->ReconstructIfNeeded({fullWidth, fullHeight, false, false});
+    m_depthFramebuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_depthRt);
+
+    m_depthPass->m_params.frameBuffer      = m_depthFramebuffer;
+    m_depthPass->m_params.clearFrameBuffer = GraphicBitFields::None;
+    m_depthPass->SetFragmentShader(m_depthShader, GetRenderer());
 
     // Set shader define for kernel size when it changes.
     if (m_params.KernelSize != m_currentKernelSize)

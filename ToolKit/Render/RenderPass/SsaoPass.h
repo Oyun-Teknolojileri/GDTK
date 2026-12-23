@@ -116,14 +116,23 @@ namespace ToolKit
    private:
     Vec3Array m_ssaoKernel;
 
-    FramebufferPtr m_ssaoFramebuffer = nullptr;
-    FramebufferPtr m_blurFramebuffer = nullptr;
-    RenderTargetPtr m_rawSsaoRt      = nullptr;
+    /**
+     * The linear depth of the pre process pass alone, which is all the search and the blur read per sample. As large as
+     * the pre process target whatever HalfResolution says, so both get the values they would find there.
+     */
+    RenderTargetPtr m_depthRt         = nullptr;
+    FramebufferPtr m_depthFramebuffer = nullptr;
+    FullQuadPassPtr m_depthPass       = nullptr;
+    ShaderPtr m_depthShader           = nullptr;
 
-    FullQuadPassPtr m_quadPass       = nullptr;
-    FullQuadPassPtr m_blurPass       = nullptr;
-    ShaderPtr m_ssaoShader           = nullptr;
-    ShaderPtr m_blurShader           = nullptr;
+    FramebufferPtr m_ssaoFramebuffer  = nullptr;
+    FramebufferPtr m_blurFramebuffer  = nullptr;
+    RenderTargetPtr m_rawSsaoRt       = nullptr;
+
+    FullQuadPassPtr m_quadPass        = nullptr;
+    FullQuadPassPtr m_blurPass        = nullptr;
+    ShaderPtr m_ssaoShader            = nullptr;
+    ShaderPtr m_blurShader            = nullptr;
 
     /** Slot-7 UBO for `ssaoCalcFrag.shader`. Lazy-init on first PreRender; data filled in
         PreRender, Map() called from Render right before m_quadPass renders so slot 7 has the

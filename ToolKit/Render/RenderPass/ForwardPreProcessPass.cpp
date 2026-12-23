@@ -68,9 +68,10 @@ namespace ToolKit
     const FramebufferSettings& mainSettings = m_params.FrameBuffer->GetSettings();
     const bool shareFrameDepth = shareDepth && width == mainSettings.width && height == mainSettings.height;
 
-    bool requiresReconstruct                = fbs.width != width || fbs.height != height ||
-                                               fbs.msaaCount != sampleCount ||
-                                               fbs.useDefaultDepth == shareFrameDepth;
+    m_sharesFrameDepth         = shareFrameDepth;
+
+    bool requiresReconstruct   = fbs.width != width || fbs.height != height || fbs.msaaCount != sampleCount ||
+                                 fbs.useDefaultDepth == shareFrameDepth;
 
     if (requiresReconstruct)
     {
@@ -106,141 +107,97 @@ namespace ToolKit
   {
     TK_PROFILE_FUNCTION();
 
-    // Currently transparent objects are not rendered to export screen space normals or linear depth
-    // we want SSAO and DOF to effect on opaque objects only renderLinearDepthAndNormalFn(m_params.TranslucentJobs);
-    RenderJobItr begin = m_params.renderData->GetForwardOpaqueBegin();
-    RenderJobItr end   = m_params.renderData->GetForwardAlphaMaskedBegin();
+    GetRenderer()->SetPassState(m_passState);
 
-    ShaderPtr frag     = m_linearMaterial->GetFragmentShaderVal();
-    frag->SetDefine("DrawAlphaMasked", "0");
-
-    ShaderPtr vert                       = m_linearMaterial->GetVertexShaderVal();
-    Renderer* renderer                   = GetRenderer();
-    GpuProgramManager* gpuProgramManager = renderer->GetGpuProgramManager();
-    m_program                            = gpuProgramManager->CreateProgram(vert, frag);
-
-    // Instanced variant of the same program. The define is flipped on the shared shader only for
-    // the duration of the program build, then put back for everyone else, which is the same
-    // pattern the forward pass uses.
-    vert->SetDefine("PER_DRAW_INSTANCES", "1");
-    m_instancedProgram = gpuProgramManager->CreateProgram(vert, frag);
-    vert->SetDefine("PER_DRAW_INSTANCES", "0");
-
-    renderer->SetPassState(m_passState);
-    renderer->BindProgram(m_program);
-
-    if (m_instancedProgram != nullptr)
-    {
-      RenderBatches(begin, end, false);
-    }
-    else
-    {
-      for (RenderJobItr job = begin; job != end; job++)
-      {
-        renderer->Render(*job);
-      }
-    }
-
-    begin = m_params.renderData->GetForwardAlphaMaskedBegin();
-    end   = m_params.renderData->GetForwardTranslucentBegin();
-    frag->SetDefine("DrawAlphaMasked", "1");
-
-    m_program = gpuProgramManager->CreateProgram(vert, frag);
-
-    // The instanced variant is rebuilt with the same define for the same reason the forward pass does it:
-    // the masked range draws through both programs, and the one built above carries DrawAlphaMasked = 0.
-    // Batched with that, a masked mesh fills the holes its mask cuts and writes the depth of alpha it does
-    // not have.
-    vert->SetDefine("PER_DRAW_INSTANCES", "1");
-    m_instancedProgram = gpuProgramManager->CreateProgram(vert, frag);
-    vert->SetDefine("PER_DRAW_INSTANCES", "0");
-
-    renderer->BindProgram(m_program);
-
-    if (m_instancedProgram != nullptr)
-    {
-      // Alpha masked jobs sample their own material, so they can only share a draw when the
-      // material matches too.
-      RenderBatches(begin, end, true);
-    }
-    else
-    {
-      for (RenderJobItr job = begin; job != end; job++)
-      {
-        renderer->Render(*job);
-      }
-    }
+    // Transparent objects are left out: ambient occlusion and depth of field are meant for opaque ones only.
+    RenderData* renderData = m_params.renderData;
+    RenderRange(renderData->GetForwardOpaqueBegin(), renderData->GetForwardAlphaMaskedBegin(), false);
+    RenderRange(renderData->GetForwardAlphaMaskedBegin(), renderData->GetForwardTranslucentBegin(), true);
   }
 
-  namespace
-  {
-    /** A prepass draw only needs the geometry, the transform and the cull side. */
-    bool PreProcessCanShare(const RenderJob& a, const RenderJob& b, bool masked)
-    {
-      if (a.Mesh != b.Mesh || a.requireCullFlip != b.requireCullFlip || a.Mesh->IsSkinned())
-      {
-        return false;
-      }
-
-      // An alpha masked job reads its alpha mask from the material, so the material has to match.
-      return !masked || a.Material == b.Material;
-    }
-
-    struct PreProcessRun
-    {
-      int begin = 0;
-      int count = 0;
-    };
-  } // namespace
-
-  void ForwardPreProcessPass::RenderBatches(RenderJobItr begin, RenderJobItr end, bool masked)
+  void ForwardPreProcessPass::RenderRange(RenderJobItr begin, RenderJobItr end, bool masked)
   {
     TK_PROFILE_FUNCTION();
 
-    Renderer* renderer   = GetRenderer();
     RenderJobArray& jobs = m_params.renderData->jobs;
-    const int first      = int(begin - jobs.begin());
-    const int last       = int(end - jobs.begin());
 
+    m_draws.clear();
+    for (RenderJobItr job = begin; job != end; job++)
+    {
+      PrepassDraw draw;
+      draw.skinned      = job->Mesh->IsSkinned();
+      draw.normalMapped = job->Material->GetCacheItem().NormalTextureInUse();
+      draw.mesh         = job->Mesh;
+      draw.material     = masked || draw.normalMapped || m_writeRoughness ? job->Material : nullptr;
+      draw.cullMode     = job->Material->cullMode;
+      draw.cullFlip     = job->requireCullFlip;
+      draw.job          = int(job - jobs.begin());
+      m_draws.push_back(draw);
+    }
+
+    std::sort(m_draws.begin(),
+              m_draws.end(),
+              [](const PrepassDraw& a, const PrepassDraw& b) -> bool
+              { return a.Key() == b.Key() ? a.job < b.job : a.Key() < b.Key(); });
+
+    for (auto& variants : m_programs)
+    {
+      for (GpuProgramPtr& program : variants)
+      {
+        program = nullptr;
+      }
+    }
+
+    Renderer* renderer  = GetRenderer();
     const bool mayBatch = GetEngineSettings().m_graphics->GetInstancedBatchingVal();
 
-    std::vector<PreProcessRun> runs;
-    for (int i = first; i < last;)
+    for (size_t first = 0; first < m_draws.size();)
     {
-      int j = i + 1;
-      while (mayBatch && j < last && PreProcessCanShare(jobs[i], jobs[j], masked))
+      const PrepassDraw& draw = m_draws[first];
+      const RenderJob& job    = jobs[draw.job];
+      renderer->BindProgram(ProgramFor(draw, masked));
+
+      // A skinned mesh reads the bones of its own draw, so it never shares one.
+      if (draw.skinned)
       {
-        j++;
+        renderer->Render(job);
+        first++;
+        continue;
       }
 
-      runs.push_back({i, j - i});
-      i = j;
-    }
-
-    // The shared draws first and then the jobs nothing could join, so the program changes once.
-    renderer->BindProgram(m_instancedProgram);
-    for (const PreProcessRun& run : runs)
-    {
-      if (run.count > 1)
+      m_runInstances.clear();
+      do
       {
-        m_runInstances.clear();
-        for (int k = 0; k < run.count; k++)
-        {
-          m_runInstances.emplace_back(jobs[run.begin + k].WorldTransform);
-        }
+        m_runInstances.emplace_back(jobs[m_draws[first].job].WorldTransform);
+        first++;
+      } while (mayBatch && first < m_draws.size() && m_draws[first].Key() == draw.Key());
 
-        renderer->RenderInstances(jobs[run.begin], m_runInstances.data(), (uint) run.count);
-      }
+      renderer->RenderInstances(job, m_runInstances.data(), (uint) m_runInstances.size());
     }
+  }
 
-    renderer->BindProgram(m_program);
-    for (const PreProcessRun& run : runs)
+  const GpuProgramPtr& ForwardPreProcessPass::ProgramFor(const PrepassDraw& draw, bool masked)
+  {
+    GpuProgramPtr& program = m_programs[draw.skinned ? 1 : 0][draw.normalMapped ? 1 : 0];
+    if (program == nullptr)
     {
-      if (run.count == 1)
-      {
-        renderer->Render(jobs[run.begin]);
-      }
+      // No other pass uses these two shaders, so the defines stay as the last program left them.
+      ShaderPtr vert      = m_linearMaterial->GetVertexShaderVal();
+      ShaderPtr frag      = m_linearMaterial->GetFragmentShaderVal();
+      const bool textured = masked || draw.normalMapped || m_writeRoughness;
+
+      vert->SetDefine("Skinned", draw.skinned ? "1" : "0");
+      vert->SetDefine("PER_DRAW_INSTANCES", draw.skinned ? "0" : "1");
+      vert->SetDefine("NormalMapped", draw.normalMapped ? "1" : "0");
+      vert->SetDefine("Textured", textured ? "1" : "0");
+      frag->SetDefine("NormalMapped", draw.normalMapped ? "1" : "0");
+      frag->SetDefine("DrawAlphaMasked", masked ? "1" : "0");
+      frag->SetDefine("Roughness", m_writeRoughness ? "1" : "0");
+
+      program = GetRenderer()->GetGpuProgramManager()->CreateProgram(vert, frag);
     }
+
+    return program;
   }
 
   void ForwardPreProcessPass::PreRender()
@@ -251,10 +208,13 @@ namespace ToolKit
 
     Renderer* renderer           = GetRenderer();
 
-    GraphicBitFields discardBits = GraphicBitFields::None;
-    if (m_framebuffer->IsMultiSampled())
+    // Nobody reads a depth buffer of this pass's own once it ends, nor samples that were resolved into another texture.
+    // Where the driver resolves the target itself, the target is that texture and has to stay.
+    const bool dropSamples       = m_framebuffer->IsMultiSampled() && !ResolvedByDriver();
+    GraphicBitFields discardBits = dropSamples ? GraphicBitFields::ColorBits : GraphicBitFields::None;
+    if (!m_sharesFrameDepth)
     {
-      discardBits = GraphicBitFields::ColorBits;
+      discardBits = dropSamples ? GraphicBitFields::AllBits : GraphicBitFields::DepthStencilBits;
     }
 
     renderer->SetFramebuffer(m_framebuffer, GraphicBitFields::AllBits, Vec4(0.0f), discardBits);
@@ -267,7 +227,8 @@ namespace ToolKit
 
     Pass::PostRender();
 
-    if (m_framebuffer->IsMultiSampled())
+    // Without a resolve the later passes sample the target itself, see Texture::GetResolvedTexture.
+    if (m_framebuffer->IsMultiSampled() && !ResolvedByDriver())
     {
       Renderer* renderer = GetRenderer();
       renderer->ResolveFramebuffer(m_framebuffer,
@@ -275,6 +236,11 @@ namespace ToolKit
                                    {(int) Framebuffer::Attachment::ColorAttachment0});
     }
     GetRenderer()->FinishPass();
+  }
+
+  bool ForwardPreProcessPass::ResolvedByDriver()
+  {
+    return GetRenderer()->GetBackend()->UsesMultisampledRenderToTexture();
   }
 
 } // namespace ToolKit

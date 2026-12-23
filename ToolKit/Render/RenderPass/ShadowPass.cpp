@@ -598,15 +598,22 @@ namespace ToolKit
     // Equal casters have to become neighbours for a batch to be a contiguous range. Sorting
     // happens inside each partition so the opaque / masked split SeperateRenderData made is
     // preserved.
-    const auto batchLess       = [](const RenderJob& a, const RenderJob& b) -> bool
+    //
+    // An opaque caster takes nothing from its material but the side it culls, so casters of one mesh share a batch
+    // whatever they are made of. A masked one samples its mask from the material.
+    const auto batchLess       = [](const RenderJob& a, const RenderJob& b, bool masked) -> bool
     {
       if (a.Mesh != b.Mesh)
       {
         return a.Mesh < b.Mesh;
       }
-      if (a.Material != b.Material)
+      if (masked && a.Material != b.Material)
       {
         return a.Material < b.Material;
+      }
+      if (a.Material->cullMode != b.Material->cullMode)
+      {
+        return a.Material->cullMode < b.Material->cullMode;
       }
       // A mirrored transform flips the winding, so it needs its own batch.
       if (a.requireCullFlip != b.requireCullFlip)
@@ -620,8 +627,12 @@ namespace ToolKit
       return a.Entity < b.Entity;
     };
 
-    std::sort(jobs.begin() + opaqueBegin, jobs.begin() + maskedBegin, batchLess);
-    std::sort(jobs.begin() + maskedBegin, jobs.begin() + translucentBegin, batchLess);
+    std::sort(jobs.begin() + opaqueBegin,
+              jobs.begin() + maskedBegin,
+              [&](const RenderJob& a, const RenderJob& b) -> bool { return batchLess(a, b, false); });
+    std::sort(jobs.begin() + maskedBegin,
+              jobs.begin() + translucentBegin,
+              [&](const RenderJob& a, const RenderJob& b) -> bool { return batchLess(a, b, true); });
 
     const bool mayBatch   = GetEngineSettings().m_graphics->GetInstancedBatchingVal();
 
@@ -631,14 +642,14 @@ namespace ToolKit
       while (i < end)
       {
         ShadowBatch batch;
-        batch.mesh     = jobs[i].Mesh;
-        batch.material = jobs[i].Material;
-        batch.masked   = masked;
-        batch.skinned  = jobs[i].Mesh->IsSkinned();
-        batch.firstJob = i;
-        batch.bbox     = jobs[i].BoundingBox;
+        batch.mesh              = jobs[i].Mesh;
+        batch.material          = jobs[i].Material;
+        batch.masked            = masked;
+        batch.skinned           = jobs[i].Mesh->IsSkinned();
+        batch.firstJob          = i;
+        batch.bbox              = jobs[i].BoundingBox;
 
-        int j          = i + 1;
+        int j                   = i + 1;
 
         // A skinned mesh carries its own skeleton, and an instanced draw applies one bone set to every
         // instance in it. Batching skinned casters therefore drew them with the pose of whichever one
@@ -650,7 +661,10 @@ namespace ToolKit
         // group is also the granularity the culling works at: a per caster batch is a per caster box,
         // and a caster that stands behind the shadow camera still casts (the shader pancakes it), so
         // culling it one at a time loses shadows that the coarser box keeps.
-        while (!batch.skinned && j < end && jobs[j].Mesh == batch.mesh && jobs[j].Material == batch.material &&
+        const auto sameMaterial = [&batch, masked](const Material* material) -> bool
+        { return masked ? material == batch.material : material->cullMode == batch.material->cullMode; };
+
+        while (!batch.skinned && j < end && jobs[j].Mesh == batch.mesh && sameMaterial(jobs[j].Material) &&
                jobs[j].requireCullFlip == jobs[i].requireCullFlip)
         {
           batch.bbox.min = glm::min(batch.bbox.min, jobs[j].BoundingBox.min);

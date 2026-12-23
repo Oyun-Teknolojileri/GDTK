@@ -4,6 +4,7 @@
 	<include name = "normalEncodingInc.shader" />
 	<include name = "ssaoCalcPassDataInc.shader" />
 	<texture slot = "1" name = "s_normalDepth" />
+	<texture slot = "2" name = "s_linearDepth" />
 	<define name = "KERNEL_SIZE" val = "16,8,32" />
 	<source>
 	<!--
@@ -17,6 +18,7 @@ in vec3 v_normal;
 in vec2 v_texture;
 
 TK_SAMPLER_BINDING(1) uniform sampler2D s_normalDepth; // packed normal (RG) + linear depth (B)
+TK_SAMPLER_BINDING(2) uniform sampler2D s_linearDepth; // linear depth alone, see ssaoDepthFrag.shader
 
 vec3 reconstructViewPos(vec2 uv, float linearDepth)
 {
@@ -32,6 +34,19 @@ vec3 reconstructViewPos(vec2 uv, float linearDepth)
 	vec3 viewDir = viewPos.xyz / viewPos.w;
 	// viewDir.z is negative in view space, linearDepth is positive
 	return viewDir * (linearDepth / -viewDir.z);
+}
+
+// A view space vector as the search needs it: xy over z is its place on screen, from the centre and in texture
+// coordinates, z its linear depth. Linear, so the tangent frame is projected once for all the samples.
+// clip.x = P00*x + P20*z, clip.y = P11*y + P21*z, clip.w = -z
+vec3 projectView(vec3 v)
+{
+	vec2 clip = vec2(ssaoCalc.projParams.x * v.x + ssaoCalc.projParams.z * v.z,
+	                 ssaoCalc.projParams.y * v.y + ssaoCalc.projParams.w * v.z);
+#ifdef VULKAN
+	clip.y = -clip.y; // The mirror of the flip in reconstructViewPos.
+#endif
+	return vec3(clip * 0.5, -v.z);
 }
 
 void main()
@@ -68,7 +83,6 @@ void main()
 	vec3 b = cross(normal, t);
 	vec3 tangent = t * cosA + b * sinA;
 	vec3 bitangent = -t * sinA + b * cosA;
-	mat3 TBN = mat3(tangent, bitangent, normal);
 
 	float radius = ssaoCalc.radiusBiasAndPad.x;
 	float bias = ssaoCalc.radiusBiasAndPad.y;
@@ -87,33 +101,24 @@ void main()
 	// depth-scaled bias: surfaces further away need more bias to avoid acne
 	float depthBias = bias * (1.0 + abs(fragPos.z) * 0.1);
 
+	vec3 center     = projectView(fragPos);
+	vec3 kernelX    = projectView(tangent) * radius;
+	vec3 kernelY    = projectView(bitangent) * radius;
+	vec3 kernelZ    = projectView(normal) * radius;
+	float invBias   = 1.0 / depthBias;
+
 	// iterate over the sample kernel and calculate occlusion factor
 	float occlusion = 0.0;
 	for(int i = 0; i < KERNEL_SIZE; ++i)
 	{
-		// get sample position
-		vec3 samplePos = TBN * ssaoCalc.samples[i].xyz; // from tangent to view-space
-		samplePos = fragPos + samplePos * radius;
+		vec3 dir      = ssaoCalc.samples[i].xyz;
+		vec3 position = center + kernelX * dir.x + kernelY * dir.y + kernelZ * dir.z;
+		float depth   = texture(s_linearDepth, position.xy / position.z + 0.5).r;
 
-		// project sample position to UV using precomputed projection params
-		// clip.x = P00*x + P20*z, clip.y = P11*y + P21*z, clip.w = -z
-		float invW = -1.0 / samplePos.z;
-		vec2 sampleUV = vec2(ssaoCalc.projParams.x * samplePos.x + ssaoCalc.projParams.z * samplePos.z,
-		                     ssaoCalc.projParams.y * samplePos.y + ssaoCalc.projParams.w * samplePos.z) * invW * 0.5 + 0.5;
-#ifdef VULKAN
-		// Mirror of the reconstruction flip: NDC.y → tex-space UV.y must invert to match the
-		// flipped v_texture used to sample s_normalDepth (top-of-screen geometry was rendered to
-		// memory v=0 under Vulkan's tex coord convention).
-		sampleUV.y = 1.0 - sampleUV.y;
-#endif
-
-		// get sample depth
-		float sampleDepth = -texture(s_normalDepth, sampleUV).b; // get linear depth and negate to match view space z
-
-		// range check & accumulate with smooth falloff instead of hard binary test
-		float rangeCheck = smoothstep(0.0, 1.0, radius / abs(fragPos.z - sampleDepth));
-		float diff = sampleDepth - samplePos.z;
-		occlusion += smoothstep(0.0, depthBias, diff) * rangeCheck;
+		// range check & accumulate, both with a smoothstep instead of a hard binary test
+		mediump float inRange = clamp(radius / abs(depth - linearDepth), 0.0, 1.0);
+		mediump float hidden  = clamp((position.z - depth) * invBias, 0.0, 1.0);
+		occlusion += hidden * hidden * (3.0 - 2.0 * hidden) * inRange * inRange * (3.0 - 2.0 * inRange);
 	}
 	occlusion = max(1.0 - (occlusion / float(KERNEL_SIZE)), 0.0);
 	fragColor = vec4(occlusion, 0.0, 0.0, 1.0);

@@ -3,7 +3,7 @@
 	<include name = "vulkanCompatInc.shader" />
 	<include name = "ssaoBlurPassDataInc.shader" />
 	<texture slot = "0" name = "s_diffuseColor" />
-	<texture slot = "2" name = "s_normalDepth" />
+	<texture slot = "2" name = "s_linearDepth" />
 	<source>
 	<!--
 
@@ -13,7 +13,7 @@ out vec4 fragColor;
 TK_LOC(2) in vec2 v_texture;
 
 TK_SAMPLER_BINDING(0) uniform sampler2D s_diffuseColor; // SSAO texture (must have bilinear filtering)
-TK_SAMPLER_BINDING(2) uniform sampler2D s_normalDepth;  // packed normal (RG) + linear depth (B)
+TK_SAMPLER_BINDING(2) uniform sampler2D s_linearDepth;  // linear depth alone, see ssaoDepthFrag.shader
 
 // How fast a tap stops counting as the same surface, per world unit of depth difference. The depth
 // in the buffer is in the scene's own units, so a quarter of a unit halves a tap's weight.
@@ -49,7 +49,7 @@ void main()
 	// over the same taps averages the hemisphere noise together with the depth edges it sits on, so
 	// the result reads as a soft blur that has to be kept small to stay honest; weighting by depth
 	// lets the kernel average harder across a surface without crossing onto the thing behind it.
-	float centerDepth = texture(s_normalDepth, uv).b;
+	float centerDepth = texture(s_linearDepth, uv).r;
 
 	float accumulated = 0.0;
 	float weightSum   = 0.0;
@@ -57,7 +57,7 @@ void main()
 	for (int i = 0; i < 9; ++i)
 	{
 		vec2 tapUv   = uv + texelSize * offsets[i];
-		float depth  = texture(s_normalDepth, tapUv).b;
+		float depth  = texture(s_linearDepth, tapUv).r;
 		float weight = weights[i] * exp2(-abs(depth - centerDepth) * DepthFalloff);
 
 		accumulated += texture(s_diffuseColor, tapUv).r * weight;

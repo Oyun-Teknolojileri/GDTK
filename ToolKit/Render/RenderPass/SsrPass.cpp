@@ -461,9 +461,9 @@ namespace ToolKit
     // The shader samples the g buffer with a sampler2D, so MSAA has to be resolved away first,
     // exactly like SSAOPass and DoFPass do.
     TexturePtr normalDepth = m_params.GNormalDepthBuffer;
-    if (normalDepth->IsMultiSampled())
+    if (TexturePtr resolved = normalDepth != nullptr ? normalDepth->GetResolvedTexture() : nullptr)
     {
-      normalDepth = m_params.GNormalDepthBuffer->GetResolvedTexture();
+      normalDepth = resolved;
     }
 
     // The sampler state the march needs, stated here rather than inherited. This target is a float render

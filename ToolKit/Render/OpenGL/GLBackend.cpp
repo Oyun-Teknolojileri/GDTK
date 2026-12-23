@@ -1330,6 +1330,10 @@ namespace ToolKit
         {
           glUniform1i(loc, b.slot);
         }
+        else
+        {
+          program->ReleaseMaterialSampler(b.name);
+        }
       }
       else // UniformBuffer
       {

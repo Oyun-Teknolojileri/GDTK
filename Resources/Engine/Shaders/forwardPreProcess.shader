@@ -5,6 +5,8 @@
 	<include name = "materialCacheInc.shader" />
 	<include name = "normalEncodingInc.shader" />
 	<define name = "DrawAlphaMasked" val="0,1" />
+	<define name = "NormalMapped" val="1,0" />
+	<define name = "Roughness" val="1,0" />
 	<texture slot = "0" name = "s_diffuseColor" />
 	<texture slot = "9" name = "s_normalMap" />
 	<texture slot = "10" name = "s_metallicRoughness" />
@@ -16,9 +18,14 @@
 
 	TK_LOC(0) in float v_linearDepth;
 	TK_LOC(1) in vec3 v_normal;
+	// The vertex stage writes these for a program that reads a texture (Textured there) or a normal map.
+#if NormalMapped || DrawAlphaMasked || Roughness
 	TK_LOC(2) in vec2 v_texture;
-	TK_LOC(3) in vec3 v_tangent; // Written only when the material has a normal map.
+#endif
+#if NormalMapped
+	TK_LOC(3) in vec3 v_tangent;
 	TK_LOC(4) in vec3 v_bitangent;
+#endif
 
 	layout (location = 0) out vec4 fragNormalDepth;
 
@@ -30,6 +37,7 @@ TK_SAMPLER_BINDING(10) uniform sampler2D s_metallicRoughness; // g: roughness, b
 	{
 		Material material = GetMaterial();
 	
+	#if DrawAlphaMasked
 		vec4 color;
 		if (material.diffuseTextureInUse > 0)
 		{
@@ -40,25 +48,20 @@ TK_SAMPLER_BINDING(10) uniform sampler2D s_metallicRoughness; // g: roughness, b
 			color = vec4(material.color, material.alpha);
 		}
 
-	#if DrawAlphaMasked
 		if (color.a <= material.alphaMaskThreshold)
 		{
 			discard;
 		}
 	#endif
 
-		vec3 normal;
-		if (material.normalMapInUse == 1)
-		{
-			normal = texture(s_normalMap, v_texture).xyz;
-			normal = normal * 2.0 - 1.0;
-			normal = mat3(v_tangent, v_bitangent, v_normal) * normal;
-			normal = normalize(normal);
-		}
-		else
-		{
-			normal = normalize(v_normal);
-		}
+	#if NormalMapped
+		vec3 normal = texture(s_normalMap, v_texture).xyz;
+		normal = normal * 2.0 - 1.0;
+		normal = mat3(v_tangent, v_bitangent, v_normal) * normal;
+		normal = normalize(normal);
+	#else
+		vec3 normal = normalize(v_normal);
+	#endif
 
 		vec2 encodedNormal = encodeNormal(normal);
 
@@ -71,11 +74,15 @@ TK_SAMPLER_BINDING(10) uniform sampler2D s_metallicRoughness; // g: roughness, b
 		// The renderer binds the texture by this sampler's name (GpuProgram resolves s_metallicRoughness), so
 		// declaring it is what makes the fetch possible; the branch keeps a material without the texture from
 		// reading whatever was bound last.
-		float roughness = material.roughness;
+		// Only the reflections read it, so the fetch is left out while they are off.
+		float roughness = 1.0;
+	#if Roughness
+		roughness = material.roughness;
 		if (material.metallicRoughnessTextureInUse == 1)
 		{
 			roughness *= texture(s_metallicRoughness, v_texture).g;
 		}
+	#endif
 
 		// .a carried a constant 1.0 before; SSR reads the per pixel roughness from it to decide how
 		// much of the screen space reflection it may take over from the environment / sky.

@@ -586,7 +586,27 @@ framebuffer that wrote it is unbound, so one depth attachment written by two fra
 twice, in an order the driver picks. On the Mali reference device (SM-G950F, MSAA on) the two resolves
 alternate and every other frame is lit as if the environment were a low resolution capture of the scene
 instead of the sky, over the whole picture - the g buffer keeps its own depth buffer instead
-(`ForwardPreProcessPass::InitBuffers` takes the decision). Nothing else about the frame changes.
+(`ForwardPreProcessPass::InitBuffers` takes the decision). Nothing else about the picture changes.
+
+Whether the depth is shared (`SharesFrameDepth`) also decides who clears it. The frame has no clear of its own at the
+start: whoever draws into it first, the sky or else the forward pass, clears color, depth and stencil, or only color
+when the pre process pass has already cleared and filled the shared depth. A depth of the pass's own is thrown away
+when it ends. On that same backend the driver has resolved the normal and depth target into its own texture, so SSAO,
+SSR and DoF sample the target itself and nothing is copied; elsewhere they get the resolved copy
+(`Texture::GetResolvedTexture`). To a tile based GPU every clear, load, store or copy more is a trip of the whole
+target through memory: together they were 2.9 of the 34.5 ms of a frame on the reference phone.
+
+#### The cost of ambient occlusion
+
+On that phone the larger half of SSAO was not the occlusion but the second drawing of the scene, so the pre process
+pass is kept lean. It orders its draws by mesh on its own (`ForwardPreProcessPass::RenderRange`), because the job list
+comes sorted by material, and looks at the material only where a draw reads it: a normal map, an alpha mask, or the
+roughness, which is written only while SSR is on. Its programs carry skinning and the tangent frame only for the
+draws that need them. `SSAOPass` starts by copying the linear depth into a target of its own (`ssaoDepthFrag.shader`,
+R16F, as large as the pre process target): the search and the blur read nothing else, up to 41 times a pixel, and one
+channel is a quarter of the packed texel. The copy is exact, so the result does not depend on it with either of the two
+half resolution options (`HalfResolutionForwardPreProcess` of the engine, `SSAOHalfResolution` of the scene; with both
+on the occlusion runs at a quarter of the frame's width and height).
 
 #### Depth grid occlusion culling (`OcclusionCulling` graphic setting, off by default)
 
@@ -727,9 +747,8 @@ Three invariants make this work and are easy to break:
   forward pass keeps its depth (`invalidateDepthBuffer` is off) on every frame that builds a grid, which is why that
   is decided before the passes run. The reduction runs
   inside `ForwardSceneRenderPath::Render`, before it returns, which keeps the editor out of it: its gizmo pass
-  clears depth for the overlays it draws afterwards. `Render` still clears depth + stencil at the top of the
-  frame, which keeps the forward pass's assumption intact (it skips its own depth clear when a pre process pass
-  exists).
+  clears depth for the overlays it draws afterwards. The next frame's first pass clears the depth, see "Depth
+  sharing between the pre process pass and the frame".
 - **The grid has to be the farthest depth per block**, which is what `depthGridFrag.shader` reduces. A
   single sample per block (a nearest blit) is optimistic: it can report a block as in front of a light while
   part of that block is beside or behind it, and a partly visible light then disappears.
@@ -1139,6 +1158,10 @@ Heavyweight class that drives the GPU. Key responsibilities:
   instanced draws that carry the whole layout. The matrices used to come from a texture, and on a tile based GPU every
   vertex waited for its texels: 6 of the 8 ms of the shadow maps on the reference phone, and in a map whose shared draws
   hold many vertices 3 of the 37 ms of the whole frame, 8 of 46 once the phone had slowed down.
+  Only neighbours share a draw, so each pass sorts for it: `SortByMaterial` puts the mesh and the volumes a job reads
+  behind the material, the pre-process and the opaque shadow casters sort by mesh and ignore the material (a caster
+  still keeps the side it culls). A geometry only program also skips the light, environment and probe work of a draw,
+  and in GL no material texture is bound for a sampler the linked program does not read.
 - **Timer queries** (`StartTimerQuery`/`EndTimerQuery`/`GetElapsedTime` for CPU/GPU profiling).
 
 #### Renderer global UBO layout

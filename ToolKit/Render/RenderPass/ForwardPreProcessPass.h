@@ -12,6 +12,8 @@
 #include "Pass.h"
 #include "Texture.h"
 
+#include <tuple>
+
 namespace ToolKit
 {
   /**
@@ -34,6 +36,9 @@ namespace ToolKit
      */
     void InitBuffers(int width, int height, MsaaSampleCount sampleCount, bool shareDepth);
 
+    /** Whether the pass draws into the frame's own depth, as InitBuffers decided. It has cleared that depth then. */
+    bool SharesFrameDepth() const { return m_sharesFrameDepth; }
+
     void Render() override;
     void PreRender() override;
     void PostRender() override;
@@ -50,18 +55,46 @@ namespace ToolKit
      *  with depth-write off cannot corrupt the prepass normal/depth output. */
     RenderState m_passState;
 
-   private:
-    /**
-     * Draws a run of jobs as instanced batches.
-     *
-     * This pass writes normals and linear depth only, so the material does not take part in the
-     * draw: for opaque jobs the batch key is just the mesh and the cull side, which is what lets
-     * a few hundred draws replace thousands.
-     */
-    void RenderBatches(RenderJobItr begin, RenderJobItr end, bool masked);
+    /** Write the per pixel roughness next to the depth. Only the screen space reflections read it. */
+    bool m_writeRoughness = false;
 
-    /** Instanced variant of the prepass program. */
-    GpuProgramPtr m_instancedProgram = nullptr;
+   private:
+    /** One object of the pass, with everything two of them have to agree on to share a draw. */
+    struct PrepassDraw
+    {
+      bool skinned             = false;
+      bool normalMapped        = false;
+      const Mesh* mesh         = nullptr;
+      const Material* material = nullptr; //!< Null when the draw reads nothing of it.
+      CullingType cullMode     = CullingType::Back;
+      bool cullFlip            = false;
+      int job                  = 0; //!< Index in the job array, which settles the order of equal draws.
+
+      /** The program first and then the mesh, which is what puts equal draws next to each other. */
+      auto Key() const { return std::tie(skinned, normalMapped, mesh, material, cullMode, cullFlip); }
+    };
+
+    /**
+     * Draws a range of jobs, equal ones together.
+     *
+     * The jobs come sorted by material, which scatters the objects of one mesh. This pass writes normals and depth,
+     * so it orders them by mesh on its own and looks at the material only where the draw reads it.
+     */
+    void RenderRange(RenderJobItr begin, RenderJobItr end, bool masked);
+
+    /** Whether the driver writes the resolved samples into the target's own texture. */
+    bool ResolvedByDriver();
+
+    /** The program that carries no more than the draw needs, built when the range first asks for it. */
+    const GpuProgramPtr& ProgramFor(const PrepassDraw& draw, bool masked);
+
+    /** Programs of the range being drawn, by skinned and normal mapped. */
+    GpuProgramPtr m_programs[2][2];
+
+    /** The range being drawn. A member to keep its memory from frame to frame. */
+    std::vector<PrepassDraw> m_draws;
+
+    bool m_sharesFrameDepth = false;
 
     /** Model matrices of the run being drawn. A member to keep its memory from draw to draw. */
     std::vector<InstanceRows> m_runInstances;
