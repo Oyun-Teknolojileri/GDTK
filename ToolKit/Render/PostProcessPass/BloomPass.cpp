@@ -253,6 +253,11 @@ namespace ToolKit
 
     RenderSubPass(m_compositePass);
 
+    if (!m_params.addToFrame)
+    {
+      return;
+    }
+
     // Add: the glow target over the frame, one bilinear tap per pixel. Additive, and the shader writes
     // an alpha of zero so the frame's own alpha is left to the host.
     m_addPass->m_material->SetDiffuseTextureVal(m_gatherRt);

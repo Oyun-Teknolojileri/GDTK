@@ -5,6 +5,7 @@
 	<include name = "drawDataInc.shader" />
 	<include name = "perDrawDataInc.shader" />
 	<include name = "probeGI.shader" />
+	<define name = "LocalVolumes" val="1,0" />
 	<texture slot = "7"  name = "s_skyIrradiance" viewType = "cube" />
 	<texture slot = "10" name = "s_brdfLut" />
 	<texture slot = "11" name = "s_skySpecular" viewType = "cube" />
@@ -15,6 +16,13 @@
 
 #ifndef IBL_SHADER
 #define IBL_SHADER
+
+// The forward pass builds this shader with LocalVolumes at 0 for a draw no local volume reaches. A tile based phone
+// pays for the code even where no pixel runs it: the matrices of the two volumes are read ahead of the shader and hold
+// its registers.
+#ifndef LocalVolumes
+	#define LocalVolumes 1
+#endif
 
 // Sky (global fallback) and the BRDF LUT. Slots 7 and 11 are the ones a local
 // volume's irradiance caches used to hold: a local volume no longer contributes
@@ -240,6 +248,7 @@ vec3 IBLPBR(vec3 normal, vec3 fragToEye, vec3 albedo, float metallic, float perc
 	// the specular half, the diffuse half is the ambient the probe volume replaces.
 	vec3 skySpecular = max(skyColor - skyDiffuse, vec3(0.0));
 
+#if LocalVolumes
 	VolumeAccum accum;
 	accum.color    = vec3(0.0);
 	accum.weight   = 0.0;
@@ -267,6 +276,10 @@ vec3 IBLPBR(vec3 normal, vec3 fragToEye, vec3 albedo, float metallic, float perc
 	float totalWeight = accum.weight + skyWeight;
 
 	return (accum.color + skySpecular * skyWeight) / max(totalWeight, 1e-5);
+#else
+	diffuseOut = skyDiffuse;
+	return skySpecular;
+#endif
 }
 
 #endif

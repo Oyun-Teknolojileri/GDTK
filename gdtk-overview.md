@@ -426,7 +426,10 @@ ForwardSceneRenderPath
 Inputs via `SceneRenderPathParams`: Scene, Camera, MainFramebuffer, grid, postProcessSettings, optional `overrideLights`.
 
 Pass order: shadow, forward pre process (g buffer, required by SSAO / DoF / SSR), SSAO, SSR, sky, forward,
-bloom, SSR color copy, DoF, gamma/tonemap/FXAA. Bloom runs before the copy on purpose: the next frame's
+bloom, SSR color copy, DoF, gamma/tonemap/FXAA. Where the driver resolves MSAA itself, `m_resolvedFramebuffer` draws into
+the frame's own texture and nothing is copied. With `CompositeAddsGlow` (set by `GameRenderer` when FXAA is off and there
+is no UI) and neither SSR nor DoF, bloom leaves its sum to the composite (`GetPendingGlow`), which saves a full screen
+blend. Bloom runs before the copy on purpose: the next frame's
 reflections read it, so the glow has to be in it or a reflected highlight comes back flat.
 
 `SsrPass` follows the FidelityFX SSSR / Denoiser Reflections arrangement, rewritten as fragment passes
@@ -1069,9 +1072,11 @@ from the rest of the shader. `ForwardRenderPass` therefore builds the fragment s
 `CascadeCount` (the shadow setting), `SingleDirectionalLight` (no loop over further directional lights) and
 `LocalLights` (0 leaves out the point and spot lights with their shadows, picked per job in `ProgramFor`). In a
 scene with point or spot lights both `LocalLights` programs are built together, so the game does not stop for a
-compile when a lamp first reaches an object. Every other user of the shader keeps the defaults, which are right
-for any set of lights. With the caster matrices above, the city scene went from 62.8 to 42.9 ms a frame on the
-reference phone, 6 of them the point and spot light code alone; about 8 ms of the shadows are left.
+compile when a lamp first reaches an object. `LocalVolumes` (`ibl.shader`) does the same for the reflection volumes: 0
+leaves their code out for a draw no volume reaches, and a scene with volumes gets both programs. Every other user of
+the shader keeps the defaults, which are right for any set of lights. With the caster matrices above, the city scene
+went from 62.8 to 42.9 ms a frame on the reference phone, 6 of them the point and spot light code alone; about 8 ms of
+the shadows are left.
 
 **Shadow atlas placement.** Local lights take slots from a fixed atlas layout (4 Half for cascades, 12
 Quarter and 16 Eighth for locals). The layout is ratio based (`ShadowAtlas`), so it follows the atlas size
@@ -1133,7 +1138,11 @@ Heavyweight class that drives the GPU. Key responsibilities:
 - **Per-draw UBO** (`Renderer::FeedUniforms` fills `PerDrawUboLayout` and hands it to `SubmitPerDrawData`, slot 2;
   `UpdateUniformBuffer` skips slot 2 on both backends). GL gives every draw of a frame a buffer of its own from a pool of
   three frame sets (`glBufferSubData` + `glBindBufferBase`), fences each set when its frame ends and waits on that fence
-  before the set is written again, so the upload always lands in an idle buffer. Orphaning one shared buffer with
+  before the set is written again, so the upload always lands in an idle buffer. Native GL ES keeps the sets and the
+  fences but writes the blocks one after the other into a ring of 4 MB buffers per set, through an unsynchronized
+  `glMapBufferRange` (`GLBackend::WriteToPerDrawRing`): a Mali driver makes a system call for every `glBufferSubData`,
+  7 ms of the main thread for 510 draws. WebGL 2 cannot map a buffer and stays with the pool, and so does desktop GL.
+  Orphaning one shared buffer with
   `glBufferData` per draw made the driver allocate storage on every draw. GL ES 3.0 / WebGL 2 core only; a persistent
   mapped ring (`glBufferStorage`) was measured and dropped for that reason. Vulkan copies the block into its per frame
   dynamic offset ring. The layout opens with `PerDrawGeometryLayout` (model, inverse transpose, skin / anim and material

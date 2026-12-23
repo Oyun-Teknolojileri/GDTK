@@ -186,11 +186,14 @@ namespace ToolKit
     // holes its mask cuts and wrote depth where it is transparent.
     for (auto& vertexVariant : m_programs)
     {
-      for (auto& indirectVariant : vertexVariant)
+      for (LocalVariants& indirectVariant : vertexVariant)
       {
-        for (GpuProgramPtr& program : indirectVariant)
+        for (auto& lightVariant : indirectVariant)
         {
-          program = nullptr;
+          for (GpuProgramPtr& program : lightVariant)
+          {
+            program = nullptr;
+          }
         }
       }
     }
@@ -205,8 +208,11 @@ namespace ToolKit
     const int indirect           = IndirectLightOf(job, m_probeGIDensity == 1);
     const int localLights        = HasLocalLight(job) ? 1 : 0;
 
-    GpuProgramPtr* programs      = m_programs[vertex][indirect];
-    const GpuProgramPtr& program = programs[localLights];
+    // The second volume is never there without the first one, see RenderJobProcessor::AssignEnvironment.
+    const int localVolumes       = job.EnvironmentVolume != nullptr ? 1 : 0;
+
+    LocalVariants& programs      = m_programs[vertex][indirect];
+    const GpuProgramPtr& program = programs[localLights][localVolumes];
     if (program != nullptr)
     {
       return program;
@@ -228,14 +234,21 @@ namespace ToolKit
       vert->SetDefine("PER_DRAW_INSTANCES", "1");
     }
 
-    // In a scene with point or spot lights the program this job does not need is built along with its own. The
-    // game would otherwise stop for that compile the moment a lamp reaches an object for the first time.
-    for (int variant = 0; variant < LocalLightVariantCount; variant++)
+    // In a scene with point or spot lights, or with reflection volumes, the programs this job does not need are built
+    // along with its own. The game would otherwise stop for that compile the moment a lamp or a volume reaches an
+    // object for the first time.
+    for (int lights = 0; lights < LocalLightVariantCount; lights++)
     {
-      if (variant == localLights || m_params.sceneHasLocalLights)
+      for (int volumes = 0; volumes < LocalVolumeVariantCount; volumes++)
       {
-        frag->SetDefine("LocalLights", std::to_string(variant));
-        programs[variant] = GetRenderer()->GetGpuProgramManager()->CreateProgram(vert, frag);
+        const bool lightsMayCome  = lights == localLights || m_params.sceneHasLocalLights;
+        const bool volumesMayCome = volumes == localVolumes || m_params.sceneHasLocalVolumes;
+        if (lightsMayCome && volumesMayCome)
+        {
+          frag->SetDefine("LocalLights", std::to_string(lights));
+          frag->SetDefine("LocalVolumes", std::to_string(volumes));
+          programs[lights][volumes] = GetRenderer()->GetGpuProgramManager()->CreateProgram(vert, frag);
+        }
       }
     }
 
@@ -248,6 +261,7 @@ namespace ToolKit
     frag->SetDefine("SSR", "0");
     frag->SetDefine("SingleDirectionalLight", "0");
     frag->SetDefine("LocalLights", "1");
+    frag->SetDefine("LocalVolumes", "1");
     frag->SetDefine("IndirectLight", IndirectRuntime);
 
     return program;

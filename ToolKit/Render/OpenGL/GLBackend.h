@@ -158,6 +158,15 @@ namespace ToolKit
     void DestroyPerDrawBuffers();
 
     /**
+     * Writes a per draw block into the current set's ring and binds it, see PerDrawRing.
+     * @param data The block.
+     * @param size Bytes of the block the draw reads.
+     * @param blockSize Bytes the binding has to span, the largest block of the programs that may read it.
+     * @return False when the driver did not take the write. Nothing is bound then.
+     */
+    bool WriteToPerDrawRing(const void* data, size_t size, size_t blockSize);
+
+    /**
      * Block formats this driver accepts, in preference order. Filled by InitBackend and only read
      * afterwards, so a loading thread can ask without touching the GL context.
      */
@@ -191,6 +200,27 @@ namespace ToolKit
 
     PerDrawPool m_perDrawPool;
     PerDrawPool m_perDrawInstancePool; //!< For blocks larger than PerDrawUboLayout.
+
+    /**
+     * OpenGL ES takes the blocks from here instead of the pools: one after the other in large buffers, written
+     * through an unsynchronized map. The fences above already keep a set apart from the gpu, and a Mali driver spends
+     * a system call on every glBufferSubData, 7 ms of the main thread for the 510 draws of the city scene on the
+     * reference phone. WebGL 2 cannot map a buffer, and on the desktop a map makes a threaded driver wait for itself,
+     * so both stay with the pools.
+     */
+    struct PerDrawRing
+    {
+      std::vector<uint> buffers; //!< Each PerDrawRingSize bytes. Grows to what a frame has needed.
+      size_t buffer = 0;         //!< Index of the buffer the next draw writes to.
+      size_t offset = 0;         //!< Where in that buffer.
+    };
+
+    /** The Mali driver of the reference phone maps a buffer of 1 MB slower, a third of the gain is lost with it. */
+    static constexpr size_t PerDrawRingSize = 4 * 1024 * 1024;
+
+    PerDrawRing m_perDrawRings[PerDrawBufferSets];
+    int m_uniformOffsetAlignment             = 0;     //!< GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, 0 until it is asked for.
+    bool m_perDrawRingUsed                   = false; //!< This frame wrote to its ring, so it needs a fence.
     void* m_perDrawFences[PerDrawBufferSets] = {};
     int m_perDrawSet                         = 0;
 

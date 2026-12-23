@@ -18,7 +18,7 @@ namespace ToolKit
       vectors so std140 layout matches the C++ memcpy byte-for-byte. */
   struct GammaTonemapFxaaPassDataLayout
   {
-    /** .x = enableFxaa, .y = enableTonemapping, .z = enableGammaCorrection (each 0/1). */
+    /** .x = enableFxaa, .y = enableTonemapping, .z = enableGammaCorrection, .w = addGlow (each 0/1). */
     IVec4 enableFlags;
     /** .xy = screenSize (in pixels). */
     Vec4 screenSizeAndPad;
@@ -48,6 +48,9 @@ namespace ToolKit
      * sized target. Null means "the same target", the in-place case.
      */
     FramebufferPtr sourceFrameBuffer = nullptr;
+
+    /** Glow to add to the source before the tone curve, null when the source already has it. Not with fxaa. */
+    TexturePtr glow                  = nullptr;
 
     bool enableGammaCorrection       = true;
     bool enableTonemapping           = true;

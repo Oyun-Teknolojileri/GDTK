@@ -43,7 +43,7 @@ TK_SAMPLER_BINDING(9) uniform sampler2D s_blueNoise;
 // Positive linear view depth the g buffer holds for a scene UV. Zero means background (sky).
 float SceneLinearDepth(vec2 uv)
 {
-	return texture(s_linearDepth, uv).r;
+	return textureLod(s_linearDepth, uv, 0.0).r;
 }
 
 // Geometric normal of the surface at `uv`, rebuilt from the depth buffer instead of read from the
@@ -400,7 +400,7 @@ void main()
 		float miss = length(viewPos + rayDir * hi - SsrViewPos(refinedUV, hitDepth));
 
 		// The stored shading normal, used to reject backfaces below.
-		vec3 hitNormal   = normalize(mat3(ssrPass.view) * decodeNormal(texture(s_normalDepth, refinedUV).rg));
+		vec3 hitNormal   = normalize(mat3(ssrPass.view) * decodeNormal(textureLod(s_normalDepth, refinedUV, 0.0).rg));
 
 		// Refine onto the plane of the surface at the hit pixel, built from a wider depth neighbourhood
 		// than one texel so the stored depth quantization does not dominate its orientation. The result

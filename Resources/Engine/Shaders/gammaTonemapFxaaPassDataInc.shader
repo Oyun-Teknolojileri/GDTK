@@ -15,6 +15,7 @@
 //   enableFlags.x : enableFxaa             (0/1)
 //   enableFlags.y : enableTonemapping      (0/1)
 //   enableFlags.z : enableGammaCorrection  (0/1)
+//   enableFlags.w : addGlow                (0/1)
 //   screenSizeAndPad.xy : screenSize (px)
 //   tonemapParams.x : useAcesTonemapper (0 = Reinhard, 1 = ACES)
 //   tonemapParams.y : gamma value

@@ -672,6 +672,12 @@ namespace ToolKit
       }
 
       RenderTargetPtr dstRt = target->GetColorAttachment(atcEnum);
+      if (dstRt == srcRt)
+      {
+        // The target draws into the very texture the driver resolves the source into.
+        continue;
+      }
+
       if (dstRt == nullptr)
       {
         TextureSettings settings = srcRt->Settings();
