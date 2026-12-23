@@ -142,6 +142,7 @@ namespace ToolKit
     m_forwardPreProcessPass = MakeNewPtr<ForwardPreProcessPass>();
     m_ssaoPass              = MakeNewPtr<SSAOPass>();
     m_ssrPass               = MakeNewPtr<SsrPass>();
+    m_ssrColorPass          = MakeNewPtr<SsrColorPass>(m_ssrPass);
     m_bloomPass             = MakeNewPtr<BloomPass>();
     m_dofPass               = MakeNewPtr<DoFPass>();
     m_gammaTonemapFxaaPass  = MakeNewPtr<GammaTonemapFxaaPass>();
@@ -172,6 +173,7 @@ namespace ToolKit
     m_forwardRenderPass     = nullptr;
     m_skyPass               = nullptr;
     m_ssaoPass              = nullptr;
+    m_ssrColorPass          = nullptr;
     m_ssrPass               = nullptr;
     m_forwardPreProcessPass = nullptr;
     m_bloomPass             = nullptr;
@@ -205,6 +207,14 @@ namespace ToolKit
       m_passArray.push_back(m_ssaoPass);
     }
 
+    // Screen space reflections. They are traced before the forward pass, against the color of the previous frame, so
+    // that pass can blend them with the cubemaps per pixel, under the same Fresnel term, albedo tint and occlusion.
+    const bool reflections = m_params.postProcessSettings->GetSSREnabledVal();
+    if (reflections)
+    {
+      m_passArray.push_back(m_ssrPass);
+    }
+
     // Draw sky pass
     renderer->m_sky    = m_sky;
 
@@ -219,21 +229,18 @@ namespace ToolKit
     // Forward pass
     m_passArray.push_back(m_forwardRenderPass);
 
-    // Bloom pass. It runs before the reflections on purpose: the reflection pass copies the shaded frame
-    // and marches its rays against that copy, so whatever is not in the frame when the copy is made is not
-    // in the mirror. Bloom adds the glow to the frame, the copy carries it into the reflection, and a
-    // bright window reflected in another window comes back glowing instead of flat.
+    // Bloom pass. It runs before the color is kept for the reflections on purpose: whatever is not in the frame
+    // when the copy is made is not in the mirror. Bloom adds the glow to the frame, the copy carries it into the
+    // reflection, and a bright window reflected in another window comes back glowing instead of flat.
     if (m_params.postProcessSettings->GetBloomEnabledVal())
     {
       m_passArray.push_back(m_bloomPass);
     }
 
-    // Screen space reflections. Runs on the forward shaded color, right before the post process
-    // chain, so a reflection miss simply keeps the sky / environment volume IBL the forward pass
-    // already wrote. The g buffer it marches against comes from the pre process pass.
-    if (m_params.postProcessSettings->GetSSREnabledVal())
+    // Keeps the color of this frame for the reflections of the next one, before the post process chain changes it.
+    if (reflections)
     {
-      m_passArray.push_back(m_ssrPass);
+      m_passArray.push_back(m_ssrColorPass);
     }
 
     // Depth of field pass
@@ -258,6 +265,12 @@ namespace ToolKit
     for (PassPtr& pass : m_passArray)
     {
       pass->Execute(renderer);
+
+      if (pass == m_ssrPass)
+      {
+        // Known only now: the pass swaps the targets it accumulates in, and it can skip a frame.
+        m_forwardRenderPass->m_params.SsrTexture = m_ssrPass->GetReflectionTexture();
+      }
     }
 
     // The depth this frame drew is what the grid is reduced from, so the camera that drew it travels with the read:
@@ -2233,6 +2246,7 @@ namespace ToolKit
     PostProcessingSettingsPtr pps                   = m_params.postProcessSettings;
     m_forwardRenderPass->m_params.SsaoTexture       = pps->GetSSAOEnabledVal() ? m_ssaoPass->m_ssaoTexture : nullptr;
     m_forwardRenderPass->m_params.SsaoStrength      = pps->GetSSAOStrengthVal();
+    m_forwardRenderPass->m_params.SsrTexture        = nullptr;
 
     bool forwardPreProcessExist                     = RequiresForwardPreProcessPass();
     m_forwardRenderPass->m_params.hasForwardPrePass = forwardPreProcessExist;
@@ -2257,15 +2271,12 @@ namespace ToolKit
     // MSAA color RT fed to a sampler2D both trips VUID-RuntimeSpirv-samples-08725 and puts the result
     // somewhere nothing behind it looks.
     //
-    // The reflections copy this target and then composite into one of their own, and everything behind
-    // them follows that one instead, so this frame is never written again in the frame it was read in.
-    // A frame that is read and written in the same frame is the shape a driver can hand a stale copy, so
-    // the reflection composite sits on a target no other pass touches.
+    // The reflections are part of what the forward pass shades. Only their debug view leaves in a target of its own.
     FramebufferPtr sceneColorFb =
         m_params.MainFramebuffer->IsMultiSampled() ? m_resolvedFramebuffer : m_params.MainFramebuffer;
 
     FramebufferPtr frameColorFb = sceneColorFb;
-    if (m_params.postProcessSettings->GetSSREnabledVal())
+    if (pps->GetSSREnabledVal() && pps->GetSSRDebugViewVal())
     {
       // Null until the pass has sized its target, which is the first frame it draws.
       if (FramebufferPtr ssrOutput = m_ssrPass->GetOutputFramebuffer())
@@ -2275,9 +2286,8 @@ namespace ToolKit
     }
     m_frameColorFb                       = frameColorFb;
 
-    // Bloom runs before the reflections and writes the glow into the frame they copy, so a bright surface
-    // reflected in another one comes back glowing. That makes its target the scene color, not the frame's
-    // current one: the copy would otherwise carry a glow it never got.
+    // Bloom writes the glow into the frame the reflections copy, so its target is the scene color, not the debug
+    // view of the reflections.
     m_bloomPass->m_params.FrameBuffer    = sceneColorFb;
     m_bloomPass->m_params.intensity      = pps->GetBloomIntensityVal();
     m_bloomPass->m_params.minThreshold   = pps->GetBloomThresholdVal();
@@ -2285,15 +2295,15 @@ namespace ToolKit
     m_bloomPass->m_params.radius         = pps->GetBloomRadiusVal();
 
     // DoF composites in place, so this is the target the frame's color is in from here on: the
-    // reflections' composite while they are enabled, the scene color otherwise.
+    // reflections' debug view while that is on, the scene color otherwise.
     m_dofPass->m_params.ColorRt          = frameColorFb->GetColorAttachment(Framebuffer::Attachment::ColorAttachment0);
     m_dofPass->m_params.DepthRt          = m_forwardPreProcessPass->m_normalDepthRt;
     m_dofPass->m_params.focusPoint       = pps->GetFocusPointVal();
     m_dofPass->m_params.focusScale       = pps->GetFocusScaleVal();
     m_dofPass->m_params.blurQuality      = pps->ParamDofBlurQuality().GetEnum<DoFQuality>();
 
-    // SSR reads the shaded frame and writes a target of its own, marching the rays against the pre process
-    // g buffer (normal + linear depth + roughness). Its ColorRt is the input only, never a render target.
+    // SSR marches the rays against the pre process g buffer (normal + linear depth + roughness) and takes the color
+    // of what they hit from the previous frame. ColorRt is what it keeps for the next one, never a render target.
     m_ssrPass->m_params.ColorRt          = sceneColorFb->GetColorAttachment(Framebuffer::Attachment::ColorAttachment0);
     m_ssrPass->m_params.GNormalDepthBuffer                 = m_forwardPreProcessPass->m_normalDepthRt;
     m_ssrPass->m_params.Cam                                = m_params.Cam;
@@ -2317,7 +2327,7 @@ namespace ToolKit
     m_gammaTonemapFxaaPass->m_params.enableTonemapping     = pps->GetTonemappingEnabledVal();
 
     // The tone curve composites in place, so it writes the frame's color where the frame's color already
-    // is: the reflections' target while they are enabled, the resolved frame otherwise.
+    // is: the reflections' debug view while that is on, the resolved frame otherwise.
     m_gammaTonemapFxaaPass->m_params.frameBuffer           = frameColorFb;
     m_gammaTonemapFxaaPass->m_params.tonemapMethod         = pps->GetTonemapperModeVal().GetEnum<TonemapMethod>();
     m_gammaTonemapFxaaPass->m_params.gamma                 = pps->GetGammaVal();

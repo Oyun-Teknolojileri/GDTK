@@ -415,6 +415,7 @@ ForwardSceneRenderPath
 ├── m_skyPass                   CubeMapPass
 ├── m_ssaoPass                  SSAOPass
 ├── m_ssrPass                   SsrPass
+├── m_ssrColorPass              SsrColorPass (keeps the frame color for the next frame's reflections)
 ├── m_bloomPass                 BloomPass
 ├── m_dofPass                   DoFPass
 ├── m_gammaTonemapFxaaPass      GammaTonemapFxaaPass
@@ -424,43 +425,40 @@ ForwardSceneRenderPath
 
 Inputs via `SceneRenderPathParams`: Scene, Camera, MainFramebuffer, grid, postProcessSettings, optional `overrideLights`.
 
-Pass order: shadow, forward pre process (g buffer, required by SSAO / DoF / SSR), SSAO, sky, forward,
-bloom, SSR, DoF, gamma/tonemap/FXAA. Bloom runs before the reflections on purpose: the reflection pass
-copies the shaded frame, so the glow has to be in it or a reflected highlight comes back flat.
+Pass order: shadow, forward pre process (g buffer, required by SSAO / DoF / SSR), SSAO, SSR, sky, forward,
+bloom, SSR color copy, DoF, gamma/tonemap/FXAA. Bloom runs before the copy on purpose: the next frame's
+reflections read it, so the glow has to be in it or a reflected highlight comes back flat.
 
 `SsrPass` follows the FidelityFX SSSR / Denoiser Reflections arrangement, rewritten as fragment passes
 because the backend has neither compute nor shader storage (see `Resources/Engine/Shaders/ssr*.shader`).
-It runs in four phases. The trace phase shoots one ray per pixel sampled from the reflection lobe (GGX
+It runs before the forward pass, in three phases. The trace phase shoots one ray per pixel sampled from the reflection lobe (GGX
 visible normal distribution, bent towards the mirror direction by `SSRBRDFBias`), marches it against the
 pre process g buffer, refines the hit by intersecting the ray with the surface plane, and writes
 `rgb = reflection, a = coverage` plus a second target holding where the ray ended (`xy` uv, `z` depth,
-`w` length). The hit color is read from the scene copy at full resolution; the roughness blur comes from the
+`w` length). The hit color is read from the previous frame's
+color (`SsrPass::KeepSceneColor`), at the place the hit had on that screen; a hit that was not on it is a miss. The roughness blur comes from the
 sampled lobe and the temporal resolve (a mip gather picked from the reflection cone, once tuned by a
 Reflection Blur setting, made no visible difference and is gone). The march's range is the camera's far
 plane, since nothing past it is in the depth buffer for a ray to find. The average phase
 writes a 1/8 resolution, luminance weighted average of the trace - the low frequency anchor the temporal
 clip leans on. The resolve phase is the denoiser: a 15 tap Halton window (in texels of the traced resolution)
-with normal/depth/radiance edge stopping and each tap weighted by its coverage, misses skipped, the *two* candidate reprojections the reference uses (the surface through the frame's motion,
-and the point the ray ended at, projected with the previous view projection) picked by how well the
-history g buffer's normal and roughness match, a smooth disocclusion factor from the same history, a
-sample count carried across frames, and a variance clipped blend whose history share comes from the
-disocclusion factor (0.98 at a perfect reprojection, none at a mismatch), plus five percent of the 1/8
-resolution average mixed into every new sample as ballast against a firefly. That share is fixed, because
-a share computed from the sample counter sat at its maximum of one half and smeared half of a coarse
-average into every reflection. The blend is *not* driven by the sample counter: the counter is read back
-from a target and it was measured stuck at one sample, which meant the history was never used and every
-frame showed a single sampled ray - the reflection crawled, and it crawled worst where roughness made the
-sampled cone widest. The disocclusion factor is computed from the frame's own g buffer, so it can not
-disagree with itself that way. Measured with the wobble split by the roughness of the surface: 0.00349 to
-0.00044 frame to frame at roughness 0.2 to 0.3, and 0.00147 to 0.00072 at 0.6 to 0.8, with no ghosting over
-a moving camera. The counter target is still written, for the debug views.
-The composite phase mixes the accumulation over the scene copy towards the reflection by the trace's
-coverage, the share of the pixel that a surface of that roughness reflects (specularShare, read from the g
-buffer's roughness) and SSRIntensity. The share is what keeps an albedo: the mix replaces the whole shaded
-pixel, the g buffer carries no albedo or metalness to tell a specular contribution from a diffuse one, and
-at full strength every rough wall came out painted with the sky. It is not a Fresnel term and not metalness
-aware - it is what a roughness only g buffer allows, so a rough metal keeps more of its albedo than it
-should.
+with normal/depth/radiance edge stopping. Hits vote for the radiance, hits and misses for the coverage, so the
+handover to the cubemaps follows the share of the rays that hit instead of flickering with one. The history is
+looked up at one of two places: where the surface was, or where the reflected image was - the point as far
+behind the surface, along the view ray, as the reflected ray went, which is how a reflection really moves.
+Its distance is averaged as an inverse over the nearest taps. Either place counts only as far as the previous
+g buffer holds the same plane, normal and roughness there (`HistoryMatch`). The history is clipped to the local
+variance, and its share is History Response times that match, never more than `1 - 1/count`, with `count` the
+samples the pixel holds. The count is stored as a fraction (`SSR_COUNT_SCALE`), because the lower qualities keep
+it in an eight bit target. Five percent of the 1/8 resolution average goes into every new sample as ballast
+against a firefly.
+
+There is no composite pass. `defaultFragment.shader` blends the result (`SSR` define, sampler slot 14, set by
+`ForwardRenderPass` for opaque ranges only): `mix(cubemap, reflection, coverage)`, both under the same specular
+DFG term, energy compensation and ambient occlusion. A composite behind the forward pass could not do that - the
+g buffer has no albedo or metalness, so it mixed bare radiance by roughness, far too strong on a dielectric and
+without the tint of a metal, and the cubemap next to it looked pale. What it costs: the reflected content is one
+frame old, and a custom fragment shader gets no screen space reflection unless it does the same.
 
 A pixel the ray could not answer is left to the forward pass. The trace writes the hit's trust as the
 coverage - its confidence times the screen border fade, zero where it did not hit -
@@ -474,9 +472,7 @@ a handful of frames instead of jumping between a screen space colour and the sky
 next. That matters because the shading model is the part that knows about the scene's reflection sources:
 `IBLPBR` already blends the two local volumes' specular against the sky, so letting a miss alone is what
 makes the fallback the same algorithm a surface would have used anyway.
-Coverage rides in the counter target's green channel and the composite weighs the reflection by it. It is
-read at the reprojected position, like the reflection, and scaled by the disocclusion factor; read at the
-pixel itself it stayed on the screen while the camera moved.
+Coverage is the alpha of the accumulation, averaged together with the radiance.
 
 Three knobs tune the trade, all in the post processing panel: History Response (the length of the
 accumulation window), History Hold (how fast a pixel that stops being answered lets go) and Lobe Width (a
@@ -497,15 +493,15 @@ the pass for the whole surface.
 
 The reflection has one quality setting, SSRQuality, next to the switch in the post processing panel, with
 three levels. High traces and resolves at frame resolution with fifteen filter taps; Mid does both at half
-(a quarter of the pixels) and Low at a quarter (a sixteenth), with the composite upsampling what it reads,
+(a quarter of the pixels) and Low at a quarter (a sixteenth), with the forward shader upsampling what it reads,
 the sample counter in an eight bit target below High and Low also cutting the filter to six taps. The
 numbers on a Mali G71 at 2220x1080, same scene and knobs, the pass costing what it costs over a frame with
 it switched off (47.6 ms): High 243.5 ms, Mid 120.8 ms, Low 84.0 ms, so 196, 73 and 36 ms for the pass
-itself. For reference, the simpler single pass reflection this replaced cost 23 ms and looked like a
+itself (measured with the composite pass that is gone now). For reference, the simpler single pass reflection this replaced cost 23 ms and looked like a
 stochastic sample with no accumulation. What the levels buy is paid for in mirror sharpness: High keeps a
 silhouette sharp, Mid softens it, and Low shows the quarter resolution grid at the edge of a mirror.
 
-The composite's upsample is done in the shader, with four nearest taps, and the targets stay nearest:
+The forward shader's upsample takes four nearest taps weighed by their coverage, and the targets stay nearest:
 GL ES does not guarantee linear filtering of a float render target (OES_texture_float_linear is optional)
 and a device without it samples black. A target narrowed to FormatRGBA8 has to have Format and Type
 narrowed with it for the same class of reason: the internal format alone leaves the framebuffer incomplete
@@ -540,21 +536,19 @@ alias, which is a sampling problem the trace has to answer, not the denoiser.
 The surface reprojection follows the camera only; there is no velocity buffer. A `VelocityPass` used to
 draw moved objects twice into two position targets that the resolve subtracted at the same pixel, which
 gives zero inside an object and a meaningless offset on its edges, so it never followed an object's motion
-and was removed. A moving object's history is dropped by the disocclusion test and picked up again through
-the ray end candidate. A real motion vector pass (per vertex current minus previous position, depth tested)
+and was removed. A moving object's history is dropped by the history match. A real motion vector pass (per vertex current minus previous position, depth tested)
 is what TAA or motion blur would need.
 
-The composite goes into a target of the pass's own (`SsrPass::GetOutputFramebuffer`), not back into the
-frame it read: the frame is read only for the rest of the frame, and DoF, the tone curve and a host that
-composites the frame itself all follow the reflection target instead. That target is what
-`ForwardSceneRenderPath::GetOutputFramebuffer` reports, because the path no longer always writes the
-framebuffer it was handed - a host that reads the viewport framebuffer after this path gets the frame from
-before the reflections.
+Only the debug view goes into a target of the pass's own (`SsrPass::GetOutputFramebuffer`). While it is on, that
+target is what `ForwardSceneRenderPath::GetOutputFramebuffer` reports and what DoF and the tone curve follow, so
+a host reads the frame through that function and not from the viewport framebuffer it handed in.
 The step count selects *density*, never reach: the shader sizes a step so that the requested count crosses
 the screen diagonal, and the loop bound is a compile time `SSR_STEP_COUNT` variant from {8, 16, 32, 64}
 (`SsrPass::PreRender` picks the variant, then hands the count the bound can honor). The two disagreeing is
 what made a higher count shorten the reflections instead of refining them - `Shader::Init` has to run before
-`SetDefine`, because Init is what builds the define selection. The only fade is the screen border margin
+`SetDefine`, because Init is what builds the define selection, and `FullQuadPass::GatherRequirements` has to
+hand out the program of the current frame: it once kept the first one, so a count raised at run time marched
+with the old bound. The only fade is the screen border margin
 (`SSREdgeFade`, in `SsrPassData.fades.x`): the march reaches the screen diagonal and its range is the far
 plane, so neither end of the ray falls inside the frame where a fade could hide it, and the screen length
 and hit distance fades that used to be settings are gone.
@@ -2260,8 +2254,8 @@ Used by **runtime game apps** (not editor). Pipeline:
 Params: `viewport`, `scene`, `postProcessSettings`.
 
 The composite reads `ForwardSceneRenderPath::GetOutputFramebuffer`, not the viewport's framebuffer: with
-screen space reflections on, the path leaves the picture in the reflection target and the viewport's
-framebuffer still holds the frame from before them. The UI pass needs the picture in the buffer it draws
+the reflection debug view on, the path leaves the picture in the reflection target and the viewport's
+framebuffer still holds the frame from before it. The UI pass needs the picture in the buffer it draws
 into for the same reason, so it is copied there first when the two differ.
 
 **Present: the frame leaves through a copy, and that is settled.** `m_gammaPass` composites the rendered

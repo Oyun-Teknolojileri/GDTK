@@ -43,6 +43,24 @@ bool SsrProjectToUV(vec3 viewPos, out vec2 uv)
 	return uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
 }
 
+// Whether the g buffer holds a normal. A mesh without normals - the lines the editor draws - leaves one that is not a
+// number, and through the accumulation that would stay on the screen and reach the bloom.
+bool SsrHasNormal(vec4 gBuffer)
+{
+	return !any(isnan(gBuffer.rg));
+}
+
+// Where a view space position of this frame was on the previous frame's screen. False when it was not on it.
+bool SsrPreviousUV(vec3 viewPos, out vec2 uv)
+{
+	vec4 clip = ssrPass.prevViewProjection * (ssrPass.inverseView * vec4(viewPos, 1.0));
+	uv        = clip.xy / max(abs(clip.w), 1e-6) * 0.5 + 0.5;
+#ifdef VULKAN
+	uv.y = 1.0 - uv.y;
+#endif
+	return clip.w > 0.0 && all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)));
+}
+
 #endif
 
 	-->

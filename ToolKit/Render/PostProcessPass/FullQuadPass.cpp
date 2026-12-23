@@ -66,20 +66,14 @@ namespace ToolKit
 
   void FullQuadPass::GatherRequirements(PassRequirements& reqs)
   {
-    // Default merge: pull vert/frag/program/framebuffer/state from the quad's own state.
-    // Caller can override any of these by populating m_requirements first.
-    if (reqs.fragmentShader == nullptr)
-    {
-      reqs.fragmentShader = m_material->GetFragmentShaderVal();
-    }
-    if (reqs.vertexShader == nullptr)
-    {
-      reqs.vertexShader = m_material->GetVertexShaderVal();
-    }
-    if (reqs.program == nullptr)
-    {
-      reqs.program = m_program;
-    }
+    // The shaders and the program always come from the quad, never from what reqs already holds: reqs lives as
+    // long as the quad does, so filling them only while empty pinned the first program for good. A pass that
+    // changed a define at run time then fed the new uniforms to the old variant - the reflections went from 32
+    // to 64 steps with a loop that still ended at 32, and stopped half way.
+    reqs.fragmentShader          = m_material->GetFragmentShaderVal();
+    reqs.vertexShader            = m_material->GetVertexShaderVal();
+    reqs.program                 = m_program;
+
     // Always pull framebuffer + clearBits from the quad's m_params. Stale values from a
     // prior RenderSubPass (e.g. SSAOPass::RunSubPass injecting m_quadPass->m_requirements
     // for its own draw) must NOT leak into GammaTonemapFxaaPass's draw, or the gamma

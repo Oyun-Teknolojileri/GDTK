@@ -220,6 +220,7 @@ namespace ToolKit
 
     frag->SetDefine("IndirectLight", std::to_string(indirect));
     frag->SetDefine("SSAO", m_occlusionInRange ? "1" : "0");
+    frag->SetDefine("SSR", m_reflectionInRange ? "1" : "0");
     frag->SetDefine("SingleDirectionalLight", GetRenderer()->GetDirectionalLightCount() <= 1 ? "1" : "0");
     vert->SetDefine("Skinned", skinned ? "1" : "0");
     if (instanced)
@@ -244,6 +245,7 @@ namespace ToolKit
     }
     vert->SetDefine("Skinned", "1");
     frag->SetDefine("SSAO", "1");
+    frag->SetDefine("SSR", "0");
     frag->SetDefine("SingleDirectionalLight", "0");
     frag->SetDefine("LocalLights", "1");
     frag->SetDefine("IndirectLight", IndirectRuntime);
@@ -259,10 +261,11 @@ namespace ToolKit
     ConfigureProgram();
 
     // Render opaque.
-    ShaderPtr frag     = m_programConfigMat->GetFragmentShaderVal();
+    ShaderPtr frag      = m_programConfigMat->GetFragmentShaderVal();
 
     // RenderOpaqueHelper binds this map for both opaque ranges; without one the lookup is compiled out.
-    m_occlusionInRange = m_params.SsaoTexture != nullptr;
+    m_occlusionInRange  = m_params.SsaoTexture != nullptr;
+    m_reflectionInRange = m_params.SsrTexture != nullptr;
 
     frag->SetDefine("DrawAlphaMasked", "0");
     BuildPrograms();
@@ -293,7 +296,11 @@ namespace ToolKit
     renderer->SetAmbientOcclusionTexture(nullptr);
     m_occlusionInRange = false;
 
-    ShaderPtr frag     = m_programConfigMat->GetFragmentShaderVal();
+    // The reflection was traced for the opaque surface behind, it is not what the glass in front reflects.
+    renderer->SetScreenReflectionTexture(nullptr);
+    m_reflectionInRange = false;
+
+    ShaderPtr frag      = m_programConfigMat->GetFragmentShaderVal();
     frag->SetDefine("DrawAlphaMasked", "0");
     BuildPrograms();
 
@@ -348,6 +355,7 @@ namespace ToolKit
 
     Renderer* renderer = GetRenderer();
     renderer->SetAmbientOcclusionTexture(m_params.SsaoTexture, m_params.SsaoStrength);
+    renderer->SetScreenReflectionTexture(m_params.SsrTexture);
 
     renderer->SetPassState(m_opaquePassState);
 

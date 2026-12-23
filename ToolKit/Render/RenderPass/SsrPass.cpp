@@ -9,8 +9,8 @@
 
 #include "Camera.h"
 #include "MathUtil.h"
-#include "Shader.h"
 #include "Profiler.h"
+#include "Shader.h"
 #include "ToolKit.h"
 
 #include <DebugNew.h>
@@ -43,9 +43,6 @@ namespace ToolKit
     /** Texels of the full resolution target one texel of the average carries. */
     constexpr int SSR_AVG_RADIANCE_DIVISOR = 8;
 
-    /** Variance a pixel starts with when it has no usable history. */
-    constexpr float SSR_DEFAULT_VARIANCE   = 1.0f;
-
     /** Taps the resolve's spatial window may use. The window is the reference's 15 tap Halton set. */
     constexpr int SSR_FILTER_TAPS_HIGH     = 15;
     constexpr int SSR_FILTER_TAPS_LOW      = 6;
@@ -62,7 +59,7 @@ namespace ToolKit
     // lives next to them in the engine resource tree. Loaded by hand instead of through the manager: the
     // manager substitutes the class default when the file is not found, which would silently replace the
     // tile with the default image and leave the sampler reading a 1024 square of something else.
-    m_blueNoise = MakeNewPtr<Texture>();
+    m_blueNoise                      = MakeNewPtr<Texture>();
     m_blueNoise->SetFile(TexturePath("blueNoise.png", true));
     m_blueNoise->Load();
 
@@ -79,31 +76,29 @@ namespace ToolKit
 
     m_blueNoise->Init();
 
-    // The composite goes into a target of the pass's own, so the frame it copied stays read only for
-    // the rest of the frame. The path reads that target through GetOutputFramebuffer.
-    m_reflectionRt                   = MakeNewPtr<RenderTarget>("SsrReflectionRT");
-    m_reflectionFb                   = MakeNewPtr<Framebuffer>("SsrReflectionFB");
+    // Only the debug view draws into this one. The path shows it through GetOutputFramebuffer.
+    m_reflectionRt                  = MakeNewPtr<RenderTarget>("SsrReflectionRT");
+    m_reflectionFb                  = MakeNewPtr<Framebuffer>("SsrReflectionFB");
 
     // Phase one writes one sample per pixel, phase two its 1/8 resolution average, phase three filters
-    // it in screen space and accumulates it, phase four composites it over the frame.
-    m_traceTexture                      = MakeNewPtr<RenderTarget>("SsrTraceRT");
-    m_hitTexture[0]                     = MakeNewPtr<RenderTarget>("SsrHit0RT");
-    m_hitTexture[1]                     = MakeNewPtr<RenderTarget>("SsrHit1RT");
-    m_avgRadiance                       = MakeNewPtr<RenderTarget>("SsrAvgRadianceRT");
-    m_history[0]                        = MakeNewPtr<RenderTarget>("SsrHistory0RT");
-    m_history[1]                        = MakeNewPtr<RenderTarget>("SsrHistory1RT");
-    m_historyCount[0]                   = MakeNewPtr<RenderTarget>("SsrHistoryCount0RT");
-    m_historyCount[1]                   = MakeNewPtr<RenderTarget>("SsrHistoryCount1RT");
-    m_prevNormalDepth                   = MakeNewPtr<RenderTarget>("SsrPrevNormalDepthRT");
+    // it in screen space and accumulates it. The forward pass reads the result.
+    m_traceTexture                  = MakeNewPtr<RenderTarget>("SsrTraceRT");
+    m_hitTexture[0]                 = MakeNewPtr<RenderTarget>("SsrHit0RT");
+    m_hitTexture[1]                 = MakeNewPtr<RenderTarget>("SsrHit1RT");
+    m_avgRadiance                   = MakeNewPtr<RenderTarget>("SsrAvgRadianceRT");
+    m_history[0]                    = MakeNewPtr<RenderTarget>("SsrHistory0RT");
+    m_history[1]                    = MakeNewPtr<RenderTarget>("SsrHistory1RT");
+    m_historyCount[0]               = MakeNewPtr<RenderTarget>("SsrHistoryCount0RT");
+    m_historyCount[1]               = MakeNewPtr<RenderTarget>("SsrHistoryCount1RT");
+    m_prevNormalDepth               = MakeNewPtr<RenderTarget>("SsrPrevNormalDepthRT");
 
-    m_avgPass                           = MakeNewPtr<FullQuadPass>();
-    m_avgPass->m_params.frameBuffer     = MakeNewPtr<Framebuffer>("SsrAvgFB");
-    m_avgShader                         = GetShaderManager()->Create<Shader>(ShaderPath("ssrAvgRadianceFrag.shader", true));
+    m_avgPass                       = MakeNewPtr<FullQuadPass>();
+    m_avgPass->m_params.frameBuffer = MakeNewPtr<Framebuffer>("SsrAvgFB");
+    m_avgShader                     = GetShaderManager()->Create<Shader>(ShaderPath("ssrAvgRadianceFrag.shader", true));
 
-    m_pyramidPass                       = MakeNewPtr<FullQuadPass>();
+    m_pyramidPass                   = MakeNewPtr<FullQuadPass>();
     m_pyramidPass->m_params.frameBuffer = MakeNewPtr<Framebuffer>("SsrPyramidFB");
-    m_pyramidShader                     =
-        GetShaderManager()->Create<Shader>(ShaderPath("ssrDepthPyramidFrag.shader", true));
+    m_pyramidShader = GetShaderManager()->Create<Shader>(ShaderPath("ssrDepthPyramidFrag.shader", true));
 
     for (int level = 0; level < m_pyramidLevels; ++level)
     {
@@ -114,10 +109,9 @@ namespace ToolKit
     m_resolvePass->m_params.frameBuffer = MakeNewPtr<Framebuffer>("SsrResolveFB");
     m_resolveShader                     = GetShaderManager()->Create<Shader>(ShaderPath("ssrResolveFrag.shader", true));
 
-    m_compositePass                       = MakeNewPtr<FullQuadPass>();
+    m_compositePass                     = MakeNewPtr<FullQuadPass>();
     m_compositePass->m_params.frameBuffer = m_reflectionFb;
-    m_compositeShader                     =
-        GetShaderManager()->Create<Shader>(ShaderPath("ssrCompositeFrag.shader", true));
+    m_compositeShader = GetShaderManager()->Create<Shader>(ShaderPath("ssrCompositeFrag.shader", true));
   }
 
   SsrPass::~SsrPass()
@@ -138,25 +132,27 @@ namespace ToolKit
       m_depthPyramid[level] = nullptr;
     }
 
-    m_resolvePass   = nullptr;
-    m_resolveShader = nullptr;
+    m_resolvePass     = nullptr;
+    m_resolveShader   = nullptr;
 
     m_compositePass   = nullptr;
     m_compositeShader = nullptr;
 
-    m_traceTexture       = nullptr;
-    m_hitTexture[0]      = nullptr;
-    m_hitTexture[1]      = nullptr;
-    m_avgRadiance        = nullptr;
-    m_history[0]         = nullptr;
-    m_history[1]         = nullptr;
-    m_historyCount[0]    = nullptr;
-    m_historyCount[1]    = nullptr;
-    m_prevNormalDepth    = nullptr;
+    m_traceTexture    = nullptr;
+    m_hitTexture[0]   = nullptr;
+    m_hitTexture[1]   = nullptr;
+    m_avgRadiance     = nullptr;
+    m_history[0]      = nullptr;
+    m_history[1]      = nullptr;
+    m_historyCount[0] = nullptr;
+    m_historyCount[1] = nullptr;
+    m_prevNormalDepth = nullptr;
 
-    m_reflectionRt  = nullptr;
-    m_reflectionFb  = nullptr;
+    m_reflectionRt    = nullptr;
+    m_reflectionFb    = nullptr;
   }
+
+  TexturePtr SsrPass::GetReflectionTexture() const { return m_reflectionReady ? m_history[m_historyIndex] : nullptr; }
 
   FramebufferPtr SsrPass::GetOutputFramebuffer() const
   {
@@ -174,6 +170,8 @@ namespace ToolKit
     TK_PROFILE_FUNCTION();
 
     Pass::PreRender();
+
+    m_reflectionReady = false;
 
     if (m_params.ColorRt == nullptr || m_params.GNormalDepthBuffer == nullptr || m_params.Cam == nullptr)
     {
@@ -206,15 +204,10 @@ namespace ToolKit
     m_resolveShader->Init();
     m_compositeShader->Init();
 
-    const int steps    = glm::clamp(m_params.StepCount, 1, m_maxStepCount);
-    const int maxSteps = ClampMaxSteps(steps);
-    if (maxSteps != m_currentMaxSteps)
-    {
-      m_ssrShader->SetDefine("SSR_STEP_COUNT", std::to_string(maxSteps));
-      m_currentMaxSteps = maxSteps;
-      TK_LOG("SsrPass: step count %d, compile time loop bound %d.", steps, maxSteps);
-    }
-
+    // The shader is shared by every viewport's pass, so the variant is selected every frame: a pass that only did it
+    // when its own count changed would march with whatever count another one selected last.
+    const int steps = glm::clamp(m_params.StepCount, 1, m_maxStepCount);
+    m_ssrShader->SetDefine("SSR_STEP_COUNT", std::to_string(ClampMaxSteps(steps)));
 
     // A shader that carries defines leaves Init without gpu data on purpose: Init only sets up the variant
     // selection, and the variant itself is compiled when a program first asks for it. Judging this one by its
@@ -242,8 +235,8 @@ namespace ToolKit
       return;
     }
 
-    // The pass reads the scene color and writes a target of its own, so it samples a single sample copy
-    // of the frame (the same trick DoFPass uses), which keeps the read and the write apart.
+    // The color the rays pick from is the previous frame's, see KeepSceneColor. A target that has to be built anew
+    // has no picture in it yet.
     TextureSettings copySet = m_params.ColorRt->Settings();
     copySet.msaaCount       = MsaaSampleCount::x0;
     copySet.GenerateMipMap  = false;
@@ -251,9 +244,11 @@ namespace ToolKit
     copySet.MagFilter       = GraphicTypes::SampleLinear;
     copySet.WarpS           = GraphicTypes::UVClampToEdge;
     copySet.WarpT           = GraphicTypes::UVClampToEdge;
+    if (m_copyTexture->m_width != m_params.ColorRt->m_width || m_copyTexture->m_height != m_params.ColorRt->m_height)
+    {
+      m_hasSceneColor = false;
+    }
     m_copyTexture->ReconstructIfNeeded(m_params.ColorRt->m_width, m_params.ColorRt->m_height, &copySet);
-
-    GetRenderer()->CopyTexture(m_params.ColorRt, m_copyTexture);
 
     m_quadPass->SetFragmentShader(m_ssrShader, GetRenderer());
     m_avgPass->SetFragmentShader(m_avgShader, GetRenderer());
@@ -267,28 +262,27 @@ namespace ToolKit
       m_passDataBufferInitialized = true;
     }
 
-    const Mat4& proj                           = m_params.Cam->GetProjectionMatrix();
-    const Mat4& view                           = m_params.Cam->GetViewMatrix();
+    const Mat4& proj = m_params.Cam->GetProjectionMatrix();
+    const Mat4& view = m_params.Cam->GetViewMatrix();
     const IVec2 size(m_copyTexture->m_width, m_copyTexture->m_height);
 
     m_passDataBuffer.m_data.view               = view;
     m_passDataBuffer.m_data.inverseProjection  = glm::inverse(proj);
     m_passDataBuffer.m_data.inverseView        = glm::inverse(view);
     m_passDataBuffer.m_data.prevViewProjection = m_prevViewProjection;
+    m_passDataBuffer.m_data.prevInverseView    = m_prevInverseView;
 
     // clip.x = P00 * x + P20 * z, clip.y = P11 * y + P21 * z, clip.w = -z
-    m_passDataBuffer.m_data.projParams        = Vec4(proj[0][0], proj[1][1], proj[2][0], proj[2][1]);
+    m_passDataBuffer.m_data.projParams         = Vec4(proj[0][0], proj[1][1], proj[2][0], proj[2][1]);
 
-    m_passDataBuffer.m_data.params            = Vec4(glm::max(m_params.Intensity, 0.0f),
-                                                     glm::max(m_params.Cam->Far(), 0.01f),
-                                                     glm::max(m_params.Thickness, 0.001f),
-                                                     glm::clamp(m_params.RoughnessCutoff, 0.0f, 1.0f));
+    m_passDataBuffer.m_data.params             = Vec4(glm::clamp(m_params.Intensity, 0.0f, 1.0f),
+                                                      glm::max(m_params.Cam->Far(), 0.01f),
+                                                      glm::max(m_params.Thickness, 0.001f),
+                                                      glm::clamp(m_params.RoughnessCutoff, 0.0f, 1.0f));
 
     // Texel and screen size: the shader needs both for the hit gather and the screen edge fade.
-    m_passDataBuffer.m_data.screenParams      = Vec4(1.0f / float(size.x),
-                                                      1.0f / float(size.y),
-                                                      float(size.x),
-                                                      float(size.y));
+    m_passDataBuffer.m_data.screenParams =
+        Vec4(1.0f / float(size.x), 1.0f / float(size.y), float(size.x), float(size.y));
 
     // Step count: the requested count, as a uniform, because the shader divides the screen diagonal by it. The
     // clamp above keeps it within the highest variant and the variant was selected above, before the shader
@@ -302,16 +296,16 @@ namespace ToolKit
     m_passDataBuffer.m_data.fades = Vec4(m_params.EdgeFade, 0.0f, 0.0f, 0.0f);
 
     // The resolution the reflection itself is built at. The targets are the bandwidth, so a level down is
-    // a quarter of the traffic (a level is a halving in each axis). The composite stays at frame resolution
-    // and upsamples what it reads, so the reflection keeps the full screen coverage; only its detail gets
-    // coarser, and the mirror sharpness goes with it.
-    const int   divisor = m_params.Quality >= 2 ? 1 : (m_params.Quality == 1 ? 2 : 4);
-    const IVec2 ssrSize = IVec2(glm::max(size.x / divisor, 1), glm::max(size.y / divisor, 1));
+    // a quarter of the traffic (a level is a halving in each axis). The forward shader upsamples what it reads, so
+    // the reflection keeps the full screen coverage; only its detail gets coarser, and the mirror sharpness goes
+    // with it.
+    const int divisor             = m_params.Quality >= 2 ? 1 : (m_params.Quality == 1 ? 2 : 4);
+    const IVec2 ssrSize           = IVec2(glm::max(size.x / divisor, 1), glm::max(size.y / divisor, 1));
 
     // History lifetime: a different camera, a resize or the first frame of the pass can not reuse the
     // accumulation, and neither can a frame that skipped the pass.
-    const ObjectId cameraId = m_params.Cam->GetIdVal();
-    bool resetHistory       = !m_hasHistory || m_historyCameraId != cameraId;
+    const ObjectId cameraId       = m_params.Cam->GetIdVal();
+    bool resetHistory             = !m_hasHistory || !m_hasSceneColor || m_historyCameraId != cameraId;
 
     if (m_historySize != ssrSize)
     {
@@ -319,23 +313,21 @@ namespace ToolKit
       resetHistory  = true;
     }
 
-    m_historyCameraId = cameraId;
+    m_historyCameraId                = cameraId;
 
     // The reflection targets: the trace carries one sample per pixel, the average the low frequency the
     // temporal clip leans on, and the history the accumulation with its sample count.
-    TextureSettings traceSet = copySet;
-    traceSet.GenerateMipMap  = false;
-    traceSet.MinFilter       = GraphicTypes::SampleNearest;
-    traceSet.MagFilter       = GraphicTypes::SampleNearest;
+    TextureSettings traceSet         = copySet;
+    traceSet.GenerateMipMap          = false;
+    traceSet.MinFilter               = GraphicTypes::SampleNearest;
+    traceSet.MagFilter               = GraphicTypes::SampleNearest;
 
-    // Nearest, always: GL ES 3.0 does not guarantee linear filtering of a float render target
-    // (OES_texture_float_linear is optional), and a device without it samples such a target as black. The
-    // composite does the upsample itself, in the shader, with four nearest taps.
+    // Nearest: the forward shader upsamples by hand, because it has to weigh the taps by their coverage.
     TextureSettings historyTargetSet = traceSet;
 
-    // The sample count fits in 8 bits (the cap is well under 255), so the counter target can be a byte per
-    // channel instead of eight.
-    TextureSettings countSet = traceSet;
+    // The sample count fits in 8 bits (the shader stores it as a fraction, see SSR_COUNT_SCALE), so the counter
+    // target can be a byte per channel.
+    TextureSettings countSet         = traceSet;
     if (m_params.Quality < 2)
     {
       // All three, not just the internal format: the pixel format and the type describe the same storage,
@@ -387,55 +379,57 @@ namespace ToolKit
                                            m_params.GNormalDepthBuffer->m_height,
                                            &historySet);
 
-    // The composite target: the frame with the reflections in it, at the frame's resolution and format so
-    // everything behind this pass reads it instead of the frame. No mip chain and no multisampling, because
-    // it is written by one full quad and then sampled one to one.
-    TextureSettings reflectionSet = copySet;
-    reflectionSet.GenerateMipMap  = false;
-    reflectionSet.MinFilter       = GraphicTypes::SampleLinear;
-    reflectionSet.MagFilter       = GraphicTypes::SampleLinear;
-    m_reflectionRt->ReconstructIfNeeded(size.x, size.y, &reflectionSet);
+    // The debug view replaces the frame, so it has the frame's size and format. Nobody pays for it otherwise.
+    if (m_params.DebugView)
+    {
+      m_reflectionRt->ReconstructIfNeeded(size.x, size.y, &copySet);
+    }
+    else
+    {
+      m_outputWritten = false;
+    }
 
-    // The accumulation runs on every frame. What keeps a still surface from crawling is no longer a fixed
-    // response: the resolve blends by how many samples a pixel holds, and the sample cap follows the
-    // roughness. A reset (a different camera, a resize) travels as the fourth component and drops the
-    // history for this frame.
+    // The accumulation runs on every frame. The resolve holds on to the history by the response setting, less where
+    // the pixel has few samples or the surface does not match. A reset (a different camera, a resize) travels as the
+    // fourth component and drops the history for this frame.
     m_passDataBuffer.m_data.temporal =
         Vec4(glm::clamp(m_params.BrdfBias, 0.0f, 1.0f), resetHistory ? 1.0f : 0.0f, 0.0f, 0.0f);
 
-    m_passDataBuffer.m_data.denoiser =
-        Vec4(glm::max(m_params.MaxSamples, 1.0f),
-             glm::max(m_params.HistoryClipWeight, 0.0f),
-             glm::clamp(m_params.HistoryResponse, 0.0f, 0.99f),
-             glm::clamp(m_params.HistoryHold, 0.0f, 0.99f));
+    m_passDataBuffer.m_data.denoiser = Vec4(glm::max(m_params.MaxSamples, 1.0f),
+                                            glm::max(m_params.HistoryClipWeight, 0.0f),
+                                            glm::clamp(m_params.HistoryResponse, 0.0f, 0.99f),
+                                            glm::clamp(m_params.HistoryHold, 0.0f, 0.99f));
 
     // Quality: how many taps the spatial filter may use, the scale the reflection was traced at so a shader
     // that needs to know the grid can ask, and the width of the lobe the trace samples.
-    const int   taps  = m_params.Quality >= 1 ? SSR_FILTER_TAPS_HIGH : SSR_FILTER_TAPS_LOW;
-    const float scale = 1.0f / float(divisor);
-    m_passDataBuffer.m_data.quality = Vec4(float(taps), scale, glm::max(m_params.LobeWidth, 0.01f), 0.0f);
+    const int taps                   = m_params.Quality >= 1 ? SSR_FILTER_TAPS_HIGH : SSR_FILTER_TAPS_LOW;
+    const float scale                = 1.0f / float(divisor);
+    m_passDataBuffer.m_data.quality  = Vec4(float(taps), scale, glm::max(m_params.LobeWidth, 0.01f), 0.0f);
 
     m_quadPass->m_params.frameBuffer->ReconstructIfNeeded({ssrSize.x, ssrSize.y, false, false});
     m_quadPass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_traceTexture);
     m_quadPass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment1,
-                                                             m_hitTexture[m_hitIndex]);
+                                                         m_hitTexture[m_hitIndex]);
 
     m_avgPass->m_params.frameBuffer->ReconstructIfNeeded({avgWidth, avgHeight, false, false});
     m_avgPass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_avgRadiance);
 
     m_resolvePass->m_params.frameBuffer->ReconstructIfNeeded({ssrSize.x, ssrSize.y, false, false});
 
-    m_compositePass->m_params.frameBuffer->ReconstructIfNeeded({size.x, size.y, false, false});
-    m_compositePass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0,
-                                                              m_reflectionRt);
+    if (m_params.DebugView)
+    {
+      m_compositePass->m_params.frameBuffer->ReconstructIfNeeded({size.x, size.y, false, false});
+      m_compositePass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0,
+                                                                m_reflectionRt);
+    }
 
-    m_quadPass->m_params.blendFunc            = BlendFunction::NONE;
-    m_quadPass->m_params.clearFrameBuffer     = GraphicBitFields::None;
-    m_avgPass->m_params.blendFunc             = BlendFunction::NONE;
-    m_avgPass->m_params.clearFrameBuffer      = GraphicBitFields::None;
-    m_resolvePass->m_params.blendFunc         = BlendFunction::NONE;
-    m_resolvePass->m_params.clearFrameBuffer  = GraphicBitFields::None;
-    m_compositePass->m_params.blendFunc       = BlendFunction::NONE;
+    m_quadPass->m_params.blendFunc             = BlendFunction::NONE;
+    m_quadPass->m_params.clearFrameBuffer      = GraphicBitFields::None;
+    m_avgPass->m_params.blendFunc              = BlendFunction::NONE;
+    m_avgPass->m_params.clearFrameBuffer       = GraphicBitFields::None;
+    m_resolvePass->m_params.blendFunc          = BlendFunction::NONE;
+    m_resolvePass->m_params.clearFrameBuffer   = GraphicBitFields::None;
+    m_compositePass->m_params.blendFunc        = BlendFunction::NONE;
     m_compositePass->m_params.clearFrameBuffer = GraphicBitFields::None;
 
     m_passDataBuffer.Invalidate();
@@ -456,7 +450,7 @@ namespace ToolKit
       return;
     }
 
-    Renderer* renderer = GetRenderer();
+    Renderer* renderer     = GetRenderer();
 
     // The shader samples the g buffer with a sampler2D, so MSAA has to be resolved away first,
     // exactly like SSAOPass and DoFPass do.
@@ -481,7 +475,6 @@ namespace ToolKit
     m_quadPass->SetFragmentShader(m_ssrShader, renderer);
     m_avgPass->SetFragmentShader(m_avgShader, renderer);
     m_resolvePass->SetFragmentShader(m_resolveShader, renderer);
-    m_compositePass->SetFragmentShader(m_compositeShader, renderer);
 
     // One history target is read and the other is written, and they swap at the end of the frame: a pass
     // can not sample the attachment it draws into.
@@ -535,7 +528,7 @@ namespace ToolKit
     {
       m_requirements.semanticTextures["s_pyramid" + std::to_string(level)] = m_depthPyramid[level];
     }
-    m_requirements.customUbos[7]                      = &m_passDataBuffer.GetBuffer();
+    m_requirements.customUbos[7] = &m_passDataBuffer.GetBuffer();
 
     ApplyRequirements(renderer);
     RenderSubPass(m_quadPass);
@@ -544,12 +537,12 @@ namespace ToolKit
     // leans on and what a pixel with few samples borrows its radiance from.
     m_requirements = PassRequirements();
     GatherRequirements(m_requirements);
-    m_requirements.fragmentShader                    = m_avgShader;
-    m_requirements.vertexShader                      = m_avgPass->m_material->GetVertexShaderVal();
-    m_requirements.program                           = m_avgPass->GetProgram();
-    m_requirements.frameBuffer                       = m_avgPass->m_params.frameBuffer;
-    m_requirements.semanticTextures["s_trace"]       = m_traceTexture;
-    m_requirements.customUbos[7]                     = &m_passDataBuffer.GetBuffer();
+    m_requirements.fragmentShader              = m_avgShader;
+    m_requirements.vertexShader                = m_avgPass->m_material->GetVertexShaderVal();
+    m_requirements.program                     = m_avgPass->GetProgram();
+    m_requirements.frameBuffer                 = m_avgPass->m_params.frameBuffer;
+    m_requirements.semanticTextures["s_trace"] = m_traceTexture;
+    m_requirements.customUbos[7]               = &m_passDataBuffer.GetBuffer();
 
     ApplyRequirements(renderer);
     RenderSubPass(m_avgPass);
@@ -569,35 +562,15 @@ namespace ToolKit
     m_requirements.semanticTextures["s_normalDepth"]     = normalDepth;
     m_requirements.semanticTextures["s_normalDepthPrev"] = m_prevNormalDepth;
     m_requirements.semanticTextures["s_hit"]             = m_hitTexture[m_hitIndex];
-    m_requirements.customUbos[7] = &m_passDataBuffer.GetBuffer();
+    m_requirements.customUbos[7]                         = &m_passDataBuffer.GetBuffer();
 
     ApplyRequirements(renderer);
     RenderSubPass(m_resolvePass);
 
-    // Phase 4: composite the accumulation over the scene copy into the pass's own target. The coverage of
-    // the trace decides which pixels take it: a reflective pixel takes the reflection, everything else
-    // keeps the forward shaded colour.
-    m_requirements = PassRequirements();
-    GatherRequirements(m_requirements);
-    m_requirements.fragmentShader                     = m_compositeShader;
-    m_requirements.vertexShader                       = m_compositePass->m_material->GetVertexShaderVal();
-    m_requirements.program                            = m_compositePass->GetProgram();
-    m_requirements.frameBuffer                        = m_compositePass->m_params.frameBuffer;
-    m_requirements.semanticTextures["s_trace"]        = m_history[writeIndex];
-    m_requirements.semanticTextures["s_sceneColor"]   = m_copyTexture;
-    m_requirements.semanticTextures["s_coverage"]     = m_historyCount[writeIndex];
-    m_requirements.semanticTextures["s_normalDepth"]  = normalDepth;
-    m_requirements.customUbos[7]                      = &m_passDataBuffer.GetBuffer();
-
-    ApplyRequirements(renderer);
-    RenderSubPass(m_compositePass);
-
-    // The quad above wrote every pixel of the target, so it now holds this frame's picture and the passes
-    // behind this one may read it.
-    m_outputWritten = true;
-    m_hasHistory    = true;
-    m_historyIndex  = writeIndex;
-    m_hitIndex      = 1 - m_hitIndex;
+    m_reflectionReady = true;
+    m_hasHistory      = true;
+    m_historyIndex    = writeIndex;
+    m_hitIndex        = 1 - m_hitIndex;
 
     // The g buffer this frame reprojected against becomes the one the next frame compares to. A copy
     // after the resolve, so the frame that was just drawn is the history and not the other way around.
@@ -606,12 +579,46 @@ namespace ToolKit
     // The reprojection of the next frame needs the view projection this frame was drawn with, and the
     // comparison against it is what told the resolve (in PreRender) whether this frame is a moving one.
     m_prevViewProjection = m_params.Cam->GetProjectionMatrix() * m_params.Cam->GetViewMatrix();
+    m_prevInverseView    = glm::inverse(m_params.Cam->GetViewMatrix());
 
     // The sample sequence rolls every frame, whether the view moves or not, so a still camera keeps
     // integrating the lobe it shows rather than freezing one sample of it. The seed walks a bounded range,
     // so the offset stays exact in a float and the sequence repeats (which is invisible: it is a sample
     // sequence, not a state).
-    m_frameIndex = m_frameIndex >= 32.0f ? 0.0f : m_frameIndex + 1.0f;
+    m_frameIndex         = m_frameIndex >= 32.0f ? 0.0f : m_frameIndex + 1.0f;
+  }
+
+  void SsrPass::KeepSceneColor()
+  {
+    // The targets were sized by this frame's PreRender; a frame the pass skipped has nothing to keep.
+    if (!m_reflectionReady)
+    {
+      m_hasSceneColor = false;
+      return;
+    }
+
+    Renderer* renderer = GetRenderer();
+    renderer->CopyTexture(m_params.ColorRt, m_copyTexture);
+    m_hasSceneColor = true;
+
+    if (!m_params.DebugView)
+    {
+      return;
+    }
+
+    m_compositePass->SetFragmentShader(m_compositeShader, renderer);
+
+    m_requirements = PassRequirements();
+    GatherRequirements(m_requirements);
+    m_requirements.fragmentShader              = m_compositeShader;
+    m_requirements.vertexShader                = m_compositePass->m_material->GetVertexShaderVal();
+    m_requirements.program                     = m_compositePass->GetProgram();
+    m_requirements.frameBuffer                 = m_compositePass->m_params.frameBuffer;
+    m_requirements.semanticTextures["s_trace"] = m_history[m_historyIndex];
+
+    ApplyRequirements(renderer);
+    RenderSubPass(m_compositePass);
+    m_outputWritten = true;
   }
 
   void SsrPass::GatherRequirements(PassRequirements& reqs)
@@ -627,6 +634,20 @@ namespace ToolKit
     TK_PROFILE_FUNCTION();
 
     Pass::PostRender();
+  }
+
+  // SsrColorPass
+  //////////////////////////////////////////
+
+  SsrColorPass::SsrColorPass(SsrPassPtr ssrPass) : Pass("SsrColorPass"), m_ssrPass(ssrPass) {}
+
+  void SsrColorPass::Render()
+  {
+    TK_PROFILE_FUNCTION();
+
+    // The nested pass is not executed here, only its copy, so it borrows this one's renderer.
+    m_ssrPass->SetRenderer(GetRenderer());
+    m_ssrPass->KeepSceneColor();
   }
 
 } // namespace ToolKit

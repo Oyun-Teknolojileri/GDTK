@@ -23,8 +23,10 @@ namespace ToolKit
     Mat4 inverseProjection;
     /** View -> world, used to carry the surface pixel back to where it was last frame. */
     Mat4 inverseView;
-    /** Previous frame's view projection, for the reprojection of the reflection history. */
+    /** Previous frame's view projection, for the reprojection of the reflection history and of the hit color. */
     Mat4 prevViewProjection;
+    /** Previous frame's view -> world, to rebuild the surface the history was written for. */
+    Mat4 prevInverseView;
     /** (P00, P11, P20, P21) - turns a view position into a UV without a matrix multiply. */
     Vec4 projParams;
     /** .x = intensity, .y = max distance (the camera's far plane), .z = thickness, .w = roughness cutoff. */
@@ -52,15 +54,12 @@ namespace ToolKit
     /** G buffer the reflection rays are marched against: world normal + linear depth + roughness. */
     RenderTargetPtr GNormalDepthBuffer = nullptr;
 
-    /**
-     * Scene color, the input of the pass only. It is read through an internal single sample copy and
-     * never written: the composite goes to a target of the pass's own, see GetOutputFramebuffer.
-     */
+    /** Scene color of the frame, single sample. SsrColorPass copies it for the next frame's rays, nothing writes it. */
     RenderTargetPtr ColorRt            = nullptr;
 
     CameraPtr Cam                      = nullptr;
 
-    /** How much of the hit color replaces the forward shaded reflection. */
+    /** How much of the cubemap reflection a trusted hit replaces. */
     float Intensity                    = 0.5f;
 
     /** Depth window around a surface hit that still counts as the same surface. */
@@ -94,13 +93,13 @@ namespace ToolKit
     float LobeWidth                    = 1.0f;
 
     /**
-     * 2 traces and resolves at frame resolution, 1 at half and 0 at a quarter, with the composite doing
+     * 2 traces and resolves at frame resolution, 1 at half and 0 at a quarter, with the forward shader doing
      * the upsample. The two reduced levels are what make the pass affordable on a mobile GPU, and they
      * cost the sharpness of a mirror in proportion.
      */
     int Quality                        = 2;
 
-    /** Output only what this pass contributes, instead of compositing it over the scene color. */
+    /** Show a stage of this pass in place of the frame, see SsrPass::GetOutputFramebuffer. */
     bool DebugView                     = false;
 
     /** Which stage the debug view shows, see SSR_DEBUG_* in ssrFrag.shader. */
@@ -111,19 +110,14 @@ namespace ToolKit
    * Screen space reflections: one ray per pixel, sampled from the surface's reflection lobe, marched
    * against the pre process g buffer.
    *
-   * A ray that finds a surface takes that surface's radiance, and the hit's trust (its confidence and the
-   * screen border fade) is the coverage the composite weighs it by. A ray that leaves the screen or finds
-   * nothing writes no coverage: the pixel keeps the forward pass's own reflection, the one that knows about
-   * the scene's reflection probes, and the history lets go of it over a few frames.
+   * It runs before the forward pass. A ray that finds a surface takes the radiance that surface had in the previous
+   * frame (SsrColorPass keeps it), and the hit's trust - its confidence and the screen border fade - is the coverage.
+   * The forward shader blends its cubemap reflection towards the result by that coverage, so both go through the same
+   * Fresnel term, albedo tint and occlusion. Where the rays find nothing the cubemaps are all there is.
    *
    * The accumulation follows the same split as the reference. A mirror is traced along the exact mirror
    * direction and takes this frame's sample as it is - nothing to average, nothing to ghost. A glossy
-   * surface goes through the spatial filter, the reprojected history and a variance clipped blend whose
-   * weight is how many samples the pixel holds.
-   *
-   * The composite goes to a target of the pass's own (see GetOutputFramebuffer): compositing back into
-   * the frame makes the pass read the target it writes, which a driver that resolves a multisampled
-   * render with a draw (Mali) can hand a frame old content.
+   * surface goes through the spatial filter, the reprojected history and a variance clipped blend.
    */
   class TK_API SsrPass : public Pass
   {
@@ -139,49 +133,55 @@ namespace ToolKit
     void GatherRequirements(PassRequirements& reqs) override;
 
     /**
-     * Where the composite of this pass goes: the frame's color with the reflections in it.
-     *
-     * Null while the target has no picture of this frame in it: the first frames, where nothing has been
-     * sized yet, and a frame the pass skipped because its shader or its parameters were missing. A caller
-     * then has to fall back to the frame it gave the pass.
+     * The reflection of this frame, rgb the radiance and a the coverage, at the resolution of the quality setting.
+     * Null when the pass did not run: its shader or its parameters were missing.
+     */
+    TexturePtr GetReflectionTexture() const;
+
+    /**
+     * The debug view, which replaces the frame. Null while there is none, the caller then shows the frame. The
+     * reflections themselves have no target of their own, the forward pass shades with GetReflectionTexture.
      */
     FramebufferPtr GetOutputFramebuffer() const;
+
+    /** Copies the color of this frame for the rays of the next one, and draws the debug view when it is on. */
+    void KeepSceneColor();
 
    public:
     SsrPassParams m_params;
 
    private:
     /** Phase one: one ray per pixel, and the coverage of what the march found. */
-    FullQuadPassPtr m_quadPass        = nullptr;
-    ShaderPtr m_ssrShader             = nullptr;
+    FullQuadPassPtr m_quadPass           = nullptr;
+    ShaderPtr m_ssrShader                = nullptr;
 
     /** Build pass for the min depth hierarchy: one draw per level, all with the same shader. */
-    FullQuadPassPtr m_pyramidPass     = nullptr;
-    ShaderPtr m_pyramidShader         = nullptr;
+    FullQuadPassPtr m_pyramidPass        = nullptr;
+    ShaderPtr m_pyramidShader            = nullptr;
 
     /** Phase two: the 1/8 resolution average of the trace, the anchor the temporal clip leans on. */
-    FullQuadPassPtr m_avgPass         = nullptr;
-    ShaderPtr m_avgShader             = nullptr;
+    FullQuadPassPtr m_avgPass            = nullptr;
+    ShaderPtr m_avgShader                = nullptr;
 
     /** Phase three: spatial filter, reprojection and the variance clipped accumulation. */
-    FullQuadPassPtr m_resolvePass     = nullptr;
-    ShaderPtr m_resolveShader         = nullptr;
+    FullQuadPassPtr m_resolvePass        = nullptr;
+    ShaderPtr m_resolveShader            = nullptr;
 
-    /** Phase four: composite the accumulated reflection over the scene color. */
-    FullQuadPassPtr m_compositePass   = nullptr;
-    ShaderPtr m_compositeShader       = nullptr;
+    /** Draws the debug view. */
+    FullQuadPassPtr m_compositePass      = nullptr;
+    ShaderPtr m_compositeShader          = nullptr;
 
-    /** Single sample copy of the scene color: the pass reads it while writing a target of its own. */
-    RenderTargetPtr m_copyTexture     = nullptr;
+    /** Color of the previous frame, what the rays pick their radiance from. */
+    RenderTargetPtr m_copyTexture        = nullptr;
 
     /** Blue noise tile the trace draws its sample from. */
-    TexturePtr m_blueNoise            = nullptr;
+    TexturePtr m_blueNoise               = nullptr;
 
     /** This frame's reflection and its coverage, produced by the trace phase. */
-    RenderTargetPtr m_traceTexture    = nullptr;
+    RenderTargetPtr m_traceTexture       = nullptr;
 
     /** Where each ray ended, for the reprojection of the reflected content. */
-    RenderTargetPtr m_hitTexture[2]   = {nullptr, nullptr};
+    RenderTargetPtr m_hitTexture[2]      = {nullptr, nullptr};
 
     /** Levels of the min depth hierarchy the march climbs, level 0 half the screen. */
     static constexpr int m_pyramidLevels = 6;
@@ -193,7 +193,7 @@ namespace ToolKit
     /** 1/8 resolution average of the trace. */
     RenderTargetPtr m_avgRadiance     = nullptr;
 
-    /** Accumulated reflection (rgb) and its variance (a), one read and one written. */
+    /** Accumulated reflection (rgb) and its coverage (a), one read and one written. */
     RenderTargetPtr m_history[2]      = {nullptr, nullptr};
 
     /** How many samples the accumulation holds, per pixel, carried next to the radiance. */
@@ -202,7 +202,7 @@ namespace ToolKit
     /** The g buffer of the frame the history was written for, for the reprojection's disocclusion test. */
     RenderTargetPtr m_prevNormalDepth = nullptr;
 
-    /** The color the composite phase writes: the frame with the reflections in it. */
+    /** The debug view. Sized only while it is on. */
     RenderTargetPtr m_reflectionRt    = nullptr;
     FramebufferPtr m_reflectionFb     = nullptr;
 
@@ -221,25 +221,48 @@ namespace ToolKit
     /** View projection of the last frame that accumulated, for the reprojection. */
     Mat4 m_prevViewProjection         = Mat4(1.0f);
 
+    /** View to world of the same frame. */
+    Mat4 m_prevInverseView            = Mat4(1.0f);
+
+    /** Set once m_copyTexture holds the color of a frame of this size. */
+    bool m_hasSceneColor              = false;
+
+    /** Set when the pass produced this frame's reflection. */
+    bool m_reflectionReady            = false;
+
     /** Seed of this frame's sample sequence. Wraps, so the offset stays exact in a float. */
     float m_frameIndex                = 0.0f;
 
-    /** Set once the composite phase left a composite of this frame in m_reflectionFb. */
+    /** Set while m_reflectionFb holds a debug view. */
     bool m_outputWritten              = false;
 
     SsrPassDataBuffer m_passDataBuffer;
-    bool m_passDataBufferInitialized  = false;
+    bool m_passDataBufferInitialized    = false;
 
     /** Set once a fragment shader is known to not compile, so the pass stays out of the frame. */
-    bool m_shaderUnavailable          = false;
+    bool m_shaderUnavailable            = false;
 
     /** Highest SSR_STEP_COUNT variant the fragment shader is compiled with. */
     static constexpr int m_maxStepCount = 64;
-
-    /** SSR_STEP_COUNT the fragment shader was last compiled with (-1 = never). */
-    int m_currentMaxSteps             = -1;
   };
 
   typedef std::shared_ptr<SsrPass> SsrPassPtr;
+
+  /**
+   * The second half of the reflections, behind the forward pass and the bloom: hands the finished color of the frame
+   * to SsrPass::KeepSceneColor. A pass of its own because the two halves sit on both sides of the forward pass.
+   */
+  class TK_API SsrColorPass : public Pass
+  {
+   public:
+    explicit SsrColorPass(SsrPassPtr ssrPass);
+
+    void Render() override;
+
+   private:
+    SsrPassPtr m_ssrPass = nullptr;
+  };
+
+  typedef std::shared_ptr<SsrColorPass> SsrColorPassPtr;
 
 } // namespace ToolKit

@@ -23,7 +23,7 @@ TK_SAMPLER_BINDING(0) uniform sampler2D s_trace; // rgb: this frame's reflection
 // block: the weight is the inverse of the luminance, bounded.
 void main()
 {
-	vec2  texel  = ssrPass.screenParams.xy * 8.0;
+	vec2  texel  = ssrPass.screenParams.xy / max(ssrPass.quality.y, 0.001);
 	vec2  origin = v_texture - texel * 3.5;
 	vec3  sum    = vec3(0.0);
 	float weight = 0.0;

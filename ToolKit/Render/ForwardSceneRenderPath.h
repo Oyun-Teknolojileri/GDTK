@@ -118,12 +118,12 @@ namespace ToolKit
        * Tests every candidate against the depth of the frame it was drawn in, at the end of that frame, and
        * fills lastAudit. The read is blocking, so this costs a pipeline stall per frame: measurement only.
        */
-      bool audit        = false;
+      bool audit             = false;
 
       /** With the audit on, whether it reads the frame's depth back to count the hidden meshes. Off, the audit
        *  only reports what costs nothing to know (drops, grid age), so the blocking read cannot drain the GPU and
        *  make the asynchronous grid read land sooner than it would in a real frame. */
-      bool auditCompare = true;
+      bool auditCompare      = true;
 
       /** Whether the depth grid also keeps the casters nobody sees the shadow of out of the shadow maps. */
       bool cullShadowCasters = true;
@@ -149,6 +149,7 @@ namespace ToolKit
     CubeMapPassPtr m_skyPass                         = nullptr;
     SSAOPassPtr m_ssaoPass                           = nullptr;
     SsrPassPtr m_ssrPass                             = nullptr;
+    SsrColorPassPtr m_ssrColorPass                   = nullptr;
     BloomPassPtr m_bloomPass                         = nullptr;
     DoFPassPtr m_dofPass                             = nullptr;
     GammaTonemapFxaaPassPtr m_gammaTonemapFxaaPass   = nullptr;

@@ -18,18 +18,17 @@ precision highp int;
 
 TK_LOC(2) in vec2 v_texture;
 
-// rgb: the accumulated reflection, a: its variance. The composite reads the rgb, the temporal resolve of
-// the next frame reads both.
+// rgb: the accumulated reflection, a: how much of the pixel it answers. The forward shader reads both, and so does
+// the next frame.
 layout (location = 0) out vec4 fragColor;
 
-// r: how many samples the accumulation holds for this pixel. It decides how much of a new frame comes
-// through, in place of a fixed response.
+// r: how many samples the accumulation holds for this pixel, over SSR_COUNT_SCALE.
 layout (location = 1) out vec4 fragCount;
 
 TK_SAMPLER_BINDING(0) uniform sampler2D s_trace;           // rgb: this frame's reflection, a: coverage (the hit's trust).
 TK_SAMPLER_BINDING(1) uniform sampler2D s_avgRadiance;     // 1/8 resolution average of the trace.
-TK_SAMPLER_BINDING(2) uniform sampler2D s_history;         // rgb: accumulated reflection, a: variance.
-TK_SAMPLER_BINDING(3) uniform sampler2D s_historyCount;    // r: accumulated sample count.
+TK_SAMPLER_BINDING(2) uniform sampler2D s_history;         // rgb: accumulated reflection, a: coverage.
+TK_SAMPLER_BINDING(3) uniform sampler2D s_historyCount;    // r: accumulated sample count, over SSR_COUNT_SCALE.
 TK_SAMPLER_BINDING(4) uniform sampler2D s_normalDepth;     // rg: world normal, b: depth, a: roughness.
 TK_SAMPLER_BINDING(5) uniform sampler2D s_normalDepthPrev; // The same g buffer, one frame ago.
 TK_SAMPLER_BINDING(6) uniform sampler2D s_hit;             // xy: ray end uv, z: its depth, w: ray length.
@@ -56,12 +55,22 @@ TK_SAMPLER_BINDING(6) uniform sampler2D s_hit;             // xy: ray end uv, z:
 // can not see, so a neighbourhood that happens to agree on a wrong value is still pulled back.
 #define SSR_AVG_RADIANCE_WEIGHT 0.2
 
-// Variance assumed for a pixel with no usable history: high enough that the filter trusts a single sample
-// less, low enough that it does not reject the frame outright.
-#define SSR_DEFAULT_VARIANCE 1.0
+// The sample count is stored as a fraction of this: the lower qualities keep it in a target that holds zero to one,
+// where a plain count is cut to one sample.
+#define SSR_COUNT_SCALE 64.0
 
-// Share of the 1/8 resolution average mixed into every new sample. It used to be 1 / (count + 1), which with
-// a counter stuck at one meant half; a fixed five percent holds a firefly without blurring the reflection.
+// Taps whose ray length is averaged for the reprojection of the reflected image, next to the pixel's own.
+#define SSR_LENGTH_TAPS 4
+
+// Vote of a ray that hit nothing in that average. It ended somewhere on the way, so its length is only a hint, but
+// one that is far better than none: see the image candidate.
+#define SSR_LENGTH_MISS_WEIGHT 0.1
+
+// How fast a history is dropped as the surface it was written for leaves the plane of this one. In inverse units of
+// the distance to the eye: at 40, a gap of 2 percent of the distance leaves less than half.
+#define SSR_PLANE_SHARPNESS 40.0
+
+// Share of the 1/8 resolution average mixed into every new sample, ballast against a firefly.
 #define SSR_AVG_RADIANCE_PULL 0.05
 
 const vec2 HALTON_OFFSETS[SSR_FILTER_TAPS] = vec2[SSR_FILTER_TAPS](
@@ -83,7 +92,7 @@ vec3 WorldNormal(vec4 gBuffer)
 // within what a hole of this distance spans; both terms are ratios, so nothing is tuned per scene scale.
 float SurfaceWeight(vec4 center, vec4 neighbour)
 {
-	if (neighbour.b <= 0.0)
+	if (neighbour.b <= 0.0 || !SsrHasNormal(neighbour))
 	{
 		return 0.0;
 	}
@@ -98,9 +107,35 @@ float SurfaceWeight(vec4 center, vec4 neighbour)
 
 // Distance between two radiance values. The exponential bounds a firefly's vote instead of letting it
 // drag the average on its own.
-float RadianceWeight(vec3 center, vec3 other, float variance)
+float RadianceWeight(vec3 center, vec3 other)
 {
-	return max(exp(-(0.6 + variance * 0.1) * length(center - other)), 0.01);
+	return max(exp(-0.7 * length(center - other)), 0.01);
+}
+
+// Vote of a ray in the average of the ray lengths.
+float LengthWeight(float coverage)
+{
+	return coverage > 0.0 ? 1.0 : SSR_LENGTH_MISS_WEIGHT;
+}
+
+// How much the surface the previous frame had at `prevUV` is the surface of this pixel: the same plane, the same
+// orientation and the same roughness. Measured against the plane and not the depth, because the reflected image is
+// looked up at another point of the same floor, whose depth differs while the surface does not.
+float HistoryMatch(vec2 prevUV, vec3 worldPos, vec3 worldNormal, float depth, float roughness)
+{
+	vec4 prev = texture(s_normalDepthPrev, prevUV);
+	if (prev.b <= 0.0 || !SsrHasNormal(prev))
+	{
+		return 0.0;
+	}
+
+	// Both frames are drawn with the same lens.
+	vec3  prevPos    = (ssrPass.prevInverseView * vec4(SsrViewPos(prevUV, prev.b), 1.0)).xyz;
+	float planeTerm  = exp(-abs(dot(prevPos - worldPos, worldNormal)) / max(depth, 0.001) * SSR_PLANE_SHARPNESS);
+	float normalTerm = pow(max(dot(worldNormal, normalize(decodeNormal(prev.rg))), 0.0), 16.0);
+	float roughTerm  = exp(-abs(prev.a - roughness) * 8.0);
+
+	return planeTerm * normalTerm * roughTerm;
 }
 
 // Pulls a value into the box around `centre` with the given extent, along the line to the centre. Used to
@@ -125,7 +160,7 @@ void main()
 
 	// Not a reflective surface: nothing to accumulate, and the composite leaves the pixel to the forward
 	// shading.
-	if (depth <= 0.0 || gBuf.a >= ssrPass.params.w)
+	if (depth <= 0.0 || gBuf.a >= ssrPass.params.w || !SsrHasNormal(gBuf))
 	{
 		return;
 	}
@@ -138,138 +173,37 @@ void main()
 	if (ssrPass.flags.x > 0.5)
 	{
 		fragColor = center;
-		fragCount = vec4(1.0, 1.0, 0.0, 0.0);
 		return;
 	}
 
-	// A mirror is sampled along the exact mirror direction, so there is no stochastic noise to accumulate
-	// and nothing to ghost: keeping a history for it is what put bands on a moving mirror. It takes this
-	// frame's sample as it is, see the end of the resolve.
-	bool isMirror = roughness < SSR_MIRROR_ROUGHNESS;
-
-	// --- reprojection --------------------------------------------------------------------------------
-	// Surface candidate: where this pixel was last frame, through the camera motion. An object's own motion is
-	// not followed; its history fails the disocclusion test and the ray end candidate below covers it.
-	vec3 viewPos     = SsrViewPos(uv, depth);
-	vec4 worldPos    = ssrPass.inverseView * vec4(viewPos, 1.0);
-	vec4 prevClip    = ssrPass.prevViewProjection * worldPos;
-	vec2 surfacePrevUV = prevClip.xy / max(abs(prevClip.w), 1e-6) * 0.5 + 0.5;
-#ifdef VULKAN
-	surfacePrevUV.y = 1.0 - surfacePrevUV.y;
-#endif
-
-	// Hit candidate: the point the ray ended at, projected with the previous frame's view projection. A
-	// miss ends at the last position the march reached, so it has a candidate too.
-	vec4  hitSample = texture(s_hit, uv);
-	vec2  hitPrevUV = surfacePrevUV;
-	vec4  hitPrev   = vec4(0.0);
-	bool  hitValid  = false;
-	if (hitSample.z > 0.0)
+	// A mirror is sampled along the exact mirror direction: there is nothing to average and nothing to ghost, so it
+	// takes this frame's sample as it is.
+	if (roughness < SSR_MIRROR_ROUGHNESS)
 	{
-		vec3 hitView  = SsrViewPos(hitSample.xy, hitSample.z);
-		vec4 hitWorld = ssrPass.inverseView * vec4(hitView, 1.0);
-		vec4 hitClip  = ssrPass.prevViewProjection * hitWorld;
-		hitPrevUV     = hitClip.xy / max(abs(hitClip.w), 1e-6) * 0.5 + 0.5;
-#ifdef VULKAN
-		hitPrevUV.y = 1.0 - hitPrevUV.y;
-#endif
-		hitPrev  = texture(s_normalDepthPrev, clamp(hitPrevUV, vec2(0.0), vec2(1.0)));
-		hitValid = hitClip.w > 0.0 && all(greaterThan(hitPrevUV, vec2(0.0))) &&
-		           all(lessThan(hitPrevUV, vec2(1.0)));
-	}
-
-	// Which candidate the history agrees with. The surface candidate is the accumulator's own pixel, so it
-	// wins unless the hit candidate lands on a surface that is clearly the same thing - which is what
-	// carries the parallax of a reflection whose content moved across a still surface.
-	vec2 chosenUV   = surfacePrevUV;
-	vec4 chosenPrev = texture(s_normalDepthPrev, clamp(surfacePrevUV, vec2(0.0), vec2(1.0)));
-
-	if (hitValid)
-	{
-		vec3  normal   = WorldNormal(gBuf);
-		float hitSim   = dot(normal, WorldNormal(hitPrev));
-		float surfSim  = dot(normal, WorldNormal(chosenPrev));
-
-		if (hitSim > 0.9999 && hitSim + 1.0e-3 > surfSim &&
-		    abs(hitPrev.a - roughness) < abs(chosenPrev.a - roughness) + 1.0e-3)
-		{
-			chosenUV   = hitPrevUV;
-			chosenPrev = hitPrev;
-		}
-	}
-
-	// Disocclusion: how much the surface the history lands on is the surface this pixel is now. Both
-	// terms are smooth, so a mismatch weights the history down instead of cutting it. A reset (a different
-	// camera, a resize, the first frame) takes the history out of the picture for this frame.
-	bool  inside       = all(greaterThan(chosenUV, vec2(0.0))) && all(lessThan(chosenUV, vec2(1.0)));
-	float disocclusion = 0.0;
-	if (ssrPass.temporal.y > 0.5)
-	{
-		inside = false;
-	}
-
-	if (inside && chosenPrev.b > 0.0)
-	{
-		vec3  normal       = WorldNormal(gBuf);
-		vec3  normalPrev   = WorldNormal(chosenPrev);
-		float normalTerm   = exp(-abs(1.0 - max(0.0, dot(normal, normalPrev))) * 1.4);
-		float depthTerm    = exp(-abs(chosenPrev.b - depth) / max(depth, 0.001));
-		disocclusion       = normalTerm * depthTerm;
-	}
-
-	// The history is read every frame and the disocclusion factor scales how fast it is replaced, instead of
-	// deciding whether it may be read at all. With the threshold the factor is a switch: a pixel whose
-	// factor sits around it drops its whole accumulation one frame and starts again from one sample the
-	// next, and since one sample per frame is all a stochastic ray has, that showed as a reflection that
-	// crawls. Scaled, a pixel converges to 1 / (1 - disocclusion) samples: a good match walks up to the cap,
-	// a poor one slides down to a single frame, and nothing is discontinuous in between - which is what the
-	// reference's own counter does, its threshold applies to a different decision.
-	float cap      = max(8.0, ssrPass.denoiser.x * SSR_SAMPLES_FOR_ROUGHNESS(roughness));
-	vec2  clampedUV = clamp(chosenUV, vec2(0.0), vec2(1.0));
-	vec4  history   = texture(s_history, clampedUV);
-	float count     = clamp(texture(s_historyCount, clampedUV).r * disocclusion + 1.0, 1.0, cap);
-	float variance  = mix(SSR_DEFAULT_VARIANCE, history.a, clamp(disocclusion, 0.0, 1.0));
-
-	// Coverage is carried across frames: how much of this pixel the ray answers, smoothed so that one sampled
-	// direction cannot switch the whole pixel on and off. It rides in the counter target's green channel and is
-	// read at the reprojected position like the reflection it weighs, scaled by the disocclusion: read at the
-	// pixel itself it stayed on the screen while the camera moved, so a reflection's strength trailed behind
-	// its surface and leaked onto whatever moved under that pixel.
-	float prevCover = texture(s_historyCount, clampedUV).g * disocclusion;
-
-	// How fast a pixel that answers again comes back, and how fast one that stops answering lets go, both from
-	// the settings: the pair is what a project tunes between a still and a moving camera.
-	float coverageHold = clamp(ssrPass.denoiser.w, 0.0, 0.99);
-
-	// A pixel the ray did not answer keeps the reflection it already had and only loses weight. Writing the
-	// environment's radiance here instead is what made a pixel jump between a screen space reflection and the
-	// sky from one frame to the next; decaying the weight lets the same pixel settle onto the forward pass's
-	// own probe or sky over a handful of frames, and the accumulation it left behind is still in place when
-	// the ray answers again.
-	if (center.a <= 0.0)
-	{
-		fragColor = history;
-		fragCount = vec4(1.0, prevCover * coverageHold, 0.0, 0.0);
+		fragColor = center;
+		fragCount = vec4(1.0 / SSR_COUNT_SCALE, 0.0, 0.0, 0.0);
 		return;
 	}
 
-	// A hit moves the coverage towards its trust, not towards one: a hit the screen border has faded out lets
-	// go of the pixel the way a miss does, so the forward pass's reflection shows there instead of the sky. A
-	// miss above is the same blend with a target of zero.
-	float coverage = mix(prevCover, clamp(center.a, 0.0, 1.0), 1.0 - coverageHold);
+	// --- spatial filter of this frame's samples -------------------------------------------------------
+	// The window is in texels of the resolution the reflection was traced at. Every sample votes for the radiance by
+	// its trust: a miss carries no radiance - its rgb is zero, not a reflection. It does vote for the coverage. One
+	// ray says all or nothing about a pixel, and taken alone that made the handover to the cubemap flicker; the share
+	// of the rays around it that hit is what the pixel really sees.
+	vec2  texel       = ssrPass.screenParams.xy / max(ssrPass.quality.y, 0.001);
+	vec3  avgRadiance = texture(s_avgRadiance, uv).rgb;
 
-	// --- spatial filter of this frame's sample --------------------------------------------------------
-	// The window is in texels of the resolution the reflection was traced at: in full resolution texels a
-	// half or quarter resolution trace filtered over a half or a quarter of the window it is meant to.
-	vec2 texel        = ssrPass.screenParams.xy / max(ssrPass.quality.y, 0.001);
-	vec3 avgRadiance  = texture(s_avgRadiance, uv).rgb;
-
-	// Every sample votes by its trust. A miss carries no radiance - its rgb is zero, not a reflection - and
-	// taken at face value it pulled the average towards black, hardest in a dark scene where the radiance
-	// weight of a zero is high: reflections darkened at their edges and wherever the hits were sparse.
-	float weightSum   = RadianceWeight(avgRadiance, center.rgb, variance) * center.a;
+	float weightSum   = center.a > 0.0 ? RadianceWeight(avgRadiance, center.rgb) * center.a : 0.0;
 	vec3  filtered    = center.rgb * weightSum;
 	float squareSum   = dot(center.rgb, center.rgb) * weightSum;
+	float coverSum    = center.a;
+	float coverWeight = 1.0;
+
+	// The distance of the reflected image from the eye, averaged as its inverse. That is what the image's movement on
+	// the screen is proportional to, and it keeps one ray that ran to the horizon from outvoting the rest.
+	float eyeDistance   = length(SsrViewPos(uv, depth));
+	float lengthWeight  = LengthWeight(center.a);
+	float inverseLength = lengthWeight / (eyeDistance + texture(s_hit, uv).w);
 
 	for (int i = 0; i < SSR_FILTER_TAPS; ++i)
 	{
@@ -280,85 +214,115 @@ void main()
 			break;
 		}
 
-		vec2 tapUV = uv + HALTON_OFFSETS[i] * texel;
-		vec4 tap   = texture(s_normalDepth, tapUV);
-
-		float weight = SurfaceWeight(gBuf, tap);
+		vec2  tapUV  = uv + HALTON_OFFSETS[i] * texel;
+		float weight = SurfaceWeight(gBuf, texture(s_normalDepth, tapUV));
 		if (weight <= 0.0)
 		{
 			continue;
 		}
 
 		vec4 tapTrace = texture(s_trace, tapUV);
+		coverSum     += tapTrace.a * weight;
+		coverWeight  += weight;
+
+		if (i < SSR_LENGTH_TAPS)
+		{
+			float vote     = LengthWeight(tapTrace.a) * weight;
+			lengthWeight  += vote;
+			inverseLength += vote / (eyeDistance + texture(s_hit, tapUV).w);
+		}
+
 		if (tapTrace.a <= 0.0)
 		{
 			continue;
 		}
 
-		weight *= RadianceWeight(avgRadiance, tapTrace.rgb, variance) * tapTrace.a;
-
+		weight    *= RadianceWeight(avgRadiance, tapTrace.rgb) * tapTrace.a;
 		weightSum += weight;
 		filtered  += weight * tapTrace.rgb;
 		squareSum += dot(tapTrace.rgb, tapTrace.rgb) * weight;
 	}
 
-	vec3  localMean     = filtered / max(weightSum, 1e-4);
-	float localVariance = max(squareSum / max(weightSum, 1e-4) - dot(localMean, localMean), 0.0);
-	vec3  newSignal     = localMean;
+	float newCover = clamp(coverSum / coverWeight, 0.0, 1.0);
 
-	// --- variance clipping and blend -----------------------------------------------------------------
-	// A mirror has nothing to average and nothing to ghost: it takes this frame's sample as it is. The
-	// filter above is built for the stochastic lobe and would smear a mirror reflection away.
-	if (isMirror)
+	// --- reprojection ---------------------------------------------------------------------------------
+	// Surface candidate: where this pixel was last frame, through the camera motion. An object's own motion is not
+	// followed, its history fails the match below.
+	vec3 viewPos     = SsrViewPos(uv, depth);
+	vec3 worldPos    = (ssrPass.inverseView * vec4(viewPos, 1.0)).xyz;
+	vec3 worldNormal = normalize(decodeNormal(gBuf.rg));
+
+	vec2  prevUV     = uv;
+	float match      = 0.0;
+	if (ssrPass.temporal.y <= 0.5)
 	{
-		fragColor = vec4(center.rgb, 0.0);
-		fragCount = vec4(1.0, coverage, 0.0, 0.0);
+		if (SsrPreviousUV(viewPos, prevUV))
+		{
+			match = HistoryMatch(prevUV, worldPos, worldNormal, depth, roughness);
+		}
+
+		// Image candidate. A reflection does not move with the surface that shows it, it moves like the image behind
+		// that surface: as far past it, along the view ray, as the reflected ray went. The surface candidate alone
+		// leaves the image standing on the floor while the camera moves, which is the smear behind a reflection.
+		vec2 imageUV;
+		vec3 imagePos = normalize(viewPos) * (lengthWeight / inverseLength);
+		if (SsrPreviousUV(imagePos, imageUV))
+		{
+			float imageMatch = HistoryMatch(imageUV, worldPos, worldNormal, depth, roughness);
+			if (imageMatch >= match * 0.9)
+			{
+				prevUV = imageUV;
+				match  = imageMatch;
+			}
+		}
+	}
+
+	float cap     = max(8.0, ssrPass.denoiser.x * SSR_SAMPLES_FOR_ROUGHNESS(roughness));
+	vec4  history = match > 0.0 ? texture(s_history, prevUV) : vec4(0.0);
+	float count   = match > 0.0 ? texture(s_historyCount, prevUV).r * SSR_COUNT_SCALE : 0.0;
+	count         = clamp(count * match + 1.0, 1.0, cap);
+
+	// No ray around here found anything. The pixel keeps the reflection it had and loses weight, so it settles on the
+	// cubemaps over a few frames instead of jumping.
+	if (weightSum <= 0.0)
+	{
+		fragColor = vec4(history.rgb, history.a * match * clamp(ssrPass.denoiser.w, 0.0, 0.99));
+		fragCount = vec4(count / SSR_COUNT_SCALE, 0.0, 0.0, 0.0);
 		return;
 	}
 
+	vec3  localMean     = filtered / weightSum;
+	float localVariance = max(squareSum / weightSum - dot(localMean, localMean), 0.0);
+
+	// --- variance clipping and blend ------------------------------------------------------------------
 	// The local statistics bound what the history may contribute, widened towards the frame's average
 	// radiance so the low frequency the window can not see is not clipped away. The mean leans the same
 	// way, which keeps a pixel that sits next to a large change from holding its old value.
-	vec3  mean     = mix(localMean, avgRadiance, SSR_AVG_RADIANCE_WEIGHT);
-	vec3  colorStd = (vec3(sqrt(localVariance)) + vec3(length(localMean - avgRadiance))) *
-	                 max(ssrPass.denoiser.y, 0.0) * SSR_CLIP_SCALE;
-	vec3  extent   = max(colorStd, vec3(1e-4));
+	vec3 mean   = mix(localMean, avgRadiance, SSR_AVG_RADIANCE_WEIGHT);
+	vec3 extent = max((vec3(sqrt(localVariance)) + vec3(length(localMean - avgRadiance))) *
+	                      max(ssrPass.denoiser.y, 0.0) * SSR_CLIP_SCALE,
+	                  vec3(1e-4));
 
-	// The history is clipped into that box and the new sample into the same one, and the two are blended by
-	// the disocclusion driven share below.
-	//
-	// The new sample used to be pulled towards the 1/8 average by 1 / (count + 1) first. That was written
-	// for a counter that grows towards the sample cap, where the pull is a few percent; the counter reads
-	// one, so the pull sat at its maximum of one half and half of every coarse average was smeared into
-	// every reflection sample. The clip below already keeps an outlier inside the local statistics, which is
-	// what the pull was for, so it is gone rather than re-tuned to a constant.
 	vec3 clippedHistory = ClipAabb(mean, extent, history.rgb);
+	vec3 newSignal      = mix(localMean, avgRadiance, SSR_AVG_RADIANCE_PULL);
 
-	// A little of the low frequency every frame, as ballast for a single sample: enough to hold a firefly and
-	// not enough to smear the reflection the way the old count driven pull did.
-	newSignal = mix(newSignal, avgRadiance, SSR_AVG_RADIANCE_PULL);
-	newSignal = ClipAabb(avgRadiance, extent, newSignal);
+	// The history keeps the share of the setting where the surface matches, and never more than its samples are
+	// worth: a pixel that just came into view averages its first frames evenly instead of holding on to the first.
+	float blend = min(clamp(ssrPass.denoiser.z, 0.0, 0.99) * smoothstep(0.0, 1.0, match), 1.0 - 1.0 / count);
 
-	// How much of the history the result keeps, from the disocclusion factor itself. The counter is written
-	// for the debug view but not trusted with the blend: it is a value read back from a target, and a target
-	// that reads as one sample while it holds thirty cannot be told apart from a rejected history from here,
-	// whereas the factor is computed from this frame's own g buffer.
-	float blend  = mix(0.0, clamp(ssrPass.denoiser.z, 0.0, 0.99), smoothstep(0.0, 1.0, clamp(disocclusion, 0.0, 1.0)));
-	vec3  result = mix(newSignal, clippedHistory, blend);
-
-	// Temporal variance: how far the accumulated value sits from what this frame produced. The reference
-	// uses it to decide which tiles need a new ray; here it feeds the debug view and stays available.
-	float temporalVariance = pow(Luminance(result) - Luminance(clippedHistory), 2.0);
-	float outVariance      = mix(temporalVariance, localVariance, 1.0 - blend);
+	// Radiance and coverage are averaged together, the radiance weighed by the coverage it came with. A frame in which
+	// few rays hit then says little about the color as well.
+	float coverage = mix(newCover, history.a, blend);
+	vec3  result   = mix(newSignal * newCover, clippedHistory * history.a, blend) / max(coverage, 1e-4);
 
 	if (any(isnan(result)) || any(isinf(result)))
 	{
-		result      = vec3(0.0);
-		outVariance = SSR_DEFAULT_VARIANCE;
+		result   = vec3(0.0);
+		coverage = 0.0;
 	}
 
-	fragColor = vec4(result, outVariance);
-	fragCount = vec4(count, coverage, 0.0, 0.0);
+	fragColor = vec4(result, coverage);
+	fragCount = vec4(count / SSR_COUNT_SCALE, 0.0, 0.0, 0.0);
 }
 
 	-->

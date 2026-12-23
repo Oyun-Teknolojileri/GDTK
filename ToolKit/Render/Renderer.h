@@ -657,6 +657,12 @@ namespace ToolKit
     /** Ambient occlusion texture to be applied. If ao is not enabled, set this explicitly to null. */
     void SetAmbientOcclusionTexture(TexturePtr aoTexture, float strength = 1.0f);
 
+    /**
+     * Screen space reflection the next draws blend their cubemap reflection with, see SsrPass. Read only by programs
+     * compiled with SSR 1. Set it to null when the reflections are off.
+     */
+    void SetScreenReflectionTexture(TexturePtr reflection);
+
     /** Sets the current material to use in render. */
     void SetMaterial(Material* mat);
 
@@ -761,21 +767,22 @@ namespace ToolKit
     std::array<int, RHIConstants::MaxSpotLightPerObject> m_activeSpotLightIndices;
     DrawCommand m_drawCommand;
 
-    int m_activePointLightCount   = 0;
-    int m_activeSpotLightCount    = 0;
-    bool m_ambientOcculusionInUse = false;
+    int m_activePointLightCount    = 0;
+    int m_activeSpotLightCount     = 0;
+    bool m_ambientOcculusionInUse  = false;
 
-    FramebufferPtr m_framebuffer  = nullptr;
-    TexturePtr m_shadowAtlas      = nullptr;
-    RenderTargetPtr m_brdfLut     = nullptr;
-    TexturePtr m_aoTexture        = nullptr;
+    FramebufferPtr m_framebuffer   = nullptr;
+    TexturePtr m_shadowAtlas       = nullptr;
+    RenderTargetPtr m_brdfLut      = nullptr;
+    TexturePtr m_aoTexture         = nullptr;
+    TexturePtr m_reflectionTexture = nullptr;
 
     /** 1x1 black textures bound to a sampler slot a draw leaves empty; see GetDefaultTexture. */
-    TexturePtr m_defaultTex2D     = nullptr;
-    TexturePtr m_defaultTexArray  = nullptr;
-    TexturePtr m_defaultTex3D     = nullptr;
+    TexturePtr m_defaultTex2D      = nullptr;
+    TexturePtr m_defaultTexArray   = nullptr;
+    TexturePtr m_defaultTex3D      = nullptr;
     /** Stand-in for an unbound usampler3D slot: one RGBA32UI texel of zeros. */
-    TexturePtr m_defaultTex3DUint = nullptr;
+    TexturePtr m_defaultTex3DUint  = nullptr;
 
     /** Extra textures bound by Render(job) *after* BindPipeline so they survive the Vulkan
      * descriptor wipe in VulkanBackend::BindPipeline. Key is the shader-side sampler name

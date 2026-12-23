@@ -27,6 +27,12 @@ namespace ToolKit
     float SsaoStrength                = 1.0f;
 
     /**
+     * Screen space reflection of this frame, rgb the radiance and a how much of the pixel it answers. The opaque
+     * surfaces blend their cubemap reflection towards it. Null while the reflections are off.
+     */
+    TexturePtr SsrTexture             = nullptr;
+
+    /**
      * Forward pre process only: render the normal and depth target at half the frame's size. The
      * passes that read it - ambient occlusion and depth of field - work at half resolution anyway, so
      * this is four times fewer fragments for the same picture. Screen space reflections read it at
@@ -117,20 +123,23 @@ namespace ToolKit
 
    private:
     /** Whether the range being drawn binds the occlusion map; selects SSAO in defaultFragment.shader. */
-    bool m_occlusionInRange = false;
-    int m_shadowPCF         = 0;
+    bool m_occlusionInRange  = false;
+
+    /** Whether the range being drawn binds the screen space reflection; selects SSR in defaultFragment.shader. */
+    bool m_reflectionInRange = false;
+    int m_shadowPCF          = 0;
 
     /** Cascade blend state the fragment shader was built for. -1 so the first frame always sets it. */
-    int m_cascadeBlend      = -1;
+    int m_cascadeBlend       = -1;
 
     /** Number of shadow cascades the fragment shader was built for. -1 so the first frame always sets it. */
-    int m_cascadeCount      = -1;
+    int m_cascadeCount       = -1;
 
     /** Shadow master switch the fragment shader was built for. -1 so the first frame always sets it. */
-    int m_castShadow        = -1;
+    int m_castShadow         = -1;
 
     /** Probe GI debug view the fragment shader was built for. -1 so the first frame always sets it. */
-    int m_probeGIDensity    = -1;
+    int m_probeGIDensity     = -1;
 
     MaterialPtr m_programConfigMat;
 

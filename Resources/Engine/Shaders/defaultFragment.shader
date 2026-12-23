@@ -13,10 +13,12 @@
 	<define name = "ShadingMode" val="0,1,2,3,4,5" />
 	<define name = "IndirectLight" val="3,0,1,2" />
 	<define name = "SSAO" val="1,0" />
+	<define name = "SSR" val="0,1" />
 	<texture slot = "0" name = "s_diffuseColor" />
 	<texture slot = "1" name = "s_emissiveColor" />
 	<texture slot = "4" name = "s_metallicRoughness" />
 	<texture slot = "9" name = "s_normalMap" />
+	<texture slot = "14" name = "s_screenReflection" />
 	<texture slot = "17" name = "s_lightmap" />
 	<source>
 	<!--
@@ -53,6 +55,43 @@
 
 	#define INDIRECT_HAS_LIGHTMAP (IndirectLight == INDIRECT_LIGHTMAP || IndirectLight == INDIRECT_ANY)
 	#define INDIRECT_HAS_PROBE (IndirectLight == INDIRECT_PROBE || IndirectLight == INDIRECT_ANY)
+
+	// Screen space reflection, see SsrPass. ForwardRenderPass selects it for the opaque surfaces while the reflections
+	// are on. INDIRECT_ANY already uses the 16 samplers a GL ES 3.0 device guarantees, so it has to stay off there.
+	#ifndef SSR
+		#define SSR 0
+	#endif
+
+	#if SSR
+	TK_SAMPLER_BINDING(14) uniform sampler2D s_screenReflection; // rgb: radiance, a: coverage
+
+	// The reflection of this pixel. The lower quality levels trace fewer pixels than the frame has; the four texels
+	// around it are then weighed by their coverage as well, because a texel nothing was found for has no radiance.
+	vec4 ScreenReflection()
+	{
+		ivec2 size     = textureSize(s_screenReflection, 0);
+		vec2 viewport  = perDraw._viewportSizeAndPad.xy;
+		if (float(size.x) >= viewport.x)
+		{
+			return texelFetch(s_screenReflection, min(ivec2(gl_FragCoord.xy), size - 1), 0);
+		}
+
+		vec2 position  = gl_FragCoord.xy / viewport * vec2(size) - 0.5;
+		ivec2 base     = ivec2(floor(position));
+		vec2 part      = position - floor(position);
+		vec4 sum       = vec4(0.0);
+		for (int i = 0; i < 4; ++i)
+		{
+			ivec2 corner = ivec2(i & 1, i >> 1);
+			vec4 texel   = texelFetch(s_screenReflection, clamp(base + corner, ivec2(0), size - 1), 0);
+			vec2 share   = mix(1.0 - part, part, vec2(corner));
+			float weight = share.x * share.y * texel.a;
+			sum         += vec4(texel.rgb * weight, weight);
+		}
+
+		return vec4(sum.rgb / max(sum.a, 1e-4), sum.a);
+	}
+	#endif
 
 	TK_LOC(0) in vec3 v_worldPos;
 	TK_LOC(1) in vec3 v_worldNormal;
@@ -186,7 +225,8 @@
 		// IBLPBR returns the cubemap specular term and hands the sky's diffuse back
 		// separately: a local volume carries no diffuse any more, so the probe volume
 		// below replaces exactly the sky ambient and nothing else.
-		vec3 ibl = iblSpecular * ambientOcclusion + iblDiffuse * ambientOcclusion;
+		vec3 specularAmbient = iblSpecular * ambientOcclusion;
+		vec3 diffuseAmbient  = iblDiffuse * ambientOcclusion;
 
 		// Baked probe volume. Where it covers the pixel it is the whole diffuse term: the bake
 		// already contains the sky and the scene's light with the visibility the probe saw, so
@@ -245,14 +285,23 @@
 			                           clamp(probeLuminance / skyLuminance, 0.0, 1.0) :
 			                           1.0;
 
-			vec3 probeSpecular = iblSpecular * mix(1.0, specularOcc, probeWeight);
-
-			ibl = probeSpecular * ambientOcclusion +
-			      mix(iblDiffuse * ambientOcclusion, probeDiffuse, probeWeight);
+			specularAmbient *= mix(1.0, specularOcc, probeWeight);
+			diffuseAmbient   = mix(diffuseAmbient, probeDiffuse, probeWeight);
 		}
 	#endif
 
-		irradiance += ibl;
+	#if SSR
+		// What the screen shows of the reflection takes the place of what the cubemaps guess. Both are radiance along
+		// the reflected direction, so it goes through the same specular term, and the handover from one to the other
+		// changes the picture only as far as the two disagree. The probe's specular occlusion is not applied: it
+		// answers for a sky the cubemap could not see, and the ray saw what is there.
+		vec4 reflection = ScreenReflection();
+		specularAmbient = mix(specularAmbient,
+		                      SpecularDFG(dfg, f0) * energyComp * reflection.rgb * ambientOcclusion,
+		                      reflection.a);
+	#endif
+
+		irradiance += specularAmbient + diffuseAmbient;
 
 		fragColor = vec4(irradiance, color.a) + vec4(emissive, 0.0);
 	}

@@ -15,6 +15,7 @@ TK_UBO_BINDING(7) uniform SsrPassData
   mat4 inverseProjection;  // Clip -> view, to rebuild the view position from linear depth.
   mat4 inverseView;        // View -> world, for the reprojection of the previous frame.
   mat4 prevViewProjection; // Previous frame's view projection, to find where this surface was.
+  mat4 prevInverseView;    // Previous frame's view -> world, to rebuild the surface the history was written for.
   vec4 projParams;         // (P00, P11, P20, P21): view position -> UV without a matrix multiply.
   vec4 params;             // x: intensity, y: max distance (the camera's far plane), z: thickness, w: roughness cutoff
   vec4 screenParams;       // xy: 1 / size (texel size), zw: size in pixels

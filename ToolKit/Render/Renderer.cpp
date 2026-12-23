@@ -23,12 +23,12 @@
 #include "Mesh.h"
 #include "Node.h"
 #include "Pass.h"
+#include "Profiler.h"
 #include "RHI.h"
 #include "RenderSystem.h"
 #include "Scene.h"
 #include "Shader.h"
 #include "Skeleton.h"
-#include "Profiler.h"
 #include "Stats.h"
 #include "Surface.h"
 #include "TKAssert.h"
@@ -71,6 +71,7 @@ namespace ToolKit
   void Renderer::EndRenderFrame()
   {
     SetAmbientOcclusionTexture(nullptr);
+    SetScreenReflectionTexture(nullptr);
     m_sky               = nullptr;
     m_lightmapIntensity = 1.0f;
 
@@ -1166,6 +1167,8 @@ namespace ToolKit
     m_drawCommand.SetAmbientOcclusionStrength(strength);
   }
 
+  void Renderer::SetScreenReflectionTexture(TexturePtr reflection) { m_reflectionTexture = reflection; }
+
   void Renderer::SetMaterial(Material* mat)
   {
     TK_PROFILE_FUNCTION();
@@ -1551,6 +1554,15 @@ namespace ToolKit
     {
       if (int slot = m_currentProgram->GetTextureSlot("s_ambientOcclusion"); slot != -1)
         SetTexture((ubyte) slot, m_aoTexture);
+    }
+
+    // Screen space reflection.
+    if (m_reflectionTexture != nullptr)
+    {
+      if (int slot = m_currentProgram->GetTextureSlot("s_screenReflection"); slot != -1)
+      {
+        SetTexture((ubyte) slot, m_reflectionTexture);
+      }
     }
 
     // Bind shadow map if activated.

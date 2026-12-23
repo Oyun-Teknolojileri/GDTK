@@ -30,7 +30,7 @@ layout (location = 0) out vec4 fragColor;
 // reached rather than at zero, so its history is carried along the direction the ray went.
 layout (location = 1) out vec4 fragHit;
 
-TK_SAMPLER_BINDING(0) uniform sampler2D s_diffuseColor; // Scene color, HDR and pre tonemap.
+TK_SAMPLER_BINDING(0) uniform sampler2D s_diffuseColor; // Color of the previous frame, HDR and pre tonemap.
 TK_SAMPLER_BINDING(1) uniform sampler2D s_normalDepth;  // rg: world normal, b: linear depth, a: roughness.
 
 // The min depth hierarchy, level 0 half the screen and each level after it half of the one before. The
@@ -289,7 +289,7 @@ void main()
 	// screen space march finds nothing the coverage is zero and the pixel keeps the forward pass's reflection.
 	//
 	// No geometry here (sky, background) or a surface too rough to mirror anything: no reflection.
-	if (linearDepth <= 0.0 || roughness >= ssrPass.params.w)
+	if (linearDepth <= 0.0 || roughness >= ssrPass.params.w || !SsrHasNormal(gBuffer))
 	{
 		fragColor = DebugViewEnabled() ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(0.0);
 		return;
@@ -332,7 +332,7 @@ void main()
 	if (rayDir.z > 0.0)
 	{
 		fragColor = DebugViewEnabled() ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(0.0);
-		fragHit   = vec4(0.0);
+		fragHit   = vec4(uv, linearDepth, 0.0);
 		return;
 	}
 
@@ -616,7 +616,7 @@ void main()
 	float trust = 0.0;
 	if (confidence > 0.0)
 	{
-		trust = clamp(confidence * EdgeFade(hitUV) * minAdvance, 0.0, 1.0);
+		trust = clamp(confidence * EdgeFade(hitUV) * minAdvance * ssrPass.params.x, 0.0, 1.0);
 	}
 
 	// Confidence and the screen border both hand the pixel back to the forward pass's own reflection, the one
@@ -627,10 +627,26 @@ void main()
 	//
 	// The hit color is read at full resolution. A rough surface gets its blur from the sampled lobe and the
 	// temporal resolve; a mip picked from the reflection cone on top of that showed no visible difference.
+	//
+	// This pass runs before the frame is shaded, so the color is the previous frame's, read where the hit was on
+	// that screen. A hit that was not on it has no color and is a miss.
 	vec3 hitRadiance = vec3(0.0);
+	vec2 hitPrevUV;
+	if (confidence > 0.0 && (ssrPass.temporal.y > 0.5 || !SsrPreviousUV(SsrViewPos(hitUV, hitDepthOut), hitPrevUV)))
+	{
+		confidence = 0.0;
+	}
+
 	if (confidence > 0.0)
 	{
-		hitRadiance = textureLod(s_diffuseColor, hitUV, 0.0).rgb;
+		hitRadiance = textureLod(s_diffuseColor, hitPrevUV, 0.0).rgb;
+
+		// The color already holds the reflections of the frame before. A value that is not a number would come back
+		// through them every frame from here on.
+		if (any(isnan(hitRadiance)) || any(isinf(hitRadiance)))
+		{
+			hitRadiance = vec3(0.0);
+		}
 		fragHit     = vec4(hitUV, hitDepthOut, hitDistance);
 	}
 	else
