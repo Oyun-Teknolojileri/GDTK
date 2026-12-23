@@ -449,8 +449,7 @@ behind the surface, along the view ray, as the reflected ray went, which is how 
 Its distance is averaged as an inverse over the nearest taps. Either place counts only as far as the previous
 g buffer holds the same plane, normal and roughness there (`HistoryMatch`). The history is clipped to the local
 variance, and its share is History Response times that match, never more than `1 - 1/count`, with `count` the
-samples the pixel holds. The count is stored as a fraction (`SSR_COUNT_SCALE`), because the lower qualities keep
-it in an eight bit target. Five percent of the 1/8 resolution average goes into every new sample as ballast
+samples the pixel holds. The count is stored as a fraction (`SSR_COUNT_SCALE`), because its target has eight bits. Five percent of the 1/8 resolution average goes into every new sample as ballast
 against a firefly.
 
 There is no composite pass. `defaultFragment.shader` blends the result (`SSR` define, sampler slot 14, set by
@@ -494,10 +493,13 @@ the pass for the whole surface.
 The reflection has one quality setting, SSRQuality, next to the switch in the post processing panel, with
 three levels. High traces and resolves at frame resolution with fifteen filter taps; Mid does both at half
 (a quarter of the pixels) and Low at a quarter (a sixteenth), with the forward shader upsampling what it reads,
-the sample counter in an eight bit target below High and Low also cutting the filter to six taps. The
-numbers on a Mali G71 at 2220x1080, same scene and knobs, the pass costing what it costs over a frame with
-it switched off (47.6 ms): High 243.5 ms, Mid 120.8 ms, Low 84.0 ms, so 196, 73 and 36 ms for the pass
-itself (measured with the composite pass that is gone now). For reference, the simpler single pass reflection this replaced cost 23 ms and looked like a
+and Low also cutting the filter to six taps. Below High the g buffer may be half the frame's size
+(`HalfResolutionForwardPreProcess`); High forces it to full size, and the ambient occlusion then keeps the size it
+has without the reflections. The numbers on a Mali G71 (`reflective.scene`, 918x1887, 16 steps, unpaced), as what the
+frame costs over one with the reflections off (33.5 ms): High 70 ms, Mid 21 ms, Low 9 ms. They were 189, 65 and 32 ms
+before the pyramid went, the targets were narrowed, the quads cleared their targets and the shader math was reduced.
+Of the 70 ms the march is about 20, and the surfaces rougher than 0.6 are 27: SSRRoughnessCutoff is the knob to reach
+for first. For reference, the simpler single pass reflection this replaced cost 23 ms and looked like a
 stochastic sample with no accumulation. What the levels buy is paid for in mirror sharpness: High keeps a
 silhouette sharp, Mid softens it, and Low shows the quarter resolution grid at the edge of a mirror.
 
@@ -507,16 +509,14 @@ and a device without it samples black. A target narrowed to FormatRGBA8 has to h
 narrowed with it for the same class of reason: the internal format alone leaves the framebuffer incomplete
 on GL ES, the resolve's writes go nowhere and the accumulation stays black with no error logged.
 
-The march itself is hierarchical. A min depth pyramid (ssrDepthPyramidFrag.shader) is built every frame
-from the g buffer's linear depth, level 0 half the screen and each level after it half of the one before,
-background counting as the far plane. While the tile the ray is in holds nothing in front of it, the step
-covers a whole tile of the current level and the ray climbs; when the tile does hold something, the ray
-descends before stepping. The hit test stays against the exact g buffer, so the pyramid only decides how far
-a step may jump - it never declares a hit. Measured on the reflective scene the step budget this consumes
-drops from 0.54 to 0.51 of the requested count for the same picture; SSR_USE_PYRAMID 0 turns the march
-back into a flat one, which is how that is measured, and debug view 10 shows the fraction of the budget each
-pixel spent. The flat march already covers the screen in the requested count on this scene, so the hierarchy
-buys cost headroom rather than reach: it is what keeps a low step count usable on a phone.
+The march runs on the distance along the ray only. The ray is projected once into homogeneous screen coordinates
+(`SsrProjectHomogeneous`), where it stays a line, and the distance at which it leaves the screen or the camera's
+range is solved before the loop, so a step is a multiply-add, a division and one depth fetch. The depth comes from
+`SsrDepthRT`, a one channel copy of the g buffer's depth: the fetches are scattered, and the 8 byte g buffer texel
+missed the cache on every one. There is no min depth pyramid any more. A step covers the screen diagonal over the
+step count, 131 pixels at 16 steps on a phone, which is more than the widest tile the pyramid vouched for: it never
+lengthened a step, cost a second fetch per step, and its descents ate the step budget. Without it one percent more
+of the rays find their surface.
 
 The two numbers the sampler draws per pixel come from a 128x128 void and cluster blue noise tile
 (Resources/Engine/Textures/blueNoise.png, generated by 	mp/gen_bluenoise.py and checksummed into the

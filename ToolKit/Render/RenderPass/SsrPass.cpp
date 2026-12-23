@@ -83,8 +83,7 @@ namespace ToolKit
     // Phase one writes one sample per pixel, phase two its 1/8 resolution average, phase three filters
     // it in screen space and accumulates it. The forward pass reads the result.
     m_traceTexture                  = MakeNewPtr<RenderTarget>("SsrTraceRT");
-    m_hitTexture[0]                 = MakeNewPtr<RenderTarget>("SsrHit0RT");
-    m_hitTexture[1]                 = MakeNewPtr<RenderTarget>("SsrHit1RT");
+    m_hitTexture                    = MakeNewPtr<RenderTarget>("SsrHitRT");
     m_avgRadiance                   = MakeNewPtr<RenderTarget>("SsrAvgRadianceRT");
     m_history[0]                    = MakeNewPtr<RenderTarget>("SsrHistory0RT");
     m_history[1]                    = MakeNewPtr<RenderTarget>("SsrHistory1RT");
@@ -96,14 +95,11 @@ namespace ToolKit
     m_avgPass->m_params.frameBuffer = MakeNewPtr<Framebuffer>("SsrAvgFB");
     m_avgShader                     = GetShaderManager()->Create<Shader>(ShaderPath("ssrAvgRadianceFrag.shader", true));
 
-    m_pyramidPass                   = MakeNewPtr<FullQuadPass>();
-    m_pyramidPass->m_params.frameBuffer = MakeNewPtr<Framebuffer>("SsrPyramidFB");
-    m_pyramidShader = GetShaderManager()->Create<Shader>(ShaderPath("ssrDepthPyramidFrag.shader", true));
+    m_depthPass                     = MakeNewPtr<FullQuadPass>();
+    m_depthPass->m_params.frameBuffer   = MakeNewPtr<Framebuffer>("SsrDepthFB");
+    m_depthShader                       = GetShaderManager()->Create<Shader>(ShaderPath("ssaoDepthFrag.shader", true));
 
-    for (int level = 0; level < m_pyramidLevels; ++level)
-    {
-      m_depthPyramid[level] = MakeNewPtr<RenderTarget>("SsrDepthPyramid" + std::to_string(level));
-    }
+    m_linearDepth                       = MakeNewPtr<RenderTarget>("SsrDepthRT");
 
     m_resolvePass                       = MakeNewPtr<FullQuadPass>();
     m_resolvePass->m_params.frameBuffer = MakeNewPtr<Framebuffer>("SsrResolveFB");
@@ -116,21 +112,18 @@ namespace ToolKit
 
   SsrPass::~SsrPass()
   {
-    m_quadPass      = nullptr;
-    m_ssrShader     = nullptr;
-    m_copyTexture   = nullptr;
-    m_blueNoise     = nullptr;
+    m_quadPass        = nullptr;
+    m_ssrShader       = nullptr;
+    m_copyTexture     = nullptr;
+    m_blueNoise       = nullptr;
 
-    m_avgPass       = nullptr;
-    m_avgShader     = nullptr;
+    m_avgPass         = nullptr;
+    m_avgShader       = nullptr;
 
-    m_pyramidPass   = nullptr;
-    m_pyramidShader = nullptr;
+    m_depthPass       = nullptr;
+    m_depthShader     = nullptr;
 
-    for (int level = 0; level < m_pyramidLevels; ++level)
-    {
-      m_depthPyramid[level] = nullptr;
-    }
+    m_linearDepth     = nullptr;
 
     m_resolvePass     = nullptr;
     m_resolveShader   = nullptr;
@@ -139,8 +132,7 @@ namespace ToolKit
     m_compositeShader = nullptr;
 
     m_traceTexture    = nullptr;
-    m_hitTexture[0]   = nullptr;
-    m_hitTexture[1]   = nullptr;
+    m_hitTexture      = nullptr;
     m_avgRadiance     = nullptr;
     m_history[0]      = nullptr;
     m_history[1]      = nullptr;
@@ -200,7 +192,7 @@ namespace ToolKit
     // is still selected before the first compile.
     m_ssrShader->Init();
     m_avgShader->Init();
-    m_pyramidShader->Init();
+    m_depthShader->Init();
     m_resolveShader->Init();
     m_compositeShader->Init();
 
@@ -208,6 +200,7 @@ namespace ToolKit
     // when its own count changed would march with whatever count another one selected last.
     const int steps = glm::clamp(m_params.StepCount, 1, m_maxStepCount);
     m_ssrShader->SetDefine("SSR_STEP_COUNT", std::to_string(ClampMaxSteps(steps)));
+    m_ssrShader->SetDefine("SSR_DEBUG_VIEW", m_params.DebugView ? "1" : "0");
 
     // A shader that carries defines leaves Init without gpu data on purpose: Init only sets up the variant
     // selection, and the variant itself is compiled when a program first asks for it. Judging this one by its
@@ -225,9 +218,9 @@ namespace ToolKit
     // The rest of the shaders carry no defines, so Init compiled them above and a null gpu data here is a
     // real compile error. Same rule as the trace: report once, keep the pass out of the frame.
     if (m_avgShader->m_gpuData == nullptr || m_resolveShader->m_gpuData == nullptr ||
-        m_pyramidShader->m_gpuData == nullptr || m_compositeShader->m_gpuData == nullptr)
+        m_depthShader->m_gpuData == nullptr || m_compositeShader->m_gpuData == nullptr)
     {
-      TK_ERR("SsrPass: the pyramid, average, resolve or composite shader did not compile, screen space "
+      TK_ERR("SsrPass: the depth, average, resolve or composite shader did not compile, screen space "
              "reflections are disabled.");
       m_shaderUnavailable = true;
       m_outputWritten     = false;
@@ -252,7 +245,7 @@ namespace ToolKit
 
     m_quadPass->SetFragmentShader(m_ssrShader, GetRenderer());
     m_avgPass->SetFragmentShader(m_avgShader, GetRenderer());
-    m_pyramidPass->SetFragmentShader(m_pyramidShader, GetRenderer());
+    m_depthPass->SetFragmentShader(m_depthShader, GetRenderer());
     m_resolvePass->SetFragmentShader(m_resolveShader, GetRenderer());
     m_compositePass->SetFragmentShader(m_compositeShader, GetRenderer());
 
@@ -266,19 +259,18 @@ namespace ToolKit
     const Mat4& view = m_params.Cam->GetViewMatrix();
     const IVec2 size(m_copyTexture->m_width, m_copyTexture->m_height);
 
-    m_passDataBuffer.m_data.view               = view;
-    m_passDataBuffer.m_data.inverseProjection  = glm::inverse(proj);
-    m_passDataBuffer.m_data.inverseView        = glm::inverse(view);
-    m_passDataBuffer.m_data.prevViewProjection = m_prevViewProjection;
-    m_passDataBuffer.m_data.prevInverseView    = m_prevInverseView;
+    m_passDataBuffer.m_data.view           = view;
+    m_passDataBuffer.m_data.prevView       = m_prevView;
+    m_passDataBuffer.m_data.viewToPrevView = m_prevView * glm::inverse(view);
+    m_passDataBuffer.m_data.viewToPrevClip = m_prevViewProjection * glm::inverse(view);
 
     // clip.x = P00 * x + P20 * z, clip.y = P11 * y + P21 * z, clip.w = -z
-    m_passDataBuffer.m_data.projParams         = Vec4(proj[0][0], proj[1][1], proj[2][0], proj[2][1]);
+    m_passDataBuffer.m_data.projParams     = Vec4(proj[0][0], proj[1][1], proj[2][0], proj[2][1]);
 
-    m_passDataBuffer.m_data.params             = Vec4(glm::clamp(m_params.Intensity, 0.0f, 1.0f),
-                                                      glm::max(m_params.Cam->Far(), 0.01f),
-                                                      glm::max(m_params.Thickness, 0.001f),
-                                                      glm::clamp(m_params.RoughnessCutoff, 0.0f, 1.0f));
+    m_passDataBuffer.m_data.params         = Vec4(glm::clamp(m_params.Intensity, 0.0f, 1.0f),
+                                                  glm::max(m_params.Cam->Far(), 0.01f),
+                                                  glm::max(m_params.Thickness, 0.001f),
+                                                  glm::clamp(m_params.RoughnessCutoff, 0.0f, 1.0f));
 
     // Texel and screen size: the shader needs both for the hit gather and the screen edge fade.
     m_passDataBuffer.m_data.screenParams =
@@ -293,13 +285,16 @@ namespace ToolKit
 
     // The screen border the reflections fade out across. It lives in the pass data rather than in the shader
     // so it can be tuned per project without a recompile.
-    m_passDataBuffer.m_data.fades = Vec4(m_params.EdgeFade, 0.0f, 0.0f, 0.0f);
+    m_passDataBuffer.m_data.fades = Vec4(m_params.EdgeFade,
+                                         1.0f / float(m_params.GNormalDepthBuffer->m_width),
+                                         1.0f / float(m_params.GNormalDepthBuffer->m_height),
+                                         0.0f);
 
     // The resolution the reflection itself is built at. The targets are the bandwidth, so a level down is
     // a quarter of the traffic (a level is a halving in each axis). The forward shader upsamples what it reads, so
     // the reflection keeps the full screen coverage; only its detail gets coarser, and the mirror sharpness goes
     // with it.
-    const int divisor             = m_params.Quality >= 2 ? 1 : (m_params.Quality == 1 ? 2 : 4);
+    const int divisor             = TracesFullResolution(m_params.Quality) ? 1 : (m_params.Quality == 1 ? 2 : 4);
     const IVec2 ssrSize           = IVec2(glm::max(size.x / divisor, 1), glm::max(size.y / divisor, 1));
 
     // History lifetime: a different camera, a resize or the first frame of the pass can not reuse the
@@ -325,42 +320,33 @@ namespace ToolKit
     // Nearest: the forward shader upsamples by hand, because it has to weigh the taps by their coverage.
     TextureSettings historyTargetSet = traceSet;
 
-    // The sample count fits in 8 bits (the shader stores it as a fraction, see SSR_COUNT_SCALE), so the counter
-    // target can be a byte per channel.
+    // One channel is all the ray length and the depth copy hold. The wide targets are what the pass spends its
+    // bandwidth on.
+    TextureSettings depthSet         = traceSet;
+    depthSet.InternalFormat          = GraphicTypes::FormatR16F;
+    depthSet.Format                  = GraphicTypes::FormatRed;
+    depthSet.Type                    = GraphicTypes::TypeFloat;
+
+    // The sample count fits in 8 bits, the shader stores it as a fraction (SSR_COUNT_SCALE). All three, not just
+    // the internal format: the pixel format and the type describe the same storage, and a target whose internal
+    // format is a byte but whose type says float is an incomplete framebuffer on GL ES - the resolve then writes
+    // nothing and the accumulation stays black.
     TextureSettings countSet         = traceSet;
-    if (m_params.Quality < 2)
-    {
-      // All three, not just the internal format: the pixel format and the type describe the same storage,
-      // and a target whose internal format is a byte but whose type says float is an incomplete
-      // framebuffer on GL ES - the resolve then writes nothing and the accumulation stays black.
-      countSet.InternalFormat = GraphicTypes::FormatRGBA8;
-      countSet.Format         = GraphicTypes::FormatRGBA;
-      countSet.Type           = GraphicTypes::TypeUnsignedByte;
-    }
+    countSet.InternalFormat          = GraphicTypes::FormatR8;
+    countSet.Format                  = GraphicTypes::FormatRed;
+    countSet.Type                    = GraphicTypes::TypeUnsignedByte;
 
     m_traceTexture->ReconstructIfNeeded(ssrSize.x, ssrSize.y, &traceSet);
-    m_hitTexture[0]->ReconstructIfNeeded(ssrSize.x, ssrSize.y, &traceSet);
-    m_hitTexture[1]->ReconstructIfNeeded(ssrSize.x, ssrSize.y, &traceSet);
+    m_hitTexture->ReconstructIfNeeded(ssrSize.x, ssrSize.y, &depthSet);
     m_history[0]->ReconstructIfNeeded(ssrSize.x, ssrSize.y, &historyTargetSet);
     m_history[1]->ReconstructIfNeeded(ssrSize.x, ssrSize.y, &historyTargetSet);
     m_historyCount[0]->ReconstructIfNeeded(ssrSize.x, ssrSize.y, &countSet);
     m_historyCount[1]->ReconstructIfNeeded(ssrSize.x, ssrSize.y, &countSet);
 
-    // The min depth hierarchy the march climbs. Level 0 is half the screen and every level after it half
-    // of the one before, so a step taken at level k covers 2^k of level 0's tiles at once.
-    TextureSettings pyramidSet = traceSet;
-    pyramidSet.MinFilter       = GraphicTypes::SampleNearest;
-    pyramidSet.MagFilter       = GraphicTypes::SampleNearest;
-    pyramidSet.WarpS           = GraphicTypes::UVClampToEdge;
-    pyramidSet.WarpT           = GraphicTypes::UVClampToEdge;
-
-    for (int level = 0; level < m_pyramidLevels; ++level)
-    {
-      const int divisor = 1 << (level + 1);
-      m_depthPyramid[level]->ReconstructIfNeeded(glm::max(ssrSize.x / divisor, 1),
-                                                 glm::max(ssrSize.y / divisor, 1),
-                                                 &pyramidSet);
-    }
+    // The depth the march reads, at the size of the g buffer it is taken from.
+    m_linearDepth->ReconstructIfNeeded(m_params.GNormalDepthBuffer->m_width,
+                                       m_params.GNormalDepthBuffer->m_height,
+                                       &depthSet);
 
     const int avgWidth  = glm::max(ssrSize.x / SSR_AVG_RADIANCE_DIVISOR, 1);
     const int avgHeight = glm::max(ssrSize.y / SSR_AVG_RADIANCE_DIVISOR, 1);
@@ -408,8 +394,11 @@ namespace ToolKit
 
     m_quadPass->m_params.frameBuffer->ReconstructIfNeeded({ssrSize.x, ssrSize.y, false, false});
     m_quadPass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_traceTexture);
-    m_quadPass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment1,
-                                                         m_hitTexture[m_hitIndex]);
+    m_quadPass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment1, m_hitTexture);
+
+    m_depthPass->m_params.frameBuffer->ReconstructIfNeeded(
+        {m_linearDepth->m_width, m_linearDepth->m_height, false, false});
+    m_depthPass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_linearDepth);
 
     m_avgPass->m_params.frameBuffer->ReconstructIfNeeded({avgWidth, avgHeight, false, false});
     m_avgPass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_avgRadiance);
@@ -423,14 +412,13 @@ namespace ToolKit
                                                                 m_reflectionRt);
     }
 
-    m_quadPass->m_params.blendFunc             = BlendFunction::NONE;
-    m_quadPass->m_params.clearFrameBuffer      = GraphicBitFields::None;
-    m_avgPass->m_params.blendFunc              = BlendFunction::NONE;
-    m_avgPass->m_params.clearFrameBuffer       = GraphicBitFields::None;
-    m_resolvePass->m_params.blendFunc          = BlendFunction::NONE;
-    m_resolvePass->m_params.clearFrameBuffer   = GraphicBitFields::None;
-    m_compositePass->m_params.blendFunc        = BlendFunction::NONE;
-    m_compositePass->m_params.clearFrameBuffer = GraphicBitFields::None;
+    // Every quad covers its whole target. It is cleared all the same: without a clear a tile based gpu loads the old
+    // content of every tile from memory first, only to overwrite it.
+    for (const FullQuadPassPtr& pass : {m_depthPass, m_quadPass, m_avgPass, m_resolvePass, m_compositePass})
+    {
+      pass->m_params.blendFunc        = BlendFunction::NONE;
+      pass->m_params.clearFrameBuffer = GraphicBitFields::ColorBits;
+    }
 
     m_passDataBuffer.Invalidate();
     m_passDataBuffer.Map();
@@ -486,29 +474,17 @@ namespace ToolKit
     m_resolvePass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment1,
                                                             m_historyCount[writeIndex]);
 
-    // Phase 0: the min depth hierarchy the march climbs. One draw per level, each reading the level below
-    // it - the g buffer for the first - so a level costs a quarter of the one below in pixels.
-    for (int level = 0; level < m_pyramidLevels; ++level)
-    {
-      TexturePtr pyramidSource = level == 0 ? normalDepth : m_depthPyramid[level - 1];
+    // Phase 0: the depth channel on its own, see s_linearDepth in ssrFrag.shader.
+    m_requirements = PassRequirements();
+    GatherRequirements(m_requirements);
+    m_requirements.fragmentShader                    = m_depthShader;
+    m_requirements.vertexShader                      = m_depthPass->m_material->GetVertexShaderVal();
+    m_requirements.program                           = m_depthPass->GetProgram();
+    m_requirements.frameBuffer                       = m_depthPass->m_params.frameBuffer;
+    m_requirements.semanticTextures["s_normalDepth"] = normalDepth;
 
-      m_pyramidPass->m_params.frameBuffer->ReconstructIfNeeded(
-          {m_depthPyramid[level]->m_width, m_depthPyramid[level]->m_height, false, false});
-      m_pyramidPass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0,
-                                                              m_depthPyramid[level]);
-
-      m_requirements = PassRequirements();
-      GatherRequirements(m_requirements);
-      m_requirements.fragmentShader                     = m_pyramidShader;
-      m_requirements.vertexShader                       = m_pyramidPass->m_material->GetVertexShaderVal();
-      m_requirements.program                            = m_pyramidPass->GetProgram();
-      m_requirements.frameBuffer                        = m_pyramidPass->m_params.frameBuffer;
-      m_requirements.semanticTextures["s_pyramidDepth"] = pyramidSource;
-      m_requirements.customUbos[7]                      = &m_passDataBuffer.GetBuffer();
-
-      ApplyRequirements(renderer);
-      RenderSubPass(m_pyramidPass);
-    }
+    ApplyRequirements(renderer);
+    RenderSubPass(m_depthPass);
 
     // Phase 1: one ray per pixel. A hit leaves with its radiance and its trust as the coverage, a miss with
     // no coverage, which leaves the pixel to the forward pass's reflection.
@@ -524,11 +500,8 @@ namespace ToolKit
     {
       m_requirements.semanticTextures["s_blueNoise"] = m_blueNoise;
     }
-    for (int level = 0; level < m_pyramidLevels; ++level)
-    {
-      m_requirements.semanticTextures["s_pyramid" + std::to_string(level)] = m_depthPyramid[level];
-    }
-    m_requirements.customUbos[7] = &m_passDataBuffer.GetBuffer();
+    m_requirements.semanticTextures["s_linearDepth"] = m_linearDepth;
+    m_requirements.customUbos[7]                     = &m_passDataBuffer.GetBuffer();
 
     ApplyRequirements(renderer);
     RenderSubPass(m_quadPass);
@@ -561,7 +534,7 @@ namespace ToolKit
     m_requirements.semanticTextures["s_historyCount"]    = m_historyCount[readIndex];
     m_requirements.semanticTextures["s_normalDepth"]     = normalDepth;
     m_requirements.semanticTextures["s_normalDepthPrev"] = m_prevNormalDepth;
-    m_requirements.semanticTextures["s_hit"]             = m_hitTexture[m_hitIndex];
+    m_requirements.semanticTextures["s_hit"]             = m_hitTexture;
     m_requirements.customUbos[7]                         = &m_passDataBuffer.GetBuffer();
 
     ApplyRequirements(renderer);
@@ -570,7 +543,6 @@ namespace ToolKit
     m_reflectionReady = true;
     m_hasHistory      = true;
     m_historyIndex    = writeIndex;
-    m_hitIndex        = 1 - m_hitIndex;
 
     // The g buffer this frame reprojected against becomes the one the next frame compares to. A copy
     // after the resolve, so the frame that was just drawn is the history and not the other way around.
@@ -579,7 +551,7 @@ namespace ToolKit
     // The reprojection of the next frame needs the view projection this frame was drawn with, and the
     // comparison against it is what told the resolve (in PreRender) whether this frame is a moving one.
     m_prevViewProjection = m_params.Cam->GetProjectionMatrix() * m_params.Cam->GetViewMatrix();
-    m_prevInverseView    = glm::inverse(m_params.Cam->GetViewMatrix());
+    m_prevView           = m_params.Cam->GetViewMatrix();
 
     // The sample sequence rolls every frame, whether the view moves or not, so a still camera keeps
     // integrating the lobe it shows rather than freezing one sample of it. The seed walks a bounded range,

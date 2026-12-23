@@ -2264,7 +2264,11 @@ namespace ToolKit
     // The occlusion pass derives its size from the target it reads, so this halves whatever that is:
     // half the frame with a half resolution target, a quarter of it when this is on as well. The setting
     // is the project's own quality choice and is not masked here.
-    m_ssaoPass->m_params.HalfResolution             = pps->GetSSAOHalfResolutionVal();
+    // The occlusion map keeps the size it has without the reflections: they may need the pre process target at full
+    // size, the occlusion does not get better by it and costs four times as much.
+    m_ssaoPass->m_params.HalfResolution =
+        pps->GetSSAOHalfResolutionVal() ||
+        (GetEngineSettings().m_graphics->GetHalfResolutionForwardPreProcessVal() && !PreProcessHalfResolution());
 
     // The single sample target the color chain starts from: the frame the forward pass resolved, or the
     // frame itself when there is nothing to resolve. The post chain reads single sample textures, and an

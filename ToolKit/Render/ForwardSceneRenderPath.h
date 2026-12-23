@@ -157,8 +157,8 @@ namespace ToolKit
 
     /**
      * The target the frame's color is in at this point of the frame, and the one every color pass behind
-     * the reflections writes: the resolved frame by default, the reflections' own composite target while
-     * they are enabled. See GetOutputFramebuffer.
+     * the reflections writes: the resolved frame by default, the reflections' debug view while that is
+     * on. See GetOutputFramebuffer.
      */
     FramebufferPtr m_frameColorFb                    = nullptr;
 
@@ -166,15 +166,16 @@ namespace ToolKit
     /**
      * Whether the normal and depth target is built at half the frame's size.
      *
-     * Driven by GraphicSettings::HalfResolutionForwardPreProcess, except that a screen space reflection
-     * pass reads the target at full resolution and forces it back off. Read from the settings rather
+     * Driven by GraphicSettings::HalfResolutionForwardPreProcess, except that the highest quality of the screen
+     * space reflections traces every pixel and forces it back off. Read from the settings rather
      * than cached, because the pass params are written before the buffers are sized and the two have
      * to agree.
      */
     bool PreProcessHalfResolution() const
     {
-      const bool wanted = GetEngineSettings().m_graphics->GetHalfResolutionForwardPreProcessVal();
-      return wanted && !m_params.postProcessSettings->GetSSREnabledVal();
+      const PostProcessingSettingsPtr& pps = m_params.postProcessSettings;
+      const bool wanted                    = GetEngineSettings().m_graphics->GetHalfResolutionForwardPreProcessVal();
+      return wanted && !(pps->GetSSREnabledVal() && SsrPass::TracesFullResolution(pps->GetSSRQualityVal()));
     }
 
     bool m_drawSky   = false;

@@ -809,7 +809,9 @@ namespace ToolKit
 
     RenderTargetPtr rt = Cast<RenderTarget>(dst);
     copyFrameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, rt);
-    SetFramebuffer(copyFrameBuffer, GraphicBitFields::None);
+
+    // The quad covers the target. The clear is what keeps a tile based gpu from loading the old content first.
+    SetFramebuffer(copyFrameBuffer, GraphicBitFields::ColorBits);
 
     // Render to texture
     if (m_copyMaterial == nullptr)

@@ -5,14 +5,10 @@
 	<include name = "ssrCommonInc.shader" />
 	<texture slot = "0" name = "s_diffuseColor" />
 	<texture slot = "1" name = "s_normalDepth" />
-	<texture slot = "3" name = "s_pyramid0" />
-	<texture slot = "4" name = "s_pyramid1" />
-	<texture slot = "5" name = "s_pyramid2" />
-	<texture slot = "6" name = "s_pyramid3" />
-	<texture slot = "7" name = "s_pyramid4" />
-	<texture slot = "8" name = "s_pyramid5" />
+	<texture slot = "2" name = "s_linearDepth" />
 	<texture slot = "9" name = "s_blueNoise" />
 	<define name = "SSR_STEP_COUNT" val = "8,16,32,64" />
+	<define name = "SSR_DEBUG_VIEW" val = "0,1" />
 	<source>
 	<!--
 
@@ -25,71 +21,29 @@ TK_LOC(2) in vec2 v_texture;
 // with no coverage keeps the forward pass's own reflection.
 layout (location = 0) out vec4 fragColor;
 
-// xy: where the ray ended on screen, z: its view depth there, w: how far along the ray that was. The
-// resolve reprojects the ray end for the parallax candidate, and a miss ends at the last position it
-// reached rather than at zero, so its history is carried along the direction the ray went.
+// r: how far the ray went, up to the hit or to the last position a miss reached. The resolve finds the reflected image
+// with it.
 layout (location = 1) out vec4 fragHit;
 
 TK_SAMPLER_BINDING(0) uniform sampler2D s_diffuseColor; // Color of the previous frame, HDR and pre tonemap.
 TK_SAMPLER_BINDING(1) uniform sampler2D s_normalDepth;  // rg: world normal, b: linear depth, a: roughness.
 
-// The min depth hierarchy, level 0 half the screen and each level after it half of the one before. The
-// march reads it to skip whole tiles at once; separate samplers because a fragment shader can not index
-// a sampler array dynamically on the targets this ships to.
-TK_SAMPLER_BINDING(3) uniform sampler2D s_pyramid0;
-TK_SAMPLER_BINDING(4) uniform sampler2D s_pyramid1;
-TK_SAMPLER_BINDING(5) uniform sampler2D s_pyramid2;
-TK_SAMPLER_BINDING(6) uniform sampler2D s_pyramid3;
-TK_SAMPLER_BINDING(7) uniform sampler2D s_pyramid4;
-TK_SAMPLER_BINDING(8) uniform sampler2D s_pyramid5;
+// The depth channel of the g buffer in a target of its own. The march reads it at scattered places, and one channel
+// puts four times the pixels in a cache line. Both hold 16 bit floats, so the values are the same.
+TK_SAMPLER_BINDING(2) uniform sampler2D s_linearDepth;
 
 // Two blue noise values per pixel, one tile of 128x128 texels. The sampler below walks it with the
 // frame index, so consecutive frames draw from different cells of the same tile instead of from a new
 // random sequence each time.
 TK_SAMPLER_BINDING(9) uniform sampler2D s_blueNoise;
 
-// Levels the pyramid carries.
-#define SSR_PYRAMID_MIP_COUNT 6
-
-// Set to 0 to march every step at full resolution against the g buffer, which is what the pass did before
-// the hierarchy existed. Kept as a switch because it is the only way to measure what the hierarchy buys at
-// a given step count: with the step budget covering the whole screen the two are close, and below that the
-// hierarchy is what lets a few steps still reach the far side of the frame.
-#ifndef SSR_USE_PYRAMID
-#define SSR_USE_PYRAMID 1
-#endif
-
-// Nearest surface the tile at `mip` holds under `uv`, or the far plane when the tile has no geometry.
-float PyramidDepth(vec2 uv, int mip)
-{
-	if (mip <= 0)
-	{
-		return texture(s_pyramid0, uv).b;
-	}
-	if (mip == 1)
-	{
-		return texture(s_pyramid1, uv).b;
-	}
-	if (mip == 2)
-	{
-		return texture(s_pyramid2, uv).b;
-	}
-	if (mip == 3)
-	{
-		return texture(s_pyramid3, uv).b;
-	}
-	if (mip == 4)
-	{
-		return texture(s_pyramid4, uv).b;
-	}
-	return texture(s_pyramid5, uv).b;
-}
-
+// Distance of a screen border the ray never reaches.
+#define SSR_NO_BORDER 1.0e6
 
 // Positive linear view depth the g buffer holds for a scene UV. Zero means background (sky).
 float SceneLinearDepth(vec2 uv)
 {
-	return texture(s_normalDepth, uv).b;
+	return texture(s_linearDepth, uv).r;
 }
 
 // Geometric normal of the surface at `uv`, rebuilt from the depth buffer instead of read from the
@@ -102,7 +56,7 @@ float SceneLinearDepth(vec2 uv)
 // intersection from scanline to scanline.
 vec3 GeometricNormal(vec2 uv, float linearDepth, float texelStep)
 {
-	vec2 texel = ssrPass.screenParams.xy * texelStep;
+	vec2 texel = ssrPass.fades.yz * texelStep;
 
 	float left   = SceneLinearDepth(uv - vec2(texel.x, 0.0));
 	float right  = SceneLinearDepth(uv + vec2(texel.x, 0.0));
@@ -176,26 +130,6 @@ vec3 SampleGgxVndf(vec3 Ve, float alpha, vec2 Xi)
 	return normalize(vec3(alpha * Nh.x, alpha * Nh.y, max(1e-6, Nh.z)));
 }
 
-// Probability of the sampled reflection direction. The resolve divides the BRDF of a tap by the pdf of
-// the sample that produced it, so the taps are weighted by how likely each direction was: without it a
-// direction the sampler rarely shoots votes as loudly as one it shoots often, and the lobe comes out
-// tilted towards whatever the rare samples hit. The reference divides by the pdf of its own sample as
-// well; the sampler there is the plain GGX one, this is the visible normal distribution, whose pdf
-// carries the G1 term.
-float ReflectionPdf(vec3 Ve, vec3 N, vec3 H, float alpha)
-{
-	float NdotH = clamp(dot(N, H), 0.0, 1.0);
-	float NdotV = clamp(dot(N, Ve), 1e-4, 1.0);
-	float VdotH = clamp(dot(Ve, H), 1e-4, 1.0);
-
-	float a2 = alpha * alpha;
-	float d  = (NdotH * a2 - NdotH) * NdotH + 1.0;
-	float D  = a2 / (SSR_PI * d * d + 1e-7);
-	float G1 = 2.0 * NdotV / (NdotV + sqrt(a2 + (1.0 - a2) * NdotV * NdotV) + 1e-6);
-
-	return (D * G1 * VdotH / NdotV) / (4.0 * VdotH);
-}
-
 // Half vector of a microfacet, in view space, for a surface with normal `N`. `bias` bends the sample
 // towards the mirror direction: at 1 the half vector is the normal exactly, at 0 it is the plain lobe.
 vec3 SampleReflectionHalf(vec3 V, vec3 N, float alpha, vec2 Xi, float bias)
@@ -215,6 +149,12 @@ vec3 SampleReflectionHalf(vec3 V, vec3 N, float alpha, vec2 Xi, float bias)
 	// normal, which slides the whole reflection sideways as the bias goes to 1; bending the half vector
 	// towards the normal converges on the mirror direction instead, which is what the bias is for.
 	return normalize(mix(H, N, clamp(bias, 0.0, 1.0)));
+}
+
+// Distance along a ray at which a value that starts at `start` and changes by `slope` per unit falls to zero.
+float BorderDistance(float start, float slope)
+{
+	return slope < 0.0 ? max(start, 0.0) / -slope : SSR_NO_BORDER;
 }
 
 // Fades the reflection out towards the screen border, where the depth buffer stops holding the
@@ -256,9 +196,10 @@ float EdgeFade(vec2 uv)
 // Baseline of the normal the hit plane is built from, in texels.
 #define SSR_PLANE_NORMAL_STEP 4.0
 
+// A variant and not a uniform branch: what only a debug view shows would hold registers in every frame.
 bool DebugViewEnabled()
 {
-	return ssrPass.flags.x > 0.5;
+	return SSR_DEBUG_VIEW == 1;
 }
 
 int DebugViewMode()
@@ -271,7 +212,6 @@ void main()
 	vec2 uv      = v_texture;
 	vec4 gBuffer = texture(s_normalDepth, uv);
 
-	// Every path that leaves without a hit reports a zero depth, so a stale hit is never reprojected.
 	fragHit = vec4(0.0);
 
 	float linearDepth = gBuffer.b;
@@ -310,7 +250,6 @@ void main()
 	float alpha = clamp(roughness * roughness * max(ssrPass.quality.z, 0.01), 0.0001, 1.0);
 	vec3 H      = SampleReflectionHalf(V, normal, alpha, Xi, clamp(ssrPass.temporal.x, 0.0, 1.0));
 	vec3 rayDir = reflect(V, H);
-	float pdf   = ReflectionPdf(-V, normal, H, alpha);
 
 	// Push the ray start above the reconstructed surface. The further the shading normal leans away
 	// from it, the bigger the push has to be, which is what keeps bumpy surfaces from self reflecting.
@@ -332,7 +271,6 @@ void main()
 	if (rayDir.z > 0.0)
 	{
 		fragColor = DebugViewEnabled() ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(0.0);
-		fragHit   = vec4(uv, linearDepth, 0.0);
 		return;
 	}
 
@@ -360,8 +298,21 @@ void main()
 	float stepPixels  = max(length(ssrPass.screenParams.zw) / stepCount, 2.0);
 	float maxDistance = ssrPass.params.y;
 
-	vec3 rayPos      = viewPos + rayDir * (pixelScale * (-viewPos.z) * stepPixels) * jitter;
-	vec3 prevPos     = rayPos;
+	// The march runs on the distance along the ray alone. Projected, the ray is a line in homogeneous screen
+	// coordinates (xy: uv * depth, z: depth), so a position on it is one division away.
+	vec3 rayStart = SsrProjectHomogeneous(viewPos);
+	vec3 raySlope = SsrProjectHomogeneous(rayDir);
+
+	// Where the ray leaves the screen or the camera's range. Each border is a value that falls to zero along the ray.
+	float rayEnd = maxDistance;
+	rayEnd       = min(rayEnd, BorderDistance(rayStart.x, raySlope.x));
+	rayEnd       = min(rayEnd, BorderDistance(rayStart.y, raySlope.y));
+	rayEnd       = min(rayEnd, BorderDistance(rayStart.z - rayStart.x, raySlope.z - raySlope.x));
+	rayEnd       = min(rayEnd, BorderDistance(rayStart.z - rayStart.y, raySlope.z - raySlope.y));
+
+	// Distance one step covers, per unit of depth.
+	float stepScale  = pixelScale * stepPixels;
+	float rayDist    = stepScale * rayStart.z * jitter;
 	vec2 hitUV       = vec2(0.0);
 	float hitDistance = 0.0;
 	float hitDepthOut = 0.0;
@@ -377,98 +328,29 @@ void main()
 	// the depth hierarchy buys, since the picture itself is the same either way.
 	float marchedIterations = 0.0;
 
-	// Hierarchical march. The pyramid answers one question per step: does the tile the ray is in hold
-	// anything in front of the ray? If not, the step is a whole tile of that level and the ray climbs to a
-	// coarser one; if it does, the ray descends to look closer. The hit test itself stays against the exact
-	// depth of the g buffer, so the pyramid only decides how far a step may jump - it never says "hit".
-	int mip = 0;
-
-	// Set once a step that left the screen has been pulled back to the border.
-	bool screenClipped = false;
-
 	for (int i = 0; i < SSR_STEP_COUNT; ++i)
 	{
-		if (float(i) >= stepCount)
+		if (float(i) >= stepCount || rayDist >= rayEnd)
 		{
 			break;
-		}
-
-		vec2 probeUV;
-		if (SSR_USE_PYRAMID == 1 && SsrProjectToUV(rayPos, probeUV))
-		{
-			float tileDepth = PyramidDepth(probeUV, mip);
-
-			if (-rayPos.z >= tileDepth && mip > 0)
-			{
-				// Something this level holds is in front of the ray: the tile is not empty at this
-				// resolution, so look at the finer one before stepping.
-				mip -= 1;
-				continue;
-			}
-
-			if (mip < SSR_PYRAMID_MIP_COUNT - 1 && -rayPos.z < tileDepth * 0.5)
-			{
-				// Far in front of everything this level holds: the next step may cover a bigger tile.
-				mip += 1;
-			}
 		}
 
 		marchedIterations += 1.0;
-		prevPos = rayPos;
 
-		// A coarse level vouches only for the tile it was read at, 2^(mip + 1) pixels wide: the step may cover
-		// that tile, not more. Scaling the base step by 2^mip instead let one step at the top level cover
-		// stepPixels * 32 pixels - several hundred at a high step count - and a ray heading for the top of a
-		// wall jumped over it into the sky or off the screen, which left a ragged hole in the reflection of
-		// the near floor where the far floor still had it. The base step stays the floor of the step: it is
-		// what the full resolution crossing test below already covers.
-		float stepScreen = mip > 0 ? max(stepPixels, exp2(float(mip + 1))) : stepPixels;
-		rayPos += rayDir * (pixelScale * (-rayPos.z) * stepScreen);
+		// The last step ends on the border, not past it: the part of it still on screen can cross a surface, as a
+		// ray aimed at the top of a wall near the frame border does.
+		float prevDist = rayDist;
+		rayDist        = min(rayDist + stepScale * (rayStart.z + raySlope.z * rayDist), rayEnd);
 
-		vec3 rayOffset = rayPos - viewPos;
-		if (dot(rayOffset, rayOffset) > maxDistance * maxDistance)
-		{
-			break;
-		}
-
-		vec2 rayUV;
-		if (!SsrProjectToUV(rayPos, rayUV))
-		{
-			// The step left the screen, but the part of it still on screen can cross a surface: a ray aimed at
-			// the top of a wall near the frame border. Pull the end back to the last position that projects on
-			// screen and test that one; the next step leaves for good.
-			if (screenClipped || !SsrProjectToUV(prevPos, rayUV))
-			{
-				break;
-			}
-
-			vec3 onScreen  = prevPos;
-			vec3 offScreen = rayPos;
-			for (int k = 0; k < 5; ++k)
-			{
-				vec3 mid = (onScreen + offScreen) * 0.5;
-				vec2 midUV;
-				if (SsrProjectToUV(mid, midUV))
-				{
-					onScreen = mid;
-				}
-				else
-				{
-					offScreen = mid;
-				}
-			}
-
-			rayPos        = onScreen;
-			screenClipped = true;
-			SsrProjectToUV(rayPos, rayUV);
-		}
-
+		vec3 rayPoint    = rayStart + raySlope * rayDist;
+		float rayDepth   = rayPoint.z;
+		vec2 rayUV       = rayPoint.xy / rayDepth;
 		float sceneDepth = SceneLinearDepth(rayUV);
 
 		// One screen pixel spans more depth the further away and the more parallel the surface is to the
 		// view. A fixed thickness then ends up thinner than a single pixel, so the hit test flips
 		// between neighbouring scanlines: widen it to at least a few pixels worth of depth.
-		float thicknessNow = max(ssrPass.params.z, pixelWorld * (-rayPos.z) * SSR_THICKNESS_PIXELS);
+		float thicknessNow = max(ssrPass.params.z, pixelWorld * rayDepth * SSR_THICKNESS_PIXELS);
 
 		// Positive delta means the ray walked behind the geometry at that pixel. Inside the thickness
 		// it is a regular candidate; a delta that flipped from in front to behind between two samples
@@ -477,7 +359,7 @@ void main()
 		// rays from hatching between hit and miss.
 		// The sky is infinitely far, so the ray is always in front of it. Its stored depth of zero would
 		// otherwise give a positive delta and hide the next real crossing.
-		float delta   = sceneDepth > 0.0 ? -rayPos.z - sceneDepth : -1.0;
+		float delta   = sceneDepth > 0.0 ? rayDepth - sceneDepth : -1.0;
 		bool inside   = delta > 0.0 && delta < thicknessNow;
 		bool crossing = prevDelta <= 0.0 && delta > 0.0;
 		prevDelta     = delta;
@@ -487,19 +369,15 @@ void main()
 			continue;
 		}
 
-		// Refine the crossing between prevPos and rayPos.
-		vec3 lo = prevPos;
-		vec3 hi = rayPos;
+		// Refine the crossing between the last two positions.
+		float lo = prevDist;
+		float hi = rayDist;
 		for (int j = 0; j < 6; ++j)
 		{
-			vec3 mid = (lo + hi) * 0.5;
-			vec2 midUV;
-			if (!SsrProjectToUV(mid, midUV))
-			{
-				break;
-			}
+			float mid     = (lo + hi) * 0.5;
+			vec3 midPoint = rayStart + raySlope * mid;
 
-			if (-mid.z - SceneLinearDepth(midUV) > 0.0)
+			if (midPoint.z - SceneLinearDepth(midPoint.xy / midPoint.z) > 0.0)
 			{
 				hi = mid;
 			}
@@ -509,11 +387,8 @@ void main()
 			}
 		}
 
-		vec2 refinedUV;
-		if (!SsrProjectToUV(hi, refinedUV))
-		{
-			continue;
-		}
+		vec3 hitPoint  = rayStart + raySlope * hi;
+		vec2 refinedUV = hitPoint.xy / hitPoint.z;
 
 		float hitDepth = SceneLinearDepth(refinedUV);
 		if (hitDepth <= 0.0)
@@ -522,7 +397,7 @@ void main()
 		}
 
 		// How far the bisected crossing is from the surface it belongs to.
-		float miss = length(hi - SsrViewPos(refinedUV, hitDepth));
+		float miss = length(viewPos + rayDir * hi - SsrViewPos(refinedUV, hitDepth));
 
 		// The stored shading normal, used to reject backfaces below.
 		vec3 hitNormal   = normalize(mat3(ssrPass.view) * decodeNormal(texture(s_normalDepth, refinedUV).rg));
@@ -577,25 +452,11 @@ void main()
 		}
 
 		hitUV        = refinedUV;
-		hitDistance  = length(hi - viewPos);
+		hitDistance  = hi;
 		hitDepthOut  = hitDepth;
 		hitError     = miss;
 		confidence   = conf;
 		break;
-	}
-
-	// Where the ray ended, crossed a surface or not. A miss ends at the last position the march reached: the
-	// reprojection needs a position to carry the history with, exactly as a hit does.
-	vec2  rayEndUV    = uv;
-	float rayEndDepth = max(-rayPos.z, 0.001);
-	float rayLength   = ssrPass.params.y;
-	{
-		vec2 projected;
-		if (SsrProjectToUV(rayPos, projected))
-		{
-			rayEndUV = projected;
-		}
-		rayLength = max(length(rayPos - viewPos), 0.001);
 	}
 
 	// No fade along the ray. The march covers the screen diagonal and its range is the far plane, so neither
@@ -647,11 +508,12 @@ void main()
 		{
 			hitRadiance = vec3(0.0);
 		}
-		fragHit     = vec4(hitUV, hitDepthOut, hitDistance);
+		fragHit = vec4(hitDistance, 0.0, 0.0, 1.0);
 	}
 	else
 	{
-		fragHit = vec4(rayEndUV, rayEndDepth, rayLength);
+		// A miss ends at the last position the march reached.
+		fragHit = vec4(max(rayDist, 0.001), 0.0, 0.0, 1.0);
 	}
 
 	// A miss contributes nothing. The pixel keeps the forward pass's own reflection - the one that knows
@@ -673,7 +535,7 @@ void main()
 		}
 		if (mode == SSR_DEBUG_HIT_UV)
 		{
-			fragColor = vec4(fragHit.xy, 0.0, 1.0);
+			fragColor = vec4(hitUV, 0.0, 1.0);
 			return;
 		}
 		if (mode == SSR_DEBUG_LENGTH)

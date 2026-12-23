@@ -19,14 +19,12 @@ namespace ToolKit
   {
     /** World -> view. The g buffer stores world space normals, the march happens in view space. */
     Mat4 view;
-    /** Clip -> view, used to rebuild the view position from the stored linear depth. */
-    Mat4 inverseProjection;
-    /** View -> world, used to carry the surface pixel back to where it was last frame. */
-    Mat4 inverseView;
-    /** Previous frame's view projection, for the reprojection of the reflection history and of the hit color. */
-    Mat4 prevViewProjection;
-    /** Previous frame's view -> world, to rebuild the surface the history was written for. */
-    Mat4 prevInverseView;
+    /** World -> view of the previous frame. */
+    Mat4 prevView;
+    /** View of this frame -> view of the previous one, to compare against the surface the history was written for. */
+    Mat4 viewToPrevView;
+    /** View of this frame -> clip of the previous one, for the reprojection of the history and of the hit color. */
+    Mat4 viewToPrevClip;
     /** (P00, P11, P20, P21) - turns a view position into a UV without a matrix multiply. */
     Vec4 projParams;
     /** .x = intensity, .y = max distance (the camera's far plane), .z = thickness, .w = roughness cutoff. */
@@ -36,7 +34,7 @@ namespace ToolKit
     /** .x = debug view, .y = march step count (the requested count clamped to the loop bound),
      *  .z = debug view mode (see SSR_DEBUG_* in ssrFrag.shader), .w = frame index (sample seed). */
     Vec4 flags;
-    /** .x = screen border fade. */
+    /** .x = screen border fade, .yz = 1 / size of the g buffer. */
     Vec4 fades;
     /** .x = brdf bias (how far the sampled lobe is bent towards the mirror), .y = 1 when the history
      *  must be dropped. */
@@ -144,6 +142,9 @@ namespace ToolKit
      */
     FramebufferPtr GetOutputFramebuffer() const;
 
+    /** Whether a quality level traces a ray for every pixel of the frame, which takes a g buffer of that size. */
+    static bool TracesFullResolution(int quality) { return quality >= 2; }
+
     /** Copies the color of this frame for the rays of the next one, and draws the debug view when it is on. */
     void KeepSceneColor();
 
@@ -152,43 +153,39 @@ namespace ToolKit
 
    private:
     /** Phase one: one ray per pixel, and the coverage of what the march found. */
-    FullQuadPassPtr m_quadPass           = nullptr;
-    ShaderPtr m_ssrShader                = nullptr;
+    FullQuadPassPtr m_quadPass        = nullptr;
+    ShaderPtr m_ssrShader             = nullptr;
 
-    /** Build pass for the min depth hierarchy: one draw per level, all with the same shader. */
-    FullQuadPassPtr m_pyramidPass        = nullptr;
-    ShaderPtr m_pyramidShader            = nullptr;
+    /** Copies the depth channel of the g buffer into m_linearDepth. */
+    FullQuadPassPtr m_depthPass       = nullptr;
+    ShaderPtr m_depthShader           = nullptr;
 
     /** Phase two: the 1/8 resolution average of the trace, the anchor the temporal clip leans on. */
-    FullQuadPassPtr m_avgPass            = nullptr;
-    ShaderPtr m_avgShader                = nullptr;
+    FullQuadPassPtr m_avgPass         = nullptr;
+    ShaderPtr m_avgShader             = nullptr;
 
     /** Phase three: spatial filter, reprojection and the variance clipped accumulation. */
-    FullQuadPassPtr m_resolvePass        = nullptr;
-    ShaderPtr m_resolveShader            = nullptr;
+    FullQuadPassPtr m_resolvePass     = nullptr;
+    ShaderPtr m_resolveShader         = nullptr;
 
     /** Draws the debug view. */
-    FullQuadPassPtr m_compositePass      = nullptr;
-    ShaderPtr m_compositeShader          = nullptr;
+    FullQuadPassPtr m_compositePass   = nullptr;
+    ShaderPtr m_compositeShader       = nullptr;
 
     /** Color of the previous frame, what the rays pick their radiance from. */
-    RenderTargetPtr m_copyTexture        = nullptr;
+    RenderTargetPtr m_copyTexture     = nullptr;
 
     /** Blue noise tile the trace draws its sample from. */
-    TexturePtr m_blueNoise               = nullptr;
+    TexturePtr m_blueNoise            = nullptr;
 
     /** This frame's reflection and its coverage, produced by the trace phase. */
-    RenderTargetPtr m_traceTexture       = nullptr;
+    RenderTargetPtr m_traceTexture    = nullptr;
 
-    /** Where each ray ended, for the reprojection of the reflected content. */
-    RenderTargetPtr m_hitTexture[2]      = {nullptr, nullptr};
+    /** How far each ray went, for the reprojection of the reflected content. */
+    RenderTargetPtr m_hitTexture      = nullptr;
 
-    /** Levels of the min depth hierarchy the march climbs, level 0 half the screen. */
-    static constexpr int m_pyramidLevels = 6;
-    RenderTargetPtr m_depthPyramid[m_pyramidLevels];
-
-    /** Which of the two hit targets this frame writes; the other holds the frame before it. */
-    int m_hitIndex                    = 0;
+    /** Linear depth of the g buffer, one channel: what the march reads. */
+    RenderTargetPtr m_linearDepth     = nullptr;
 
     /** 1/8 resolution average of the trace. */
     RenderTargetPtr m_avgRadiance     = nullptr;
@@ -221,8 +218,8 @@ namespace ToolKit
     /** View projection of the last frame that accumulated, for the reprojection. */
     Mat4 m_prevViewProjection         = Mat4(1.0f);
 
-    /** View to world of the same frame. */
-    Mat4 m_prevInverseView            = Mat4(1.0f);
+    /** World to view of the same frame. */
+    Mat4 m_prevView                   = Mat4(1.0f);
 
     /** Set once m_copyTexture holds the color of a frame of this size. */
     bool m_hasSceneColor              = false;

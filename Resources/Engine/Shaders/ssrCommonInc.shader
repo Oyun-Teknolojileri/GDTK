@@ -19,9 +19,19 @@ vec3 SsrViewPos(vec2 uv, float linearDepth)
 #ifdef VULKAN
 	ndc.y = -ndc.y;
 #endif
-	vec4 viewPos = ssrPass.inverseProjection * vec4(ndc, 0.0, 1.0);
-	vec3 viewDir = viewPos.xyz / viewPos.w;
-	return viewDir * (linearDepth / -viewDir.z);
+	// The inverse of SsrProjectToUV, without the matrix: every ray needs this a dozen times.
+	return vec3((ndc + ssrPass.projParams.zw) / ssrPass.projParams.xy, -1.0) * linearDepth;
+}
+
+// A view space position, or a direction, in homogeneous screen coordinates: xy over z is the scene UV, z the linear
+// depth. Linear in its input, so the points of a ray are start + slope * distance here as well.
+vec3 SsrProjectHomogeneous(vec3 v)
+{
+	vec2 clip = ssrPass.projParams.xy * v.xy + ssrPass.projParams.zw * v.z;
+#ifdef VULKAN
+	clip.y = -clip.y;
+#endif
+	return vec3((clip - v.z) * 0.5, -v.z);
 }
 
 // Project a view space position to a scene UV. False when it can not be sampled: behind the camera
@@ -53,7 +63,7 @@ bool SsrHasNormal(vec4 gBuffer)
 // Where a view space position of this frame was on the previous frame's screen. False when it was not on it.
 bool SsrPreviousUV(vec3 viewPos, out vec2 uv)
 {
-	vec4 clip = ssrPass.prevViewProjection * (ssrPass.inverseView * vec4(viewPos, 1.0));
+	vec4 clip = ssrPass.viewToPrevClip * vec4(viewPos, 1.0);
 	uv        = clip.xy / max(abs(clip.w), 1e-6) * 0.5 + 0.5;
 #ifdef VULKAN
 	uv.y = 1.0 - uv.y;

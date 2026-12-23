@@ -31,7 +31,7 @@ TK_SAMPLER_BINDING(2) uniform sampler2D s_history;         // rgb: accumulated r
 TK_SAMPLER_BINDING(3) uniform sampler2D s_historyCount;    // r: accumulated sample count, over SSR_COUNT_SCALE.
 TK_SAMPLER_BINDING(4) uniform sampler2D s_normalDepth;     // rg: world normal, b: depth, a: roughness.
 TK_SAMPLER_BINDING(5) uniform sampler2D s_normalDepthPrev; // The same g buffer, one frame ago.
-TK_SAMPLER_BINDING(6) uniform sampler2D s_hit;             // xy: ray end uv, z: its depth, w: ray length.
+TK_SAMPLER_BINDING(6) uniform sampler2D s_hit;             // r: how far the ray went.
 
 // Samples the accumulation may hold, as a share of the configured maximum. A rough surface needs many
 // samples to settle and a smooth one settles in a couple, so the cap follows the roughness: without it a
@@ -43,10 +43,6 @@ TK_SAMPLER_BINDING(6) uniform sampler2D s_hit;             // xy: ray end uv, z:
 // free of both shimmer and ghosting, and it is the reference's mirror/glossy split.
 #define SSR_MIRROR_ROUGHNESS 0.0001
 
-// The spatial filter's window: the first few Halton(2,3) offsets stretched to +-3 texels, with the centre
-// left out because it is accounted for separately. The reference filters with the same taps.
-#define SSR_FILTER_TAPS 15
-
 // Multiplier on the standard deviation of the local statistics. The reference uses 1.4; below 1 the clip
 // is so tight that the accumulation can never hold anything this frame did not produce.
 #define SSR_CLIP_SCALE 1.4
@@ -55,12 +51,9 @@ TK_SAMPLER_BINDING(6) uniform sampler2D s_hit;             // xy: ray end uv, z:
 // can not see, so a neighbourhood that happens to agree on a wrong value is still pulled back.
 #define SSR_AVG_RADIANCE_WEIGHT 0.2
 
-// The sample count is stored as a fraction of this: the lower qualities keep it in a target that holds zero to one,
-// where a plain count is cut to one sample.
+// The sample count is stored as a fraction of this: its target holds zero to one, where a plain count is cut to one
+// sample.
 #define SSR_COUNT_SCALE 64.0
-
-// Taps whose ray length is averaged for the reprojection of the reflected image, next to the pixel's own.
-#define SSR_LENGTH_TAPS 4
 
 // Vote of a ray that hit nothing in that average. It ended somewhere on the way, so its length is only a hint, but
 // one that is far better than none: see the image candidate.
@@ -70,39 +63,35 @@ TK_SAMPLER_BINDING(6) uniform sampler2D s_hit;             // xy: ray end uv, z:
 // the distance to the eye: at 40, a gap of 2 percent of the distance leaves less than half.
 #define SSR_PLANE_SHARPNESS 40.0
 
+// The same for the power of the normals' cosine and for the difference of the roughness.
+#define SSR_HISTORY_NORMAL_SHARPNESS    16.0
+#define SSR_HISTORY_ROUGHNESS_SHARPNESS 8.0
+
+// Share of the surface candidate's match the image candidate has to reach to be taken.
+#define SSR_IMAGE_PREFERENCE 0.9
+
+// Edge stopping of the spatial filter: the power of the normals' cosine, and the falloff over the relative depth in
+// powers of two.
+#define SSR_NORMAL_SHARPNESS 128.0
+#define SSR_DEPTH_SHARPNESS  11.5416
+
 // Share of the 1/8 resolution average mixed into every new sample, ballast against a firefly.
 #define SSR_AVG_RADIANCE_PULL 0.05
 
-const vec2 HALTON_OFFSETS[SSR_FILTER_TAPS] = vec2[SSR_FILTER_TAPS](
-	vec2(0.0, 1.0), vec2(-2.0, 1.0), vec2(2.0, -3.0), vec2(-3.0, 0.0), vec2(1.0, 2.0),
-	vec2(-1.0, -2.0), vec2(3.0, 0.0), vec2(-3.0, 3.0), vec2(0.0, -3.0), vec2(-1.0, -1.0),
-	vec2(2.0, 1.0), vec2(-2.0, -2.0), vec2(1.0, 0.0), vec2(0.0, 2.0), vec2(3.0, -1.0));
-
-float Luminance(vec3 c)
-{
-	return max(dot(c, vec3(0.299, 0.587, 0.114)), 0.001);
-}
-
-vec3 WorldNormal(vec4 gBuffer)
-{
-	return normalize(mat3(ssrPass.view) * decodeNormal(gBuffer.rg));
-}
-
 // How much a neighbouring pixel is the same surface. The normal has to agree and the depth has to be
 // within what a hole of this distance spans; both terms are ratios, so nothing is tuned per scene scale.
-float SurfaceWeight(vec4 center, vec4 neighbour)
+float SurfaceWeight(vec3 normal, float depth, vec4 neighbour)
 {
 	if (neighbour.b <= 0.0 || !SsrHasNormal(neighbour))
 	{
 		return 0.0;
 	}
 
-	vec3  normal      = WorldNormal(center);
-	vec3  otherNormal = WorldNormal(neighbour);
-	float normalTerm  = pow(max(dot(normal, otherNormal), 0.0), 128.0);
-	float depthTerm   = exp(-abs(center.b - neighbour.b) / max(center.b, 0.001) * 8.0);
+	// pow(cosine, 128) * exp(-8 * relative depth), as one exponential.
+	float cosine = max(dot(normal, decodeNormal(neighbour.rg)), 1e-6);
+	float gap    = abs(depth - neighbour.b) / max(depth, 0.001);
 
-	return normalTerm * depthTerm;
+	return exp2(SSR_NORMAL_SHARPNESS * log2(cosine) - SSR_DEPTH_SHARPNESS * gap);
 }
 
 // Distance between two radiance values. The exponential bounds a firefly's vote instead of letting it
@@ -121,7 +110,9 @@ float LengthWeight(float coverage)
 // How much the surface the previous frame had at `prevUV` is the surface of this pixel: the same plane, the same
 // orientation and the same roughness. Measured against the plane and not the depth, because the reflected image is
 // looked up at another point of the same floor, whose depth differs while the surface does not.
-float HistoryMatch(vec2 prevUV, vec3 worldPos, vec3 worldNormal, float depth, float roughness)
+//
+// `plane` is the plane of this pixel in the view space of the previous frame.
+float HistoryMatch(vec2 prevUV, vec4 plane, vec3 worldNormal, float depth, float roughness)
 {
 	vec4 prev = texture(s_normalDepthPrev, prevUV);
 	if (prev.b <= 0.0 || !SsrHasNormal(prev))
@@ -130,12 +121,11 @@ float HistoryMatch(vec2 prevUV, vec3 worldPos, vec3 worldNormal, float depth, fl
 	}
 
 	// Both frames are drawn with the same lens.
-	vec3  prevPos    = (ssrPass.prevInverseView * vec4(SsrViewPos(prevUV, prev.b), 1.0)).xyz;
-	float planeTerm  = exp(-abs(dot(prevPos - worldPos, worldNormal)) / max(depth, 0.001) * SSR_PLANE_SHARPNESS);
-	float normalTerm = pow(max(dot(worldNormal, normalize(decodeNormal(prev.rg))), 0.0), 16.0);
-	float roughTerm  = exp(-abs(prev.a - roughness) * 8.0);
+	float gap    = abs(dot(plane, vec4(SsrViewPos(prevUV, prev.b), 1.0))) / max(depth, 0.001);
+	float cosine = max(dot(worldNormal, decodeNormal(prev.rg)), 1e-6);
 
-	return planeTerm * normalTerm * roughTerm;
+	return exp(SSR_HISTORY_NORMAL_SHARPNESS * log(cosine) - SSR_PLANE_SHARPNESS * gap -
+	           SSR_HISTORY_ROUGHNESS_SHARPNESS * abs(prev.a - roughness));
 }
 
 // Pulls a value into the box around `centre` with the given extent, along the line to the centre. Used to
@@ -147,6 +137,38 @@ vec3 ClipAabb(vec3 centre, vec3 extent, vec3 value)
 	float reach  = max(abs(unit.x), max(abs(unit.y), abs(unit.z)));
 
 	return reach > 1.0 ? centre + offset / reach : value;
+}
+
+// Sums of the spatial filter.
+float g_weightSum;
+vec3  g_filtered;
+float g_squareSum;
+float g_coverSum;
+float g_coverWeight;
+float g_lengthWeight;
+float g_inverseLength;
+
+// Adds the sample `offset` texels away. `eyeDistance` is above zero for the taps that also vote for the ray length.
+void AddTap(vec2 offset, vec2 texel, vec3 normal, float depth, vec3 avgRadiance, float eyeDistance)
+{
+	vec2  uv     = v_texture + offset * texel;
+	float weight = SurfaceWeight(normal, depth, texture(s_normalDepth, uv));
+	vec4  trace  = texture(s_trace, uv);
+
+	g_coverSum    += trace.a * weight;
+	g_coverWeight += weight;
+
+	if (eyeDistance > 0.0)
+	{
+		float vote       = LengthWeight(trace.a) * weight;
+		g_lengthWeight  += vote;
+		g_inverseLength += vote / (eyeDistance + texture(s_hit, uv).r);
+	}
+
+	weight      *= RadianceWeight(avgRadiance, trace.rgb) * trace.a;
+	g_weightSum += weight;
+	g_filtered  += trace.rgb * weight;
+	g_squareSum += dot(trace.rgb, trace.rgb) * weight;
 }
 
 void main()
@@ -165,7 +187,8 @@ void main()
 		return;
 	}
 
-	float roughness = gBuf.a;
+	float roughness   = gBuf.a;
+	vec3  worldNormal = decodeNormal(gBuf.rg);
 	vec4  center    = texture(s_trace, uv);
 
 	// A debug view shows what the trace produced for this frame, so it has to bypass the accumulation: a
@@ -193,86 +216,72 @@ void main()
 	vec2  texel       = ssrPass.screenParams.xy / max(ssrPass.quality.y, 0.001);
 	vec3  avgRadiance = texture(s_avgRadiance, uv).rgb;
 
-	float weightSum   = center.a > 0.0 ? RadianceWeight(avgRadiance, center.rgb) * center.a : 0.0;
-	vec3  filtered    = center.rgb * weightSum;
-	float squareSum   = dot(center.rgb, center.rgb) * weightSum;
-	float coverSum    = center.a;
-	float coverWeight = 1.0;
+	g_weightSum   = RadianceWeight(avgRadiance, center.rgb) * center.a;
+	g_filtered    = center.rgb * g_weightSum;
+	g_squareSum   = dot(center.rgb, center.rgb) * g_weightSum;
+	g_coverSum    = center.a;
+	g_coverWeight = 1.0;
 
 	// The distance of the reflected image from the eye, averaged as its inverse. That is what the image's movement on
 	// the screen is proportional to, and it keeps one ray that ran to the horizon from outvoting the rest.
 	float eyeDistance   = length(SsrViewPos(uv, depth));
-	float lengthWeight  = LengthWeight(center.a);
-	float inverseLength = lengthWeight / (eyeDistance + texture(s_hit, uv).w);
+	g_lengthWeight    = LengthWeight(center.a);
+	g_inverseLength   = g_lengthWeight / (eyeDistance + texture(s_hit, uv).r);
 
-	for (int i = 0; i < SSR_FILTER_TAPS; ++i)
+	// The Halton(2,3) offsets the reference filters with, stretched to +-3 texels. Written out, because a table indexed
+	// by a loop counter goes through memory on a mobile gpu. The quality setting drops the last nine.
+	AddTap(vec2( 0.0,  1.0), texel, worldNormal, depth, avgRadiance, eyeDistance);
+	AddTap(vec2(-2.0,  1.0), texel, worldNormal, depth, avgRadiance, eyeDistance);
+	AddTap(vec2( 2.0, -3.0), texel, worldNormal, depth, avgRadiance, eyeDistance);
+	AddTap(vec2(-3.0,  0.0), texel, worldNormal, depth, avgRadiance, eyeDistance);
+	AddTap(vec2( 1.0,  2.0), texel, worldNormal, depth, avgRadiance, 0.0);
+	AddTap(vec2(-1.0, -2.0), texel, worldNormal, depth, avgRadiance, 0.0);
+	if (ssrPass.quality.x > 6.0)
 	{
-		// The quality setting caps the taps. The window is a fixed table, so a lower budget keeps the
-		// near taps in the same order instead of reshuffling the pattern.
-		if (float(i) >= ssrPass.quality.x)
-		{
-			break;
-		}
-
-		vec2  tapUV  = uv + HALTON_OFFSETS[i] * texel;
-		float weight = SurfaceWeight(gBuf, texture(s_normalDepth, tapUV));
-		if (weight <= 0.0)
-		{
-			continue;
-		}
-
-		vec4 tapTrace = texture(s_trace, tapUV);
-		coverSum     += tapTrace.a * weight;
-		coverWeight  += weight;
-
-		if (i < SSR_LENGTH_TAPS)
-		{
-			float vote     = LengthWeight(tapTrace.a) * weight;
-			lengthWeight  += vote;
-			inverseLength += vote / (eyeDistance + texture(s_hit, tapUV).w);
-		}
-
-		if (tapTrace.a <= 0.0)
-		{
-			continue;
-		}
-
-		weight    *= RadianceWeight(avgRadiance, tapTrace.rgb) * tapTrace.a;
-		weightSum += weight;
-		filtered  += weight * tapTrace.rgb;
-		squareSum += dot(tapTrace.rgb, tapTrace.rgb) * weight;
+		AddTap(vec2( 3.0,  0.0), texel, worldNormal, depth, avgRadiance, 0.0);
+		AddTap(vec2(-3.0,  3.0), texel, worldNormal, depth, avgRadiance, 0.0);
+		AddTap(vec2( 0.0, -3.0), texel, worldNormal, depth, avgRadiance, 0.0);
+		AddTap(vec2(-1.0, -1.0), texel, worldNormal, depth, avgRadiance, 0.0);
+		AddTap(vec2( 2.0,  1.0), texel, worldNormal, depth, avgRadiance, 0.0);
+		AddTap(vec2(-2.0, -2.0), texel, worldNormal, depth, avgRadiance, 0.0);
+		AddTap(vec2( 1.0,  0.0), texel, worldNormal, depth, avgRadiance, 0.0);
+		AddTap(vec2( 0.0,  2.0), texel, worldNormal, depth, avgRadiance, 0.0);
+		AddTap(vec2( 3.0, -1.0), texel, worldNormal, depth, avgRadiance, 0.0);
 	}
 
-	float newCover = clamp(coverSum / coverWeight, 0.0, 1.0);
+	float newCover = clamp(g_coverSum / g_coverWeight, 0.0, 1.0);
 
 	// --- reprojection ---------------------------------------------------------------------------------
-	// Surface candidate: where this pixel was last frame, through the camera motion. An object's own motion is not
-	// followed, its history fails the match below.
+	// Image candidate. A reflection does not move with the surface that shows it, it moves like the image behind that
+	// surface: as far past it, along the view ray, as the reflected ray went. The surface candidate alone leaves the
+	// image standing on the floor while the camera moves, which is the smear behind a reflection.
 	vec3 viewPos     = SsrViewPos(uv, depth);
-	vec3 worldPos    = (ssrPass.inverseView * vec4(viewPos, 1.0)).xyz;
-	vec3 worldNormal = normalize(decodeNormal(gBuf.rg));
+	vec3 planeNormal = mat3(ssrPass.prevView) * worldNormal;
+	vec4 plane       = vec4(planeNormal, -dot(planeNormal, (ssrPass.viewToPrevView * vec4(viewPos, 1.0)).xyz));
 
-	vec2  prevUV     = uv;
-	float match      = 0.0;
+	vec2  prevUV  = uv;
+	float match   = 0.0;
 	if (ssrPass.temporal.y <= 0.5)
 	{
-		if (SsrPreviousUV(viewPos, prevUV))
+		vec3 imagePos = normalize(viewPos) * (g_lengthWeight / g_inverseLength);
+		if (SsrPreviousUV(imagePos, prevUV))
 		{
-			match = HistoryMatch(prevUV, worldPos, worldNormal, depth, roughness);
+			match = HistoryMatch(prevUV, plane, worldNormal, depth, roughness);
 		}
 
-		// Image candidate. A reflection does not move with the surface that shows it, it moves like the image behind
-		// that surface: as far past it, along the view ray, as the reflected ray went. The surface candidate alone
-		// leaves the image standing on the floor while the camera moves, which is the smear behind a reflection.
-		vec2 imageUV;
-		vec3 imagePos = normalize(viewPos) * (lengthWeight / inverseLength);
-		if (SsrPreviousUV(imagePos, imageUV))
+		// Surface candidate: where this pixel was last frame, through the camera motion. An object's own motion is not
+		// followed, its history fails the match. It has to be clearly better, so a good image match settles it.
+		if (match < SSR_IMAGE_PREFERENCE)
 		{
-			float imageMatch = HistoryMatch(imageUV, worldPos, worldNormal, depth, roughness);
-			if (imageMatch >= match * 0.9)
+			vec2 surfaceUV;
+			if (SsrPreviousUV(viewPos, surfaceUV))
 			{
-				prevUV = imageUV;
-				match  = imageMatch;
+				float surfaceMatch = HistoryMatch(surfaceUV, plane, worldNormal, depth, roughness);
+				if (match < surfaceMatch * SSR_IMAGE_PREFERENCE)
+				{
+					prevUV = surfaceUV;
+					match  = surfaceMatch;
+				}
 			}
 		}
 	}
@@ -284,15 +293,15 @@ void main()
 
 	// No ray around here found anything. The pixel keeps the reflection it had and loses weight, so it settles on the
 	// cubemaps over a few frames instead of jumping.
-	if (weightSum <= 0.0)
+	if (g_weightSum <= 0.0)
 	{
 		fragColor = vec4(history.rgb, history.a * match * clamp(ssrPass.denoiser.w, 0.0, 0.99));
 		fragCount = vec4(count / SSR_COUNT_SCALE, 0.0, 0.0, 0.0);
 		return;
 	}
 
-	vec3  localMean     = filtered / weightSum;
-	float localVariance = max(squareSum / weightSum - dot(localMean, localMean), 0.0);
+	vec3  localMean     = g_filtered / g_weightSum;
+	float localVariance = max(g_squareSum / g_weightSum - dot(localMean, localMean), 0.0);
 
 	// --- variance clipping and blend ------------------------------------------------------------------
 	// The local statistics bound what the history may contribute, widened towards the frame's average
