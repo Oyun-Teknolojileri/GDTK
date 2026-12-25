@@ -8,10 +8,10 @@
 precision highp float;
 precision highp sampler2D;
 
-TK_SAMPLER_BINDING(0) uniform sampler2D s_glow;
+TK_SAMPLER_BINDING(0) uniform mediump sampler2D s_glow;
 
 TK_LOC(2) in vec2 v_texture;
-out vec4 fragColor;
+out mediump vec4 fragColor;
 
 /*
  * Adds the half resolution glow sum over the frame.

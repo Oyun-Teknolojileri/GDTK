@@ -1133,6 +1133,14 @@ namespace ToolKit
     // The kernel is unrolled per tap count, see shadowAtlasBlurFrag.shader.
     frag->SetDefine("TapCount", std::to_string(tapCount));
 
+    // Neither pass needs what its target held: the vertical one reads only what the horizontal one wrote, and it writes
+    // every slot of the layer that is ever sampled. Clearing saves a tile based gpu the load, and the depth that comes
+    // with the framebuffer is neither loaded nor stored. A layer with more slots than one round takes keeps its content
+    // for the next round.
+    const bool singleRound            = slotRects.size() <= (size_t) BlurData::MaxSlots;
+    const GraphicBitFields tempClear  = GraphicBitFields::ColorDepthBits;
+    const GraphicBitFields atlasClear = singleRound ? GraphicBitFields::ColorDepthBits : GraphicBitFields::DepthBits;
+
     for (size_t first = 0; first < slotRects.size(); first += BlurData::MaxSlots)
     {
       const int slotCount = (int) std::min(slotRects.size() - first, (size_t) BlurData::MaxSlots);
@@ -1150,7 +1158,7 @@ namespace ToolKit
         frag->SetDefine("TextureArray", "1");
 
         framebuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, tempRT, 0, -1);
-        SetFramebuffer(framebuffer, GraphicBitFields::None);
+        SetFramebuffer(framebuffer, tempClear, Vec4(0.0f), GraphicBitFields::DepthBits);
         SetViewportRect(0, 0, texSize, texSize);
 
         data.stepAndLayer = Vec4(invSize, 0.0f, 0.0f, (float) layer);
@@ -1173,7 +1181,7 @@ namespace ToolKit
         frag->SetDefine("TextureArray", "0");
 
         framebuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, srcArray, 0, layer);
-        SetFramebuffer(framebuffer, GraphicBitFields::None);
+        SetFramebuffer(framebuffer, atlasClear, Vec4(0.0f), GraphicBitFields::DepthBits);
         SetViewportRect(0, 0, texSize, texSize);
 
         m_atlasBlurMaterial->SetDiffuseTextureVal(tempRT);

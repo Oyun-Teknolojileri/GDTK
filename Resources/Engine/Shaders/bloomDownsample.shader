@@ -8,10 +8,11 @@
 precision highp float;
 precision highp sampler2D;
 
-TK_SAMPLER_BINDING(0) uniform sampler2D s_source;
+// Half precision holds the colors, see bloomGlow.shader. The coordinates need the full one.
+TK_SAMPLER_BINDING(0) uniform mediump sampler2D s_source;
 
 TK_LOC(2) in vec2 v_texture;
-out vec4 fragColor;
+out mediump vec4 fragColor;
 
 /*
  * One level of the glow pyramid, drawn from the level below.
@@ -31,21 +32,21 @@ void main()
 	vec2 t  = 1.0 / vec2(textureSize(s_source, 0));
 	vec2 uv = v_texture;
 
-	vec3 a = texture(s_source, uv + t * vec2(-2.0,  2.0)).rgb;
-	vec3 b = texture(s_source, uv + t * vec2( 0.0,  2.0)).rgb;
-	vec3 c = texture(s_source, uv + t * vec2( 2.0,  2.0)).rgb;
-	vec3 d = texture(s_source, uv + t * vec2(-2.0,  0.0)).rgb;
-	vec3 e = texture(s_source, uv).rgb;
-	vec3 f = texture(s_source, uv + t * vec2( 2.0,  0.0)).rgb;
-	vec3 g = texture(s_source, uv + t * vec2(-2.0, -2.0)).rgb;
-	vec3 h = texture(s_source, uv + t * vec2( 0.0, -2.0)).rgb;
-	vec3 i = texture(s_source, uv + t * vec2( 2.0, -2.0)).rgb;
-	vec3 j = texture(s_source, uv + t * vec2(-1.0,  1.0)).rgb;
-	vec3 k = texture(s_source, uv + t * vec2( 1.0,  1.0)).rgb;
-	vec3 l = texture(s_source, uv + t * vec2(-1.0, -1.0)).rgb;
-	vec3 m = texture(s_source, uv + t * vec2( 1.0, -1.0)).rgb;
+	mediump vec3 a = texture(s_source, uv + t * vec2(-2.0,  2.0)).rgb;
+	mediump vec3 b = texture(s_source, uv + t * vec2( 0.0,  2.0)).rgb;
+	mediump vec3 c = texture(s_source, uv + t * vec2( 2.0,  2.0)).rgb;
+	mediump vec3 d = texture(s_source, uv + t * vec2(-2.0,  0.0)).rgb;
+	mediump vec3 e = texture(s_source, uv).rgb;
+	mediump vec3 f = texture(s_source, uv + t * vec2( 2.0,  0.0)).rgb;
+	mediump vec3 g = texture(s_source, uv + t * vec2(-2.0, -2.0)).rgb;
+	mediump vec3 h = texture(s_source, uv + t * vec2( 0.0, -2.0)).rgb;
+	mediump vec3 i = texture(s_source, uv + t * vec2( 2.0, -2.0)).rgb;
+	mediump vec3 j = texture(s_source, uv + t * vec2(-1.0,  1.0)).rgb;
+	mediump vec3 k = texture(s_source, uv + t * vec2( 1.0,  1.0)).rgb;
+	mediump vec3 l = texture(s_source, uv + t * vec2(-1.0, -1.0)).rgb;
+	mediump vec3 m = texture(s_source, uv + t * vec2( 1.0, -1.0)).rgb;
 
-	vec3 sum = e * 0.125;
+	mediump vec3 sum = e * 0.125;
 	sum     += (a + c + g + i) * 0.03125;
 	sum     += (b + d + f + h) * 0.0625;
 	sum     += (j + k + l + m) * 0.125;

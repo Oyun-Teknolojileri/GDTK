@@ -77,6 +77,9 @@ namespace ToolKit
      *  reorders the jobs and would otherwise leave the ranges pointing at the wrong ones. */
     void UpdateCasterRanges();
 
+    /** Makes the layer the one drawn into, in a new pass unless it is already open. */
+    void OpenAtlasLayer(int layer);
+
     /** Perform all renderings to generate all shadow maps for the given light. */
     void RenderShadowMaps(Light* light);
 
@@ -159,6 +162,9 @@ namespace ToolKit
      *  RenderShadowMaps detect layer transitions and switch passes without bouncing the same
      *  layer back-to-back. -1 = no pass active. */
     int m_currentRenderLayer           = -1;
+
+    /** Atlas layers this frame has drawn into, and so cleared. */
+    std::array<bool, ShadowAtlas::LayerCount> m_layerOpened = {};
 
     /** At each index, a layer switch occurs in the shadow atlas. */
     IntArray m_atlasLayerSwitchIndices;
