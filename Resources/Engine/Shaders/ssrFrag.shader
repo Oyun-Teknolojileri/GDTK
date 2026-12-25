@@ -6,6 +6,7 @@
 	<texture slot = "0" name = "s_diffuseColor" />
 	<texture slot = "1" name = "s_normalDepth" />
 	<texture slot = "2" name = "s_linearDepth" />
+	<texture slot = "3" name = "s_marchDepth" />
 	<texture slot = "9" name = "s_blueNoise" />
 	<define name = "SSR_STEP_COUNT" val = "8,16,32,64" />
 	<define name = "SSR_DEBUG_VIEW" val = "0,1" />
@@ -33,6 +34,10 @@ TK_SAMPLER_BINDING(1) uniform mediump sampler2D s_normalDepth;  // rg: world nor
 // The depth channel of the g buffer in a target of its own. The march reads it at scattered places, and one channel
 // puts four times the pixels in a cache line. Both hold 16 bit floats, so the values are the same.
 TK_SAMPLER_BINDING(2) uniform mediump sampler2D s_linearDepth;
+
+// One texel out of every 4x4 of the same depth. The steps of the march are scattered over the whole screen and dozens of
+// pixels long, so they miss the cache in the full one and gain nothing from its detail. A hit is refined in the full one.
+TK_SAMPLER_BINDING(3) uniform mediump sampler2D s_marchDepth;
 
 // Two blue noise values per pixel, one tile of 128x128 texels. The sampler below walks it with the
 // frame index, so consecutive frames draw from different cells of the same tile instead of from a new
@@ -354,7 +359,7 @@ void main()
 			vec3 rayPoint    = rayStart + raySlope * rayDist;
 			float rayDepth   = rayPoint.z;
 			vec2 rayUV       = rayPoint.xy / rayDepth;
-			float sceneDepth = SceneLinearDepth(rayUV);
+			float sceneDepth = textureLod(s_marchDepth, rayUV, 0.0).r;
 
 			// One screen pixel spans more depth the further away and the more parallel the surface is to the
 			// view. A fixed thickness then ends up thinner than a single pixel, so the hit test flips

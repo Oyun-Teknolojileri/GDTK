@@ -40,6 +40,9 @@ namespace ToolKit
       return steps <= 32 ? 32 : 64;
     }
 
+    /** Texels of the depth copy, along an axis, that one texel of the copy the march steps through stands for. */
+    constexpr int SSR_MARCH_DEPTH_DIVISOR  = 4;
+
     /** Texels of the full resolution target one texel of the average carries. */
     constexpr int SSR_AVG_RADIANCE_DIVISOR = 8;
 
@@ -100,6 +103,8 @@ namespace ToolKit
     m_depthShader                       = GetShaderManager()->Create<Shader>(ShaderPath("ssaoDepthFrag.shader", true));
 
     m_linearDepth                       = MakeNewPtr<RenderTarget>("SsrDepthRT");
+    m_marchDepth                          = MakeNewPtr<RenderTarget>("SsrMarchDepthRT");
+    m_marchDepthFb                        = MakeNewPtr<Framebuffer>("SsrMarchDepthFB");
 
     m_resolvePass                       = MakeNewPtr<FullQuadPass>();
     m_resolvePass->m_params.frameBuffer = MakeNewPtr<Framebuffer>("SsrResolveFB");
@@ -124,6 +129,8 @@ namespace ToolKit
     m_depthShader     = nullptr;
 
     m_linearDepth     = nullptr;
+    m_marchDepth      = nullptr;
+    m_marchDepthFb    = nullptr;
 
     m_resolvePass     = nullptr;
     m_resolveShader   = nullptr;
@@ -347,6 +354,9 @@ namespace ToolKit
     m_linearDepth->ReconstructIfNeeded(m_params.GNormalDepthBuffer->m_width,
                                        m_params.GNormalDepthBuffer->m_height,
                                        &depthSet);
+    m_marchDepth->ReconstructIfNeeded(glm::max(m_linearDepth->m_width / SSR_MARCH_DEPTH_DIVISOR, 1),
+                                      glm::max(m_linearDepth->m_height / SSR_MARCH_DEPTH_DIVISOR, 1),
+                                      &depthSet);
 
     const int avgWidth  = glm::max(ssrSize.x / SSR_AVG_RADIANCE_DIVISOR, 1);
     const int avgHeight = glm::max(ssrSize.y / SSR_AVG_RADIANCE_DIVISOR, 1);
@@ -399,6 +409,9 @@ namespace ToolKit
     m_depthPass->m_params.frameBuffer->ReconstructIfNeeded(
         {m_linearDepth->m_width, m_linearDepth->m_height, false, false});
     m_depthPass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_linearDepth);
+
+    m_marchDepthFb->ReconstructIfNeeded({m_marchDepth->m_width, m_marchDepth->m_height, false, false});
+    m_marchDepthFb->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_marchDepth);
 
     m_avgPass->m_params.frameBuffer->ReconstructIfNeeded({avgWidth, avgHeight, false, false});
     m_avgPass->m_params.frameBuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_avgRadiance);
@@ -483,8 +496,17 @@ namespace ToolKit
     m_requirements.frameBuffer                       = m_depthPass->m_params.frameBuffer;
     m_requirements.semanticTextures["s_normalDepth"] = normalDepth;
 
-    ApplyRequirements(renderer);
-    RenderSubPass(m_depthPass);
+    // Once in full for the hits and once small for the steps of the march, see s_marchDepth.
+    const FramebufferPtr fullDepthFb                 = m_depthPass->m_params.frameBuffer;
+    for (const FramebufferPtr& target : {fullDepthFb, m_marchDepthFb})
+    {
+      m_requirements.frameBuffer        = target;
+      m_depthPass->m_params.frameBuffer = target;
+
+      ApplyRequirements(renderer);
+      RenderSubPass(m_depthPass);
+    }
+    m_depthPass->m_params.frameBuffer = fullDepthFb;
 
     // Phase 1: one ray per pixel. A hit leaves with its radiance and its trust as the coverage, a miss with
     // no coverage, which leaves the pixel to the forward pass's reflection.
@@ -501,6 +523,7 @@ namespace ToolKit
       m_requirements.semanticTextures["s_blueNoise"] = m_blueNoise;
     }
     m_requirements.semanticTextures["s_linearDepth"] = m_linearDepth;
+    m_requirements.semanticTextures["s_marchDepth"]  = m_marchDepth;
     m_requirements.customUbos[7]                     = &m_passDataBuffer.GetBuffer();
 
     ApplyRequirements(renderer);

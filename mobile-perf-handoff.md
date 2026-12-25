@@ -7,6 +7,39 @@ fast as before in every scene measured.
 
 A faster frame at the same picture, within OpenGL ES 3.0 and WebGL 2.
 
+## Newest state
+
+Frame in ms, landscape. "Ring removed" is d16ec2d, the table further below starts there as well.
+
+| Scene | CL7 846ff00 | CL7 ring removed | CL7 now | S8 846ff00 | S8 ring removed | S8 now |
+|---|---|---|---|---|---|---|
+| Insomnia city | 38.4 | 32.5 | 29.4 | 44.9 | 42.4 | 33.7 |
+| Insomnia small-scene | 31.0 | 28.1 | 26.2 | 33.7 | 27.0 | 25.7 |
+| Insomnia reflective | 230.0 | 222.9 | 170.4 | 139.4 | 134.7 | 126.5 |
+
+| Step | City CL7 | City S8 |
+|---|---|---|
+| Draw list: one upload of the per draw blocks a pass | 32.5 -> 32.5 | 42.4 -> 37.5 |
+| Shadow atlas and bloom store only what is read | 32.5 -> 31.3 | 37.5 -> 37.5 |
+| Colors of the forward shader in half precision | 31.7 -> 30.9 | 37.6 -> 36.0 |
+| Welded vertices in the depth passes, 16 bit indices | 30.9 -> 30.2 | 35.9 -> 33.6 |
+| Shadow jitter without sine and cosine | 30.2 -> 29.4 | none |
+
+SSR, whole frame of reflective: march and refinement in two loops with a branch free average 221.6 -> 178.6 on the CL7 and
+134.6 -> 128.2 on the S8, a quarter size depth for the steps 178.4 -> 170.4 and 128.5 -> 126.5. Left in it: march and
+refinement about 60 / 34 ms, the taps of the resolve about 32 / 16 ms.
+
+Tried, no gain on either phone, not in the branch: triangles ordered for the vertex cache in the depth passes, a program
+variant without the tangent frame for materials without a normal map, normal mapping in half precision, a shorter
+specular antialiasing.
+
+Two traps of the S8. A service of the phone clears the upper GPU clock lock now and then; the lock has to be renewed during
+the run and the clock read along with it (`/sys/class/misc/mali0/device/clock`), a run at another clock is void. And two
+installs of the same code can differ by 0.2 ms, so a smaller difference needs a control build.
+
+Not run after these steps: Lucy, Vulkan, web, desktop. The changed C++ files were type checked for Windows, Vulkan backend
+included.
+
 ## Solved: Lucy was extremely slow on a TECNO CL7
 
 Phone: TECNO CL7, Android 16, MediaTek MT6855, PowerVR BXM-8-256. Lucy ran at 2.9 FPS there.
@@ -101,8 +134,7 @@ Not run: Vulkan, web, desktop. The changed C++ files were only syntax checked fo
 
 ## Ideas left
 
-- City is limited by the CPU on the S8: the size of the frame made no difference. The shadow pass is the largest part,
-  35 % of the main thread.
+- City is limited by the pixels on both phones now. The shadow lookup and MSAA are the largest single costs.
 - `Scene::GetFirstByName` walks all entities. Insomnia's `Game.cpp` calls it every frame, about 8 % of the main thread.
 - SSR is still about 100 ms of the reflective scene. The previous normal and depth buffer is copied, swapping the two
   targets would save that.

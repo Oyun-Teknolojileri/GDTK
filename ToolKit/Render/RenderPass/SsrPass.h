@@ -184,8 +184,12 @@ namespace ToolKit
     /** How far each ray went, for the reprojection of the reflected content. */
     RenderTargetPtr m_hitTexture      = nullptr;
 
-    /** Linear depth of the g buffer, one channel: what the march reads. */
+    /** Linear depth of the g buffer, one channel: what a hit is refined in. */
     RenderTargetPtr m_linearDepth     = nullptr;
+
+    /** The same depth, a texel out of every 4x4, for the steps of the march: small enough for a gpu's cache. */
+    RenderTargetPtr m_marchDepth      = nullptr;
+    FramebufferPtr m_marchDepthFb     = nullptr;
 
     /** 1/8 resolution average of the trace. */
     RenderTargetPtr m_avgRadiance     = nullptr;
