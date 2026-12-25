@@ -23,7 +23,9 @@
 #include "Util.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #include "DebugNew.h"
@@ -183,6 +185,16 @@ namespace ToolKit
      * whole interleaved vertex. 0 for a skinned mesh, which keeps the interleaved layout.
      */
     GLuint vaoPositionId = 0;
+
+    /**
+     * Buffers of the position only layout when vertices share positions, see WeldPositions. A vertex that a normal or
+     * uv seam split is a single one here. 0 when nothing could be welded: the layout then uses the buffers above.
+     */
+    GLuint vboWeldedVertexId = 0;
+    GLuint vboWeldedIndexId  = 0;
+
+    GLenum indexType         = GL_UNSIGNED_INT;
+    GLenum positionIndexType = GL_UNSIGNED_INT; //!< Type of the indices the position only layout has.
   };
 
   struct GLUniformBufferData : GpuResourceData
@@ -841,9 +853,11 @@ namespace ToolKit
     }
 
     const GLProgramData* programGl = m_currentProgram != nullptr ? GetGLProgramData(m_currentProgram) : nullptr;
+    GLenum indexType               = meshGl->indexType;
     if (meshGl->vaoPositionId != 0 && programGl != nullptr && programGl->positionOnly)
     {
       BindVAO(meshGl->vaoPositionId);
+      indexType = meshGl->positionIndexType;
     }
     else
     {
@@ -856,11 +870,7 @@ namespace ToolKit
     {
       if (desc.indexed)
       {
-        glDrawElementsInstanced(ToGLDrawType(desc.type),
-                                desc.elementCount,
-                                GL_UNSIGNED_INT,
-                                nullptr,
-                                desc.instanceCount);
+        glDrawElementsInstanced(ToGLDrawType(desc.type), desc.elementCount, indexType, nullptr, desc.instanceCount);
       }
       else
       {
@@ -869,7 +879,7 @@ namespace ToolKit
     }
     else if (desc.indexed)
     {
-      glDrawElements(ToGLDrawType(desc.type), desc.elementCount, GL_UNSIGNED_INT, nullptr);
+      glDrawElements(ToGLDrawType(desc.type), desc.elementCount, indexType, nullptr);
     }
     else
     {
@@ -880,6 +890,78 @@ namespace ToolKit
   // -----------------------------------------------------------------------
   // Mesh resource management
   // -----------------------------------------------------------------------
+
+  namespace
+  {
+    /** Uploads the indices to the bound element buffer, in 16 bits if they fit, and returns their type. */
+    GLenum UploadIndices(const uint* indices, size_t indexCount, size_t vertexCount)
+    {
+      // The highest 16 bit index restarts the primitive in WebGL 2, so no vertex may have it.
+      if (vertexCount > std::numeric_limits<uint16_t>::max())
+      {
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(uint) * indexCount, indices, GL_STATIC_DRAW);
+        return GL_UNSIGNED_INT;
+      }
+
+      const std::vector<uint16_t> narrow(indices, indices + indexCount);
+      glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(uint16_t) * indexCount, narrow.data(), GL_STATIC_DRAW);
+      return GL_UNSIGNED_SHORT;
+    }
+
+    /**
+     * Merges the vertices that have the same position to the bit. The triangles stay the ones they are, in their order.
+     * @param positions are the packed positions of the mesh.
+     * @param welded receives every position once, in the order the indices first use them.
+     * @param weldedIndices receives the indices into it.
+     */
+    void WeldPositions(const Vec3* positions,
+                       size_t vertexCount,
+                       const UIntArray& indices,
+                       Vec3Array& welded,
+                       UIntArray& weldedIndices)
+    {
+      constexpr uint none = std::numeric_limits<uint>::max();
+
+      // Open addressing table of welded vertices, at most half full.
+      size_t tableSize    = 1;
+      while (tableSize < vertexCount * 2)
+      {
+        tableSize *= 2;
+      }
+
+      UIntArray table(tableSize, none);
+      UIntArray remap(vertexCount, none);
+
+      welded.clear();
+      weldedIndices.resize(indices.size());
+      for (size_t i = 0; i < indices.size(); i++)
+      {
+        uint& target = remap[indices[i]];
+        if (target == none)
+        {
+          const Vec3& position = positions[indices[i]];
+
+          uint bits[3];
+          std::memcpy(bits, &position, sizeof(bits));
+          size_t slot = (bits[0] * 73856093u) ^ (bits[1] * 19349663u) ^ (bits[2] * 83492791u);
+          slot        = (slot ^ (slot >> 15)) & (tableSize - 1);
+
+          while (table[slot] != none && std::memcmp(&welded[table[slot]], &position, sizeof(Vec3)) != 0)
+          {
+            slot = (slot + 1) & (tableSize - 1);
+          }
+
+          if (table[slot] == none)
+          {
+            table[slot] = (uint) welded.size();
+            welded.push_back(position);
+          }
+          target = table[slot];
+        }
+        weldedIndices[i] = target;
+      }
+    }
+  } // namespace
 
   void GLBackend::CreateMesh(Mesh* mesh)
   {
@@ -899,6 +981,7 @@ namespace ToolKit
 
       const GLsizei stride = (GLsizei) mesh->GetVertexSize();
       const bool skinned   = mesh->m_vertexLayout == VertexLayout::SkinMesh;
+      Vec3Array packedPositions; // Of a mesh with a position only layout.
 
       glGenBuffers(1, &glData->vboVertexId);
       glBindBuffer(GL_ARRAY_BUFFER, glData->vboVertexId);
@@ -944,6 +1027,9 @@ namespace ToolKit
         }
         glBufferData(GL_ARRAY_BUFFER, packed.size(), packed.data(), GL_STATIC_DRAW);
 
+        packedPositions.resize(vertexCount);
+        std::memcpy(packedPositions.data(), packed.data(), restBase);
+
         const auto restOffset = [&](size_t vertexOffset) -> void*
         { return (void*) (uintptr_t) (restBase + vertexOffset - PositionSize); };
 
@@ -979,17 +1065,35 @@ namespace ToolKit
       {
         glGenBuffers(1, &glData->vboIndexId);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, glData->vboIndexId);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER,
-                     sizeof(uint) * mesh->m_clientSideIndices.size(),
-                     mesh->m_clientSideIndices.data(),
-                     GL_STATIC_DRAW);
-        mesh->m_indexCount = (uint) mesh->m_clientSideIndices.size();
+        const UIntArray& indices  = mesh->m_clientSideIndices;
+        glData->indexType         = UploadIndices(indices.data(), indices.size(), vertexCount);
+        glData->positionIndexType = glData->indexType;
+        mesh->m_indexCount        = (uint) indices.size();
 
         // The element buffer binding is VAO state.
         if (glData->vaoPositionId != 0)
         {
           BindVAO(glData->vaoPositionId);
-          glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, glData->vboIndexId);
+
+          Vec3Array welded;
+          UIntArray weldedIndices;
+          WeldPositions(packedPositions.data(), vertexCount, indices, welded, weldedIndices);
+
+          if (welded.size() < vertexCount)
+          {
+            glGenBuffers(1, &glData->vboWeldedVertexId);
+            glBindBuffer(GL_ARRAY_BUFFER, glData->vboWeldedVertexId);
+            glBufferData(GL_ARRAY_BUFFER, sizeof(Vec3) * welded.size(), welded.data(), GL_STATIC_DRAW);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vec3), nullptr);
+
+            glGenBuffers(1, &glData->vboWeldedIndexId);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, glData->vboWeldedIndexId);
+            glData->positionIndexType = UploadIndices(weldedIndices.data(), weldedIndices.size(), welded.size());
+          }
+          else
+          {
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, glData->vboIndexId);
+          }
           BindVAO(glData->vaoId);
         }
       }
@@ -1015,8 +1119,9 @@ namespace ToolKit
 
     if (gl->vboVertexId || gl->vboIndexId)
     {
-      GLuint buffers[2] = {gl->vboIndexId, gl->vboVertexId};
-      glDeleteBuffers(2, buffers);
+      // Zeros are ignored.
+      GLuint buffers[4] = {gl->vboIndexId, gl->vboVertexId, gl->vboWeldedVertexId, gl->vboWeldedIndexId};
+      glDeleteBuffers(4, buffers);
     }
 
     if (gl->vaoId)
