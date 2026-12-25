@@ -30,6 +30,16 @@ vec3 decodeNormal(vec2 e)
 	return normalize(n);
 }
 
+// The same at 16 bit precision, for a normal read from a 16 bit float target.
+mediump vec3 decodeNormalHalf(mediump vec2 e)
+{
+	e = e * 2.0 - 1.0;
+	mediump vec3 n = vec3(e.xy, 1.0 - abs(e.x) - abs(e.y));
+	mediump float t = max(-n.z, 0.0);
+	n.xy += vec2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
+	return normalize(n);
+}
+
 #endif // NORMAL_ENCODING
 	-->
 	</source>

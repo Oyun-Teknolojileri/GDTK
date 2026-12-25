@@ -12,7 +12,7 @@
 	<!--
 
 precision highp float;
-precision highp sampler2D;
+precision mediump sampler2D; // Half precision holds the colors, see bloomGlow.shader.
 
 TK_SAMPLER_BINDING(0) uniform sampler2D s_glow0;
 TK_SAMPLER_BINDING(1) uniform sampler2D s_glow1;
@@ -22,7 +22,7 @@ TK_SAMPLER_BINDING(4) uniform sampler2D s_glow4;
 TK_SAMPLER_BINDING(5) uniform sampler2D s_glow5;
 
 TK_LOC(2) in vec2 v_texture;
-out vec4 fragColor;
+out mediump vec4 fragColor;
 
 /*
  * Composite of the glow pyramid.
@@ -47,10 +47,10 @@ out vec4 fragColor;
  * tried here and gave no visible difference for its extra arithmetic.
  */
 
-vec3 ReadLevel (sampler2D level, vec2 uv)
+mediump vec3 ReadLevel (mediump sampler2D level, vec2 uv)
 {
 	vec2 texel = 0.5 / vec2(textureSize(level, 0));
-	vec3 sum   = textureLod(level, uv + vec2( texel.x,  texel.y), 0.0).rgb;
+	mediump vec3 sum = textureLod(level, uv + vec2( texel.x,  texel.y), 0.0).rgb;
 	sum       += textureLod(level, uv + vec2(-texel.x,  texel.y), 0.0).rgb;
 	sum       += textureLod(level, uv + vec2( texel.x, -texel.y), 0.0).rgb;
 	sum       += textureLod(level, uv + vec2(-texel.x, -texel.y), 0.0).rgb;
@@ -61,7 +61,7 @@ vec3 ReadLevel (sampler2D level, vec2 uv)
 void main()
 {
 	vec2 uv   = v_texture.xy;
-	vec3 glow = vec3(0.0);
+	mediump vec3 glow = vec3(0.0);
 
 	// A level the radius leaves at zero is not fetched at all. Both the reach and the radius leave
 	// most of the pyramid at zero in the usual settings, and the filter costs four fetches a level.

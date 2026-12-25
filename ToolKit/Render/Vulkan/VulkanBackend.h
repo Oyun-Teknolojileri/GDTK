@@ -59,7 +59,9 @@ namespace ToolKit
 
     void BindPipeline(const GpuProgramPtr& program, const RenderState* state) override;
 
-    void SubmitPerDrawData(const void* data, size_t size) override;
+    void UploadPerDrawData(const void* data, size_t size) override;
+    void BindPerDrawData(size_t offset, size_t size) override;
+    size_t GetPerDrawDataAlignment() override;
     void BindTexture(ubyte slot, TexturePtr tex) override;
     void BindUniformBuffer(const String& name, UniformBuffer* ub) override;
     void BindUniformBuffer(UniformBuffer* ub, int slot) override;
@@ -259,6 +261,13 @@ namespace ToolKit
     std::shared_ptr<struct VulkanTexture> m_dummy2DArrayTexture;
     std::shared_ptr<struct VulkanTexture> m_dummy3DTexture;
     void CreateDummyTexture();
+
+    /** Copies the block of the next draw into the per frame ring. */
+    void SubmitPerDrawData(const void* data, size_t size);
+
+    /** Blocks of the draw list being drawn, owned by the renderer. See UploadPerDrawData. */
+    const unsigned char* m_perDrawList = nullptr;
+    size_t m_perDrawListSize           = 0;
 
     /** dynamicOffsets[0] for the next Draw's vkCmdBindDescriptorSets. Set by SubmitPerDrawData;
         reset by BeginFrame and BindPipeline. */

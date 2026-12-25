@@ -71,22 +71,25 @@ namespace ToolKit
 
     RenderJobProcessor::SeperateRenderData(m_uiRenderData, true);
 
-    m_uiPass->m_params.renderData               = &m_uiRenderData;
-    m_uiPass->m_params.Cam                      = GetUIManager()->GetUICamera();
-    m_uiPass->m_params.FrameBuffer              = m_params.viewport->m_framebuffer;
-    m_uiPass->m_params.clearBuffer              = GraphicBitFields::DepthBits;
+    m_uiPass->m_params.renderData                 = &m_uiRenderData;
+    m_uiPass->m_params.Cam                        = GetUIManager()->GetUICamera();
+    m_uiPass->m_params.FrameBuffer                = m_params.viewport->m_framebuffer;
+    m_uiPass->m_params.clearBuffer                = GraphicBitFields::DepthBits;
 
     // Gamma Pass.
-    PostProcessingSettingsPtr pps               = m_params.postProcessSettings;
-    m_gammaPass->m_params.enableGammaCorrection = GetRenderSystem()->IsGammaCorrectionNeeded();
-    m_gammaPass->m_params.gamma                 = pps->GetGammaVal();
+    PostProcessingSettingsPtr pps                 = m_params.postProcessSettings;
+    m_gammaPass->m_params.enableGammaCorrection   = GetRenderSystem()->IsGammaCorrectionNeeded();
+    m_gammaPass->m_params.gamma                   = pps->GetGammaVal();
 
     // This pass is the composite, not a second gamma: the scene path leaves the hdr buffer alone (see
     // SceneRenderPathParams::CompositeElsewhere) and the tone curve, the gamma and the edges are applied here,
     // once, after the frame is scaled up to the window. The settings are the scene's own.
-    m_gammaPass->m_params.enableTonemapping     = pps->GetTonemappingEnabledVal();
-    m_gammaPass->m_params.enableFxaa            = pps->GetFXAAEnabledVal();
-    m_gammaPass->m_params.tonemapMethod         = pps->GetTonemapperModeVal().GetEnum<TonemapMethod>();
+    m_gammaPass->m_params.enableTonemapping       = pps->GetTonemappingEnabledVal();
+    m_gammaPass->m_params.enableFxaa              = pps->GetFXAAEnabledVal();
+    m_gammaPass->m_params.tonemapMethod           = pps->GetTonemapperModeVal().GetEnum<TonemapMethod>();
+
+    // The edge filter reads the frame many times per pixel and the UI draws into it, both need the glow in it by then.
+    m_sceneRenderPath->m_params.CompositeAddsGlow = !pps->GetFXAAEnabledVal() && m_uiRenderData.jobs.empty();
   }
 
   void GameRenderer::PostRender(Renderer* renderer) { RenderPath::PostRender(renderer); }
@@ -222,6 +225,7 @@ namespace ToolKit
 
     m_gammaPass->m_params.sourceFrameBuffer = compositeSource;
     m_gammaPass->m_params.frameBuffer       = m_presentTarget;
+    m_gammaPass->m_params.glow              = sceneRenderer->GetPendingGlow();
     m_gammaPass->m_params.screenSize        = Vec2((float) m_presentSize.x, (float) m_presentSize.y);
     m_passArray.push_back(m_gammaPass);
     RenderPath::Render(renderer);

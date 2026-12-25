@@ -35,7 +35,9 @@ namespace ToolKit
 
     void BindPipeline(const GpuProgramPtr& program, const RenderState* state) override;
 
-    void SubmitPerDrawData(const void* data, size_t size) override;
+    void UploadPerDrawData(const void* data, size_t size) override;
+    void BindPerDrawData(size_t offset, size_t size) override;
+    size_t GetPerDrawDataAlignment() override;
     void BindTexture(ubyte slot, TexturePtr tex) override;
     void BindUniformBuffer(const String& name, UniformBuffer* ub) override;
     void BindUniformBuffer(UniformBuffer* ub, int slot) override;
@@ -164,33 +166,31 @@ namespace ToolKit
     std::vector<CompressedFormat> m_compressedFormats;
 
     /**
-     * Per draw uniform blocks. Each draw of a frame takes the next buffer of the frame's set, so a
-     * buffer is written only after the gpu has had PerDrawBufferSets - 1 frames to finish reading it,
-     * and the upload is a plain glBufferSubData into an idle buffer. Orphaning one shared buffer with
-     * glBufferData made the driver allocate fresh storage on every draw. The sets grow to the most
-     * draws a frame has made and are reused from then on.
+     * Uniform buffers of the per draw blocks. The blocks of a draw list go up with one glBufferSubData, and each draw
+     * binds its range of the buffer. An upload for every draw enters the kernel every time on a Mali driver, which was
+     * a fifth of the render thread's time in a scene of 550 draws. Mapping a range for every draw is worse on PowerVR.
      *
-     * Each set is fenced when its frame ends and BeginFrame waits for that fence before the set is
-     * written again. Without it a cpu running more than PerDrawBufferSets frames ahead (nothing
-     * presents, or the gpu is idle) writes buffers the gpu still reads, and the driver copies the
-     * upload aside instead of writing it.
+     * Each list of a frame takes the next buffer of the frame's set, so a buffer is written only after the gpu has had
+     * PerDrawBufferSets - 1 frames to finish reading it. Each set is fenced when its frame ends and BeginFrame waits
+     * for that fence before the set is written again. Without it a cpu running more than PerDrawBufferSets frames ahead
+     * (nothing presents, or the gpu is idle) writes buffers the gpu still reads, and the driver copies the upload aside
+     * instead of writing it.
      *
-     * There are two sizes. PerDrawUboLayout is all most draws read; a depth only program uploads its
-     * geometry head alone, a shadow map draw the head and the matrices of its instances, and the rest of
-     * the buffer keeps whatever an earlier draw wrote, which the draw never reads. An instanced draw of a
-     * shading program has its matrices behind the whole layout. Few draws of a frame are of that kind, so
-     * they have a pool of their own instead of making every buffer larger.
+     * The buffers come in sizes that double, one pool for each, so a list of a single draw does not take the room of a
+     * long one. The pools grow to the most lists a frame has made and are reused from then on.
      */
-    static constexpr int PerDrawBufferSets = 3;
+    static constexpr int PerDrawBufferSets     = 3;
+    static constexpr size_t MinPerDrawPoolSize = 4096; //!< Buffer size of the first pool, in bytes.
 
     struct PerDrawPool
     {
       std::vector<uint> buffers[PerDrawBufferSets];
-      size_t next = 0; //!< Buffer of the current set that the next draw takes.
+      size_t next = 0; //!< Buffer of the current set that the next list takes.
     };
 
-    PerDrawPool m_perDrawPool;
-    PerDrawPool m_perDrawInstancePool; //!< For blocks larger than PerDrawUboLayout.
+    std::vector<PerDrawPool> m_perDrawPools;      //!< Buffers of pool i have MinPerDrawPoolSize << i bytes.
+    uint m_perDrawBuffer                     = 0; //!< Buffer of the last upload.
+    int m_perDrawAlignment                   = 0; //!< Offset alignment of the device, 0 until it is asked for.
     void* m_perDrawFences[PerDrawBufferSets] = {};
     int m_perDrawSet                         = 0;
 

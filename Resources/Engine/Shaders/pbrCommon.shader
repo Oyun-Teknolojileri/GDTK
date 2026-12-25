@@ -98,14 +98,14 @@ float Fd_Burley(float roughness, float NoV, float NoL, float LoH)
 // Utility
 // ---------------------------------------------------------------------------
 
-vec3 BaseReflectivityPBR(vec3 F0, vec3 albedo, float metallic)
+mediump vec3 BaseReflectivityPBR(mediump vec3 F0, mediump vec3 albedo, mediump float metallic)
 {
 	return mix(F0, albedo, metallic);
 }
 
 // Google Filament multiscattering energy compensation
 // https://google.github.io/filament/Filament.html#toc4.7.2
-vec3 EnergyCompensation(vec2 dfg, vec3 f0)
+mediump vec3 EnergyCompensation(mediump vec2 dfg, mediump vec3 f0)
 {
 	return 1.0 + f0 * (1.0 / max(f0 * dfg.x + dfg.y, 1e-3) - 1.0);
 }

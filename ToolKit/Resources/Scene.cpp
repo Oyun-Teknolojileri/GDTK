@@ -1084,7 +1084,17 @@ namespace ToolKit
     // Solve the parent-child relations
     m_entities.reserve(deserializedEntities.size());
 
-    for (EntityPtr ntt : deserializedEntities)
+    // The id every entity had in the file, for the parent lookup below. Searching the list for each child instead took
+    // half a minute on a phone for a scene of twenty thousand entities. The first entity with an id keeps it.
+    std::unordered_map<ObjectId, Entity*> entityOfFileId;
+    entityOfFileId.reserve(deserializedEntities.size());
+    for (const EntityPtr& ntt : deserializedEntities)
+    {
+      const ObjectId id = ntt->_idBeforeCollision != NullHandle ? ntt->_idBeforeCollision : ntt->GetIdVal();
+      entityOfFileId.emplace(id, ntt.get());
+    }
+
+    for (const EntityPtr& ntt : deserializedEntities)
     {
       if (ntt->_parentId == NullHandle)
       {
@@ -1092,19 +1102,10 @@ namespace ToolKit
         continue;
       }
 
-      for (EntityPtr parentCandidate : deserializedEntities)
+      const auto parentItr = entityOfFileId.find(ntt->_parentId);
+      if (parentItr != entityOfFileId.end())
       {
-        ObjectId id = parentCandidate->_idBeforeCollision;
-        if (id == NullHandle)
-        {
-          id = parentCandidate->GetIdVal();
-        }
-
-        if (ntt->_parentId == id)
-        {
-          parentCandidate->m_node->AddChild(ntt->m_node);
-          break;
-        }
+        parentItr->second->m_node->AddChild(ntt->m_node);
       }
 
       AddEntity(ntt);

@@ -16,24 +16,22 @@
 	#define CastShadow 1
 #endif
 
-#define TWO_PI 6.283185
-
 // ---------------------------------------------------------------------------
-// Interleaved Gradient Noise (Jorge Jimenez, 2014)
-// Deterministic screen-space noise to break shadow banding.
+// Shadow jitter
+// Deterministic screen-space noise to break shadow banding: Interleaved Gradient Noise (Jorge Jimenez, 2014), with a
+// second factor for the other axis.
 // ---------------------------------------------------------------------------
 
-float InterleavedGradientNoise(vec2 screenPos)
-{
-	vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
-	return fract(magic.z * fract(dot(screenPos, magic.xy)));
-}
+// The offset is spread evenly over a square, not over a circle: the sine and cosine that a circle needs in every
+// shadowed pixel cost a PowerVR phone almost a millisecond of the frame. JitterWidth is the square's side in texels.
+// It gives the offsets the same variance as a disc one texel in radius whose radius is drawn evenly.
+const float JitterWidth = 1.41421356;
 
 vec2 ShadowDitherJitter(float texelSize)
 {
-	float noise = InterleavedGradientNoise(gl_FragCoord.xy);
-	float angle = noise * TWO_PI;
-	return vec2(cos(angle), sin(angle)) * texelSize * noise;
+	float seed = fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)));
+	vec2 noise = fract(seed * vec2(52.9829189, 97.4090910));
+	return (noise - 0.5) * (JitterWidth * texelSize);
 }
 
 // ---------------------------------------------------------------------------

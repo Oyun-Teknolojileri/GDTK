@@ -5,6 +5,7 @@
 	<include name = "drawDataInc.shader" />
 	<include name = "perDrawDataInc.shader" />
 	<include name = "probeGI.shader" />
+	<define name = "LocalVolumes" val="1,0" />
 	<texture slot = "7"  name = "s_skyIrradiance" viewType = "cube" />
 	<texture slot = "10" name = "s_brdfLut" />
 	<texture slot = "11" name = "s_skySpecular" viewType = "cube" />
@@ -16,18 +17,25 @@
 #ifndef IBL_SHADER
 #define IBL_SHADER
 
+// The forward pass builds this shader with LocalVolumes at 0 for a draw no local volume reaches. A tile based phone
+// pays for the code even where no pixel runs it: the matrices of the two volumes are read ahead of the shader and hold
+// its registers.
+#ifndef LocalVolumes
+	#define LocalVolumes 1
+#endif
+
 // Sky (global fallback) and the BRDF LUT. Slots 7 and 11 are the ones a local
 // volume's irradiance caches used to hold: a local volume no longer contributes
 // diffuse at all, the baked probe volume owns that term, so the sky moved down
 // into them and the forward program's highest sampler stays at 14.
-TK_SAMPLER_BINDING(7)  uniform samplerCube s_skyIrradiance;	// Sky Diffuse Map
-TK_SAMPLER_BINDING(10) uniform sampler2D s_brdfLut;		// IBL BRDF Lut
-TK_SAMPLER_BINDING(11) uniform samplerCube s_skySpecular;	// Sky Pre-Filtered Specular Map
+TK_SAMPLER_BINDING(7)  uniform mediump samplerCube s_skyIrradiance;	// Sky Diffuse Map
+TK_SAMPLER_BINDING(10) uniform mediump sampler2D s_brdfLut;		// IBL BRDF Lut
+TK_SAMPLER_BINDING(11) uniform mediump samplerCube s_skySpecular;	// Sky Pre-Filtered Specular Map
 
 // Local volume specular caches. Only the reflections are left: the diffuse term
 // of a local volume is gone, so a volume is a reflection source.
-TK_SAMPLER_BINDING(12) uniform samplerCube s_secondarySpecular;	// Pre-Filtered Specular Map
-TK_SAMPLER_BINDING(13) uniform samplerCube s_iblSpecular; 	// Pre-Filtered Specular Map
+TK_SAMPLER_BINDING(12) uniform mediump samplerCube s_secondarySpecular;	// Pre-Filtered Specular Map
+TK_SAMPLER_BINDING(13) uniform mediump samplerCube s_iblSpecular; 	// Pre-Filtered Specular Map
 
 // Sky rotation backed by perDraw._iblRotation (PerDrawData UBO, slot 6). A local volume
 // carries its own orientation in the volume transform, so it never touches this matrix.
@@ -71,7 +79,7 @@ vec3 GetSpecularDominantDirection(vec3 n, vec3 r, float roughness)
 	return mix(r, n, roughness * roughness);
 }
 
-vec3 SpecularDFG(vec2 dfg, vec3 f0)
+mediump vec3 SpecularDFG(mediump vec2 dfg, mediump vec3 f0)
 {
 	return f0 * dfg.x + dfg.y;
 }
@@ -80,53 +88,39 @@ vec3 SpecularDFG(vec2 dfg, vec3 f0)
 // Sky IBL evaluation (returns raw sky color, no weighting)
 // ---------------------------------------------------------------------------
 
-vec3 EvalSky(vec3 normal, vec3 fragToEye, vec3 albedo, float metallic, float perceptualRoughness, vec3 E, vec3 energyComp, out vec3 diffuseOut, out vec3 irradianceOut)
+mediump vec3 EvalSky(vec3 normal, vec3 fragToEye, mediump vec3 albedo, mediump float metallic, float perceptualRoughness, mediump vec3 E, mediump vec3 energyComp, out mediump vec3 diffuseOut, out mediump vec3 irradianceOut)
 {
-	vec3 color = vec3(0.0);
 	diffuseOut = vec3(0.0);
 	irradianceOut = vec3(0.0);
 
-	float skyIntensity = GetSkyIntensity();
+	mediump float skyIntensity = GetSkyIntensity();
 	if (skyIntensity <= 0.0)
 	{
-		return color;
+		return vec3(0.0);
 	}
 
 	// Diffuse
-	vec3 diffuseColor = albedo * (1.0 - metallic);
 	vec3 iblDiffuseVec = (perDraw._iblRotation * vec4(normal, 0.0)).xyz;
-	vec3 irradiance = texture(s_skyIrradiance, iblDiffuseVec).rgb;
 
 	// The unoccluded sky irradiance at this normal, scaled the way the sky is applied. A light probe
 	// holds the same quantity with the visibility its bake measured, so the ratio of the two is how
 	// much of the sky this location actually sees - which is what damps the reflections.
-	irradianceOut = irradiance * skyIntensity;
-
-	diffuseOut = diffuseColor * irradiance * (1.0 - E);
-	color += diffuseOut;
-
-	// The caller uses diffuseOut to split the specular part back out of the value this returns, so
-	// it has to carry the same sky intensity the return does. It used to come back unscaled while
-	// the colour was multiplied at the bottom of this function, which made "take the sky's diffuse
-	// away again" remove more than the sky had ever added whenever intensity was below one.
-	diffuseOut *= skyIntensity;
+	irradianceOut = texture(s_skyIrradiance, iblDiffuseVec).rgb * skyIntensity;
+	diffuseOut = albedo * (1.0 - metallic) * irradianceOut * (1.0 - E);
 
 	// Specular
 	vec3 R = reflect(-fragToEye, normal);
 	R = GetSpecularDominantDirection(normal, R, perceptualRoughness);
 	vec3 iblSpecVec = (perDraw._iblRotation * vec4(R, 0.0)).xyz;
 	float lod = RoughnessToLod(perceptualRoughness, float(graphicConstants.iblMaxReflectionLod));
-	vec3 preFilteredColor = textureLod(s_skySpecular, iblSpecVec, lod).rgb;
-	color += E * preFilteredColor * energyComp;
-
-	return color * skyIntensity;
+	return E * textureLod(s_skySpecular, iblSpecVec, lod).rgb * energyComp * skyIntensity;
 }
 
 // ---------------------------------------------------------------------------
 // Per-volume IBL evaluation (local volumes only)
 // ---------------------------------------------------------------------------
 
-vec3 EvalVolumeSpecular(int vol, vec3 normal, vec3 fragToEye, float perceptualRoughness, vec3 E, vec3 energyComp, vec3 worldPos)
+mediump vec3 EvalVolumeSpecular(int vol, vec3 normal, vec3 fragToEye, float perceptualRoughness, mediump vec3 E, mediump vec3 energyComp, vec3 worldPos)
 {
 	vec3 R = reflect(-fragToEye, normal);
 	R = GetSpecularDominantDirection(normal, R, perceptualRoughness);
@@ -145,13 +139,13 @@ vec3 EvalVolumeSpecular(int vol, vec3 normal, vec3 fragToEye, float perceptualRo
 	}
 
 	float lod = RoughnessToLod(perceptualRoughness, float(graphicConstants.iblMaxReflectionLod));
-	vec3 preFilteredColor;
+	mediump vec3 preFilteredColor;
 	if (vol == 0)
 		preFilteredColor = textureLod(s_iblSpecular, iblSamplerVec, lod).rgb;
 	else
 		preFilteredColor = textureLod(s_secondarySpecular, iblSamplerVec, lod).rgb;
 
-	vec3 specular = E * preFilteredColor;
+	mediump vec3 specular = E * preFilteredColor;
 	specular *= energyComp;
 	return specular;
 }
@@ -180,14 +174,14 @@ vec3 EvalVolumeSpecular(int vol, vec3 normal, vec3 fragToEye, float perceptualRo
 
 struct VolumeAccum
 {
-	vec3 color;     // sum(volumeSpecular * blend)
+	mediump vec3 color;     // sum(volumeSpecular * blend)
 	float weight;   // sum(blend)
 	float maxBlend; // max(blend)
 	bool interior;  // true when any contributing volume is flagged interior
 };
 
 void AccumulateVolume(int vol, vec3 normal, vec3 fragToEye,
-	float perceptualRoughness, vec3 E, vec3 energyComp, vec3 worldPos,
+	float perceptualRoughness, mediump vec3 E, mediump vec3 energyComp, vec3 worldPos,
 	inout VolumeAccum accum)
 {
 	float blend = ComputeVolumeBlendFactor(vol, worldPos);
@@ -196,8 +190,8 @@ void AccumulateVolume(int vol, vec3 normal, vec3 fragToEye,
 		return;
 	}
 
-	vec3 Fr = EvalVolumeSpecular(vol, normal, fragToEye, perceptualRoughness, E, energyComp, worldPos);
-	vec3 volumeColor = Fr * GetVolumeIntensity(vol);
+	mediump vec3 Fr = EvalVolumeSpecular(vol, normal, fragToEye, perceptualRoughness, E, energyComp, worldPos);
+	mediump vec3 volumeColor = Fr * GetVolumeIntensity(vol);
 
 	accum.color += volumeColor * blend;
 	accum.weight += blend;
@@ -211,7 +205,7 @@ void AccumulateVolume(int vol, vec3 normal, vec3 fragToEye,
 // any more and the baked probe volume is what replaces that term per pixel.
 // ---------------------------------------------------------------------------
 
-vec3 IBLPBR(vec3 normal, vec3 fragToEye, vec3 albedo, float metallic, float perceptualRoughness, vec2 dfg, vec3 energyComp, vec3 worldPos, out vec3 diffuseOut, out vec3 skyIrradianceOut)
+mediump vec3 IBLPBR(vec3 normal, vec3 fragToEye, mediump vec3 albedo, mediump float metallic, float perceptualRoughness, mediump vec2 dfg, mediump vec3 energyComp, vec3 worldPos, out mediump vec3 diffuseOut, out mediump vec3 skyIrradianceOut)
 {
 	diffuseOut = vec3(0.0);
 	skyIrradianceOut = vec3(0.0);
@@ -221,25 +215,22 @@ vec3 IBLPBR(vec3 normal, vec3 fragToEye, vec3 albedo, float metallic, float perc
 		return vec3(0.0);
 	}
 
-	vec3 f0 = BaseReflectivityPBR(vec3(0.04), albedo, metallic);
-	vec3 E = SpecularDFG(dfg, f0);
+	mediump vec3 f0 = BaseReflectivityPBR(vec3(0.04), albedo, metallic);
+	mediump vec3 E = SpecularDFG(dfg, f0);
 
 	// Evaluate sky once: it is both the outside fallback and the specular blend target.
-	vec3 skyDiffuse;
-	vec3 skyColor = EvalSky(normal,
-	                        fragToEye,
-	                        albedo,
-	                        metallic,
-	                        perceptualRoughness,
-	                        E,
-	                        energyComp,
-	                        skyDiffuse,
-	                        skyIrradianceOut);
+	mediump vec3 skyDiffuse;
+	mediump vec3 skySpecular = EvalSky(normal,
+	                                   fragToEye,
+	                                   albedo,
+	                                   metallic,
+	                                   perceptualRoughness,
+	                                   E,
+	                                   energyComp,
+	                                   skyDiffuse,
+	                                   skyIrradianceOut);
 
-	// The sky returns diffuse and specular together; the volume average only wants
-	// the specular half, the diffuse half is the ambient the probe volume replaces.
-	vec3 skySpecular = max(skyColor - skyDiffuse, vec3(0.0));
-
+#if LocalVolumes
 	VolumeAccum accum;
 	accum.color    = vec3(0.0);
 	accum.weight   = 0.0;
@@ -267,6 +258,10 @@ vec3 IBLPBR(vec3 normal, vec3 fragToEye, vec3 albedo, float metallic, float perc
 	float totalWeight = accum.weight + skyWeight;
 
 	return (accum.color + skySpecular * skyWeight) / max(totalWeight, 1e-5);
+#else
+	diffuseOut = skyDiffuse;
+	return skySpecular;
+#endif
 }
 
 #endif

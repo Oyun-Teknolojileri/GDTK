@@ -1754,9 +1754,19 @@ namespace ToolKit
       // lazily, on the frame it first resolved into it. That is one frame too late for the pointers taken
       // below, which is the stale size this block exists to avoid. Sizing it here keeps every one of them
       // valid for the whole frame, on a resize frame as well.
-      if (m_resolvedFramebuffer->GetColorAttachment(Attachment::ColorAttachment0) == nullptr)
+      RenderTargetPtr mainRt     = m_params.MainFramebuffer->GetColorAttachment(Attachment::ColorAttachment0);
+      RenderTargetPtr resolvedRt = m_resolvedFramebuffer->GetColorAttachment(Attachment::ColorAttachment0);
+      if (renderer->GetBackend()->UsesMultisampledRenderToTexture())
       {
-        RenderTargetPtr mainRt = m_params.MainFramebuffer->GetColorAttachment(Attachment::ColorAttachment0);
+        // The driver has resolved the frame into its texture by the time the forward pass ends. The post chain goes on
+        // in that texture, a copy of it would only cost a full screen pass.
+        if (mainRt != nullptr && mainRt != resolvedRt)
+        {
+          m_resolvedFramebuffer->SetColorAttachment(Attachment::ColorAttachment0, mainRt);
+        }
+      }
+      else if (resolvedRt == nullptr)
+      {
         if (mainRt != nullptr)
         {
           // The resolved frame carries the color of the multisampled one it comes from, in the same format
@@ -1764,7 +1774,7 @@ namespace ToolKit
           TextureSettings resolvedSettings = mainRt->Settings();
           resolvedSettings.msaaCount       = MsaaSampleCount::x0;
 
-          RenderTargetPtr resolvedRt       = MakeNewPtr<RenderTarget>();
+          resolvedRt                       = MakeNewPtr<RenderTarget>();
           resolvedRt->ReconstructIfNeeded(settings.width, settings.height, &resolvedSettings);
 
           m_resolvedFramebuffer->SetColorAttachment(Attachment::ColorAttachment0, resolvedRt);
@@ -2237,6 +2247,16 @@ namespace ToolKit
     m_forwardRenderPass->m_params.sceneHasLocalLights =
         m_params.Scene->GetLights().size() > m_params.Scene->GetDirectionalLights().size();
 
+    const EnvironmentComponentPtrArray& volumes = m_params.Scene->GetEnvironmentVolumes();
+    m_forwardRenderPass->m_params.sceneHasLocalVolumes =
+        std::any_of(volumes.begin(),
+                    volumes.end(),
+                    [](const EnvironmentComponentPtr& volume) -> bool
+                    {
+                      const EntityPtr owner = volume->OwnerEntity();
+                      return owner == nullptr || !owner->IsA<SkyBase>();
+                    });
+
     // The forward pass throws its depth away when it ends, unless somebody reads it after that: the host, the
     // occlusion grid on the frames that build a new one, or the audit.
     m_depthGridDue = DepthGridRefreshNeeded();
@@ -2298,6 +2318,14 @@ namespace ToolKit
     m_bloomPass->m_params.iterationCount = pps->GetBloomIterationCountVal();
     m_bloomPass->m_params.radius         = pps->GetBloomRadiusVal();
 
+    // The reflections and the depth of field read the frame with the glow in it. A frame that is not half float cuts
+    // the sum at one, which the composite would not.
+    RenderTargetPtr sceneColorRt         = sceneColorFb->GetColorAttachment(Framebuffer::Attachment::ColorAttachment0);
+    const bool halfFloatFrame =
+        sceneColorRt != nullptr && sceneColorRt->Settings().InternalFormat == GraphicTypes::FormatRGBA16F;
+    m_bloomPass->m_params.addToFrame = !m_params.CompositeAddsGlow || !m_params.CompositeElsewhere || !halfFloatFrame ||
+                                       pps->GetSSREnabledVal() || pps->GetDepthOfFieldEnabledVal();
+
     // DoF composites in place, so this is the target the frame's color is in from here on: the
     // reflections' debug view while that is on, the scene color otherwise.
     m_dofPass->m_params.ColorRt          = frameColorFb->GetColorAttachment(Framebuffer::Attachment::ColorAttachment0);
@@ -2338,6 +2366,12 @@ namespace ToolKit
 
     FramebufferSettings fbs                                = m_params.MainFramebuffer->GetSettings();
     m_gammaTonemapFxaaPass->m_params.screenSize            = Vec2(fbs.width, fbs.height);
+  }
+
+  RenderTargetPtr ForwardSceneRenderPath::GetPendingGlow() const
+  {
+    const bool pending = m_params.postProcessSettings->GetBloomEnabledVal() && !m_bloomPass->m_params.addToFrame;
+    return pending ? m_bloomPass->GetGlowSum() : nullptr;
   }
 
   bool ForwardSceneRenderPath::RequiresForwardPreProcessPass()

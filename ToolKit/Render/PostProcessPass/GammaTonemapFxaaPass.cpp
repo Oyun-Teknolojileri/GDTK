@@ -71,10 +71,12 @@ namespace ToolKit
       m_passDataBufferInitialized = true;
     }
     GammaTonemapFxaaPassDataLayout& ubo = m_passDataBuffer.m_data;
-    ubo.enableFlags =
-        IVec4((int) m_params.enableFxaa, (int) m_params.enableTonemapping, (int) m_params.enableGammaCorrection, 0);
-    ubo.screenSizeAndPad = Vec4(m_params.screenSize, 0.0f, 0.0f);
-    ubo.tonemapParams    = Vec4((float) (uint) m_params.tonemapMethod, m_params.gamma, 0.0f, 0.0f);
+    ubo.enableFlags                     = IVec4((int) m_params.enableFxaa,
+                                                (int) m_params.enableTonemapping,
+                                                (int) m_params.enableGammaCorrection,
+                                                (int) (m_params.glow != nullptr));
+    ubo.screenSizeAndPad                = Vec4(m_params.screenSize, 0.0f, 0.0f);
+    ubo.tonemapParams                   = Vec4((float) (uint) m_params.tonemapMethod, m_params.gamma, 0.0f, 0.0f);
     m_passDataBuffer.Invalidate();
     m_passDataBuffer.Map();
   }
@@ -90,6 +92,10 @@ namespace ToolKit
     // GammaTonemapFxaa runs.
     PassRequirements& qreq = m_quadPass->GetRequirements();
     qreq.customUbos[7]     = &m_passDataBuffer.GetBuffer();
+
+    // The slot always holds a texture of this pass. Left alone, it could still hold the target the quad draws into.
+    qreq.semanticTextures["s_glow"] =
+        m_params.glow != nullptr ? m_params.glow : m_quadPass->m_material->GetDiffuseTextureVal();
 
     RenderSubPass(m_quadPass);
   }

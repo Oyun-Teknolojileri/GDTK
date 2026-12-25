@@ -156,14 +156,7 @@ namespace ToolKit
     // Every shadow map is culled first, so the atlas pass below does nothing but draw.
     CullShadowViews();
 
-    // Clear every atlas layer to the VSM neutral value. Per-layer FB + LOAD_OP_CLEAR variant
-    // - each iteration opens an empty render pass for that layer's view, the GPU clears at RP
-    // entry (free with HiZ/HiS), no SetColorAttachment churn.
-    for (int layer = 0; layer < ShadowAtlas::LayerCount; ++layer)
-    {
-      renderer->SetFramebuffer(m_shadowFramebuffers[layer], GraphicBitFields::ColorBits, m_shadowClearColor);
-      renderer->FinishPass();
-    }
+    m_layerOpened.fill(false);
 
     // Main render loop, grouped by the first atlas layer each light occupies.
     for (int layerIndex = 0; layerIndex < (int) m_atlasLayerSwitchIndices.size(); layerIndex++)
@@ -175,13 +168,7 @@ namespace ToolKit
         end = m_atlasLayerSwitchIndices[layerIndex + 1];
       }
 
-      // Open the pass at the first cascade's layer + clear the shared depth via LOAD_OP_CLEAR.
-      // Subsequent cascades that live in a different layer trigger a pass switch inside
-      // RenderShadowMaps (depth is preserved across switches via LOAD_OP_LOAD since the same
-      // depth attachment is shared by every per-layer FB).
-      const int firstLayer = m_lights[begin]->m_shadowAtlasLayers[0];
-      renderer->SetFramebuffer(m_shadowFramebuffers[firstLayer], GraphicBitFields::DepthBits);
-      m_currentRenderLayer = firstLayer;
+      OpenAtlasLayer(m_lights[begin]->m_shadowAtlasLayers[0]);
 
       for (int i = begin; i < end; i++)
       {
@@ -304,6 +291,30 @@ namespace ToolKit
 
   RenderTargetPtr ShadowPass::GetShadowAtlas() { return m_shadowAtlas; }
 
+  void ShadowPass::OpenAtlasLayer(int layer)
+  {
+    if (layer == m_currentRenderLayer)
+    {
+      return;
+    }
+
+    Renderer* renderer = GetRenderer();
+    if (m_currentRenderLayer != -1)
+    {
+      renderer->FinishPass();
+    }
+
+    // The layer is cleared by the pass that draws into it first. A clear in a pass of its own has a tile based gpu
+    // store the empty layer and load it again. The depth is worth nothing beyond its pass: a slot is drawn in one go,
+    // and only the moments are read later. It is cleared on every opening because the layers share one buffer.
+    const bool firstOpening      = !m_layerOpened[layer];
+    const GraphicBitFields clear = firstOpening ? GraphicBitFields::ColorDepthBits : GraphicBitFields::DepthBits;
+    renderer->SetFramebuffer(m_shadowFramebuffers[layer], clear, m_shadowClearColor, GraphicBitFields::DepthBits);
+
+    m_layerOpened[layer] = true;
+    m_currentRenderLayer = layer;
+  }
+
   void ShadowPass::RenderShadowMaps(Light* light)
   {
     TK_PROFILE_FUNCTION();
@@ -318,20 +329,6 @@ namespace ToolKit
     ShadowSettingsPtr shadows = GetEngineSettings().m_graphics->m_shadows;
     uint resolution           = (uint) light->m_shadowResolution;
 
-    // Switches the active pass to the per-layer framebuffer matching @p targetLayer if it isn't
-    // already current. Depth attachment is shared across all per-layer FBs, so closing and
-    // reopening preserves the in-progress depth content (LOAD_OP_LOAD).
-    auto switchToLayer        = [&](int targetLayer)
-    {
-      if (targetLayer == m_currentRenderLayer)
-      {
-        return;
-      }
-      renderer->FinishPass();
-      renderer->SetFramebuffer(m_shadowFramebuffers[targetLayer], GraphicBitFields::None);
-      m_currentRenderLayer = targetLayer;
-    };
-
     if (light->GetLightType() == Light::LightType::Directional)
     {
       Stats::BeginGpuScope("Directional Shadow Map");
@@ -341,7 +338,7 @@ namespace ToolKit
       int cascadeCount         = shadows->GetCascadeCountVal();
       for (int i = 0; i < cascadeCount; i++)
       {
-        switchToLayer(dLight->m_shadowAtlasLayers[i]);
+        OpenAtlasLayer(dLight->m_shadowAtlasLayers[i]);
 
         UVec2 coord = dLight->m_shadowAtlasCoords[i];
         renderer->SetViewportRect(coord.x, coord.y, resolution, resolution);
@@ -362,7 +359,7 @@ namespace ToolKit
 
       for (int i = 0; i < mapCount; i++)
       {
-        switchToLayer(light->m_shadowAtlasLayers[i]);
+        OpenAtlasLayer(light->m_shadowAtlasLayers[i]);
 
         SetPointShadowCamera(light, i, cube);
 
@@ -378,7 +375,7 @@ namespace ToolKit
       assert(light->GetLightType() == Light::LightType::Spot);
 
       Stats::BeginGpuScope("Spot Shadow Map");
-      switchToLayer(light->m_shadowAtlasLayers[0]);
+      OpenAtlasLayer(light->m_shadowAtlasLayers[0]);
 
       UVec2 coord = light->m_shadowAtlasCoords[0];
 
@@ -1056,6 +1053,7 @@ namespace ToolKit
     };
 
     // Opaque first, then alpha masked; each with its skinned casters last.
+    renderer->BeginDrawList();
     drawRuns(view.opaqueRuns);
 
     if (!view.opaqueSkinnedRuns.empty())
@@ -1075,6 +1073,7 @@ namespace ToolKit
       bindVariant(true, true);
       drawRuns(view.maskedSkinnedRuns);
     }
+    renderer->EndDrawList();
 
     // Translucent shadow is not supported.
   }
@@ -1521,6 +1520,8 @@ namespace ToolKit
       m_shadowFramebuffer->ReconstructIfNeeded(scratchSettings);
       m_shadowFramebuffer->SetColorAttachment(Framebuffer::Attachment::ColorAttachment0, m_shadowAtlas, 0, 0);
 
+      Renderer* renderer                   = GetRenderer();
+
       // Per-layer FBs for the main render path. Share one depth attachment across all layers -
       // the original design relied on a single shared depth (cleared once per layer group, then
       // partitioned by viewport across cascades). We extract it from m_shadowFramebuffer and
@@ -1540,6 +1541,11 @@ namespace ToolKit
         {
           fb->AttachDepthTexture(sharedDepth);
         }
+
+        // A frame only touches the layers its lights are placed in. The others are never sampled, but they are part
+        // of the texture the shaders bind, so they get defined content once.
+        renderer->SetFramebuffer(fb, GraphicBitFields::ColorBits, m_shadowClearColor);
+        renderer->FinishPass();
       }
     }
   }

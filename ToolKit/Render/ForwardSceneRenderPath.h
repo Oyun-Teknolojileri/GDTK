@@ -53,6 +53,14 @@ namespace ToolKit
     bool CompositeElsewhere = false;
 
     /**
+     * True when the host's composite can add the bloom's glow to the frame, see GetPendingGlow.
+     *
+     * Only for a host that sets CompositeElsewhere, reads the frame with one sample per pixel and draws nothing into it
+     * before that.
+     */
+    bool CompositeAddsGlow  = false;
+
+    /**
      * True when the host draws nothing against the scene's depth once this path is done.
      *
      * The path then throws the depth away on the frames where the occlusion grid does not read it either, which
@@ -83,6 +91,12 @@ namespace ToolKit
      * no pass has decided yet where the color lives.
      */
     FramebufferPtr GetOutputFramebuffer() const { return m_frameColorFb; }
+
+    /**
+     * The glow the host still has to add to the output before its tone curve. Null when there is none or when the bloom
+     * pass has added it already.
+     */
+    RenderTargetPtr GetPendingGlow() const;
 
     /**
      * What the occlusion audit found in the last frame it ran. Every count is over the frame's culling

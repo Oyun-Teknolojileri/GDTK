@@ -25,13 +25,14 @@ layout (location = 0) out vec4 fragColor;
 // r: how many samples the accumulation holds for this pixel, over SSR_COUNT_SCALE.
 layout (location = 1) out vec4 fragCount;
 
-TK_SAMPLER_BINDING(0) uniform sampler2D s_trace;           // rgb: this frame's reflection, a: coverage (the hit's trust).
-TK_SAMPLER_BINDING(1) uniform sampler2D s_avgRadiance;     // 1/8 resolution average of the trace.
-TK_SAMPLER_BINDING(2) uniform sampler2D s_history;         // rgb: accumulated reflection, a: coverage.
-TK_SAMPLER_BINDING(3) uniform sampler2D s_historyCount;    // r: accumulated sample count, over SSR_COUNT_SCALE.
-TK_SAMPLER_BINDING(4) uniform sampler2D s_normalDepth;     // rg: world normal, b: depth, a: roughness.
-TK_SAMPLER_BINDING(5) uniform sampler2D s_normalDepthPrev; // The same g buffer, one frame ago.
-TK_SAMPLER_BINDING(6) uniform sampler2D s_hit;             // r: how far the ray went.
+// The targets hold 16 bits or less a channel, half precision fetches lose nothing.
+TK_SAMPLER_BINDING(0) uniform mediump sampler2D s_trace;           // rgb: this frame's reflection, a: coverage (the hit's trust).
+TK_SAMPLER_BINDING(1) uniform mediump sampler2D s_avgRadiance;     // 1/8 resolution average of the trace.
+TK_SAMPLER_BINDING(2) uniform mediump sampler2D s_history;         // rgb: accumulated reflection, a: coverage.
+TK_SAMPLER_BINDING(3) uniform mediump sampler2D s_historyCount;    // r: accumulated sample count, over SSR_COUNT_SCALE.
+TK_SAMPLER_BINDING(4) uniform mediump sampler2D s_normalDepth;     // rg: world normal, b: depth, a: roughness.
+TK_SAMPLER_BINDING(5) uniform mediump sampler2D s_normalDepthPrev; // The same g buffer, one frame ago.
+TK_SAMPLER_BINDING(6) uniform mediump sampler2D s_hit;             // r: how far the ray went.
 
 // Samples the accumulation may hold, as a share of the configured maximum. A rough surface needs many
 // samples to settle and a smooth one settles in a couple, so the cap follows the roughness: without it a
@@ -70,9 +71,9 @@ TK_SAMPLER_BINDING(6) uniform sampler2D s_hit;             // r: how far the ray
 // Share of the surface candidate's match the image candidate has to reach to be taken.
 #define SSR_IMAGE_PREFERENCE 0.9
 
-// Edge stopping of the spatial filter: the power of the normals' cosine, and the falloff over the relative depth in
-// powers of two.
-#define SSR_NORMAL_SHARPNESS 128.0
+// Edge stopping of the spatial filter, in powers of two: the falloff over the squared difference of the normals, which
+// is their cosine to the power of 128, and the falloff over the relative depth.
+#define SSR_NORMAL_SHARPNESS 92.332
 #define SSR_DEPTH_SHARPNESS  11.5416
 
 // Share of the 1/8 resolution average mixed into every new sample, ballast against a firefly.
@@ -80,29 +81,32 @@ TK_SAMPLER_BINDING(6) uniform sampler2D s_hit;             // r: how far the ray
 
 // How much a neighbouring pixel is the same surface. The normal has to agree and the depth has to be
 // within what a hole of this distance spans; both terms are ratios, so nothing is tuned per scene scale.
-float SurfaceWeight(vec3 normal, float depth, vec4 neighbour)
+//
+// Every input is a 16 bit float already, so the tap is worked out at that precision, which a mobile gpu does two
+// values at a time. The normals are compared by their difference and not by their cosine: near one the cosine has
+// hardly any bits left at this precision.
+mediump float SurfaceWeight(mediump vec3 normal, mediump float depth, mediump float inverseDepth, mediump vec4 neighbour)
 {
 	if (neighbour.b <= 0.0 || !SsrHasNormal(neighbour))
 	{
 		return 0.0;
 	}
 
-	// pow(cosine, 128) * exp(-8 * relative depth), as one exponential.
-	float cosine = max(dot(normal, decodeNormal(neighbour.rg)), 1e-6);
-	float gap    = abs(depth - neighbour.b) / max(depth, 0.001);
+	mediump vec3  apart = normal - decodeNormalHalf(neighbour.rg);
+	mediump float gap   = abs(depth - neighbour.b) * inverseDepth;
 
-	return exp2(SSR_NORMAL_SHARPNESS * log2(cosine) - SSR_DEPTH_SHARPNESS * gap);
+	return exp2(-SSR_NORMAL_SHARPNESS * dot(apart, apart) - SSR_DEPTH_SHARPNESS * gap);
 }
 
 // Distance between two radiance values. The exponential bounds a firefly's vote instead of letting it
 // drag the average on its own.
-float RadianceWeight(vec3 center, vec3 other)
+mediump float RadianceWeight(mediump vec3 center, mediump vec3 other)
 {
 	return max(exp(-0.7 * length(center - other)), 0.01);
 }
 
 // Vote of a ray in the average of the ray lengths.
-float LengthWeight(float coverage)
+mediump float LengthWeight(mediump float coverage)
 {
 	return coverage > 0.0 ? 1.0 : SSR_LENGTH_MISS_WEIGHT;
 }
@@ -139,36 +143,40 @@ vec3 ClipAabb(vec3 centre, vec3 extent, vec3 value)
 	return reach > 1.0 ? centre + offset / reach : value;
 }
 
-// Sums of the spatial filter.
-float g_weightSum;
-vec3  g_filtered;
-float g_squareSum;
-float g_coverSum;
-float g_coverWeight;
-float g_lengthWeight;
-float g_inverseLength;
+// Sums of the spatial filter. The ones of the radiance hold more than 16 bits can.
+float         g_weightSum;
+vec3          g_filtered;
+float         g_squareSum;
+mediump float g_coverSum;
+mediump float g_coverWeight;
+mediump float g_lengthWeight;
+float         g_inverseLength;
 
 // Adds the sample `offset` texels away. `eyeDistance` is above zero for the taps that also vote for the ray length.
-void AddTap(vec2 offset, vec2 texel, vec3 normal, float depth, vec3 avgRadiance, float eyeDistance)
+void AddTap(vec2 offset, vec2 texel, mediump vec3 normal, mediump float depth, mediump float inverseDepth,
+            mediump vec3 avgRadiance, float eyeDistance)
 {
-	vec2  uv     = v_texture + offset * texel;
-	float weight = SurfaceWeight(normal, depth, texture(s_normalDepth, uv));
-	vec4  trace  = texture(s_trace, uv);
+	vec2          uv     = v_texture + offset * texel;
+	mediump float weight = SurfaceWeight(normal, depth, inverseDepth, texture(s_normalDepth, uv));
+	mediump vec4  trace  = texture(s_trace, uv);
 
 	g_coverSum    += trace.a * weight;
 	g_coverWeight += weight;
 
 	if (eyeDistance > 0.0)
 	{
-		float vote       = LengthWeight(trace.a) * weight;
-		g_lengthWeight  += vote;
-		g_inverseLength += vote / (eyeDistance + texture(s_hit, uv).r);
+		mediump float vote = LengthWeight(trace.a) * weight;
+		g_lengthWeight    += vote;
+		g_inverseLength   += vote / (eyeDistance + texture(s_hit, uv).r);
 	}
 
-	weight      *= RadianceWeight(avgRadiance, trace.rgb) * trace.a;
-	g_weightSum += weight;
-	g_filtered  += trace.rgb * weight;
-	g_squareSum += dot(trace.rgb, trace.rgb) * weight;
+	weight       *= RadianceWeight(avgRadiance, trace.rgb) * trace.a;
+
+	vec3 radiance = trace.rgb;
+	vec3 weighted = radiance * weight;
+	g_weightSum  += weight;
+	g_filtered   += weighted;
+	g_squareSum  += dot(radiance, weighted);
 }
 
 void main()
@@ -215,6 +223,7 @@ void main()
 	// of the rays around it that hit is what the pixel really sees.
 	vec2  texel       = ssrPass.screenParams.xy / max(ssrPass.quality.y, 0.001);
 	vec3  avgRadiance = texture(s_avgRadiance, uv).rgb;
+	float inverseDepth = 1.0 / max(depth, 0.001);
 
 	g_weightSum   = RadianceWeight(avgRadiance, center.rgb) * center.a;
 	g_filtered    = center.rgb * g_weightSum;
@@ -230,23 +239,23 @@ void main()
 
 	// The Halton(2,3) offsets the reference filters with, stretched to +-3 texels. Written out, because a table indexed
 	// by a loop counter goes through memory on a mobile gpu. The quality setting drops the last nine.
-	AddTap(vec2( 0.0,  1.0), texel, worldNormal, depth, avgRadiance, eyeDistance);
-	AddTap(vec2(-2.0,  1.0), texel, worldNormal, depth, avgRadiance, eyeDistance);
-	AddTap(vec2( 2.0, -3.0), texel, worldNormal, depth, avgRadiance, eyeDistance);
-	AddTap(vec2(-3.0,  0.0), texel, worldNormal, depth, avgRadiance, eyeDistance);
-	AddTap(vec2( 1.0,  2.0), texel, worldNormal, depth, avgRadiance, 0.0);
-	AddTap(vec2(-1.0, -2.0), texel, worldNormal, depth, avgRadiance, 0.0);
+	AddTap(vec2( 0.0,  1.0), texel, worldNormal, depth, inverseDepth, avgRadiance, eyeDistance);
+	AddTap(vec2(-2.0,  1.0), texel, worldNormal, depth, inverseDepth, avgRadiance, eyeDistance);
+	AddTap(vec2( 2.0, -3.0), texel, worldNormal, depth, inverseDepth, avgRadiance, eyeDistance);
+	AddTap(vec2(-3.0,  0.0), texel, worldNormal, depth, inverseDepth, avgRadiance, eyeDistance);
+	AddTap(vec2( 1.0,  2.0), texel, worldNormal, depth, inverseDepth, avgRadiance, 0.0);
+	AddTap(vec2(-1.0, -2.0), texel, worldNormal, depth, inverseDepth, avgRadiance, 0.0);
 	if (ssrPass.quality.x > 6.0)
 	{
-		AddTap(vec2( 3.0,  0.0), texel, worldNormal, depth, avgRadiance, 0.0);
-		AddTap(vec2(-3.0,  3.0), texel, worldNormal, depth, avgRadiance, 0.0);
-		AddTap(vec2( 0.0, -3.0), texel, worldNormal, depth, avgRadiance, 0.0);
-		AddTap(vec2(-1.0, -1.0), texel, worldNormal, depth, avgRadiance, 0.0);
-		AddTap(vec2( 2.0,  1.0), texel, worldNormal, depth, avgRadiance, 0.0);
-		AddTap(vec2(-2.0, -2.0), texel, worldNormal, depth, avgRadiance, 0.0);
-		AddTap(vec2( 1.0,  0.0), texel, worldNormal, depth, avgRadiance, 0.0);
-		AddTap(vec2( 0.0,  2.0), texel, worldNormal, depth, avgRadiance, 0.0);
-		AddTap(vec2( 3.0, -1.0), texel, worldNormal, depth, avgRadiance, 0.0);
+		AddTap(vec2( 3.0,  0.0), texel, worldNormal, depth, inverseDepth, avgRadiance, 0.0);
+		AddTap(vec2(-3.0,  3.0), texel, worldNormal, depth, inverseDepth, avgRadiance, 0.0);
+		AddTap(vec2( 0.0, -3.0), texel, worldNormal, depth, inverseDepth, avgRadiance, 0.0);
+		AddTap(vec2(-1.0, -1.0), texel, worldNormal, depth, inverseDepth, avgRadiance, 0.0);
+		AddTap(vec2( 2.0,  1.0), texel, worldNormal, depth, inverseDepth, avgRadiance, 0.0);
+		AddTap(vec2(-2.0, -2.0), texel, worldNormal, depth, inverseDepth, avgRadiance, 0.0);
+		AddTap(vec2( 1.0,  0.0), texel, worldNormal, depth, inverseDepth, avgRadiance, 0.0);
+		AddTap(vec2( 0.0,  2.0), texel, worldNormal, depth, inverseDepth, avgRadiance, 0.0);
+		AddTap(vec2( 3.0, -1.0), texel, worldNormal, depth, inverseDepth, avgRadiance, 0.0);
 	}
 
 	float newCover = clamp(g_coverSum / g_coverWeight, 0.0, 1.0);

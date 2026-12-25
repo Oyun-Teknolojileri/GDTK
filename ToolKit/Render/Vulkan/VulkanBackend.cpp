@@ -1373,6 +1373,22 @@ namespace ToolKit
     }
   }
 
+  void VulkanBackend::UploadPerDrawData(const void* data, size_t size)
+  {
+    // The ring is mapped for good, so a copy per draw costs nothing extra and the blocks need not be adjacent in it.
+    m_perDrawList     = static_cast<const unsigned char*>(data);
+    m_perDrawListSize = size;
+  }
+
+  void VulkanBackend::BindPerDrawData(size_t offset, size_t size)
+  {
+    assert(offset + size <= m_perDrawListSize && "Per draw block outside of the uploaded list.");
+    SubmitPerDrawData(m_perDrawList + offset, size);
+  }
+
+  // The ring aligns its slots itself, a block only has to start on a line of std140.
+  size_t VulkanBackend::GetPerDrawDataAlignment() { return sizeof(Vec4); }
+
   void VulkanBackend::SubmitPerDrawData(const void* data, size_t size)
   {
     // Append data to the per-frame UBO ring; offset travels through pDynamicOffsets in Draw.

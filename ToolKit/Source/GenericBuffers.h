@@ -151,6 +151,9 @@ namespace ToolKit
     /** Returns used size of the cache in bytes. */
     uint64 ConsumedSize() const { return ItemSize * m_lruCacheList.size(); }
 
+    /** Returns true if the items changed since the last Map, so the next one updates the buffer. */
+    bool NeedsMap() const { return !m_isValid; }
+
     /**
      * Maps the Items to cache data in LRU.
      * Calls the update function with current cache and size if cache is invalidated.

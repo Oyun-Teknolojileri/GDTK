@@ -263,20 +263,20 @@ vec3 SurfaceShading
 (
 	vec3 normal,
 	vec3 fragToEye,
-	vec3 albedo,
-	float metallic,
+	mediump vec3 albedo,
+	mediump float metallic,
 	float roughness,
 	vec3 lightDir,
 	vec3 lightColor,
 	float lightIntensity,
 	float attenuation,
-	float shadow,
-	vec3 energyCompensation,
+	mediump float shadow,
+	mediump vec3 energyCompensation,
 	float lightAlpha
 )
 {
-	vec3 F0 = BaseReflectivityPBR(vec3(0.04), albedo, metallic);
-	vec3 diffuseColor = albedo * (1.0 - metallic);
+	mediump vec3 F0 = BaseReflectivityPBR(vec3(0.04), albedo, metallic);
+	mediump vec3 diffuseColor = albedo * (1.0 - metallic);
 
 	vec3 halfway = normalize(lightDir + fragToEye);
 
@@ -295,11 +295,11 @@ vec3 SurfaceShading
 	vec3 h = halfway;
 	float D = distribution(alpha, NoH, h);
 	float V = visibility(alpha, NoV, NoL);
-	vec3 F = fresnel(F0, LoH);
+	mediump vec3 F = fresnel(F0, LoH);
 	vec3 Fr = (D * V) * F;
 
 	// Diffuse BRDF
-	vec3 Fd = diffuseColor * diffuse(roughness, NoV, NoL, LoH);
+	mediump vec3 Fd = diffuseColor * diffuse(roughness, NoV, NoL, LoH);
 
 	// Thin surfaces produce flicker when the view angle is grazing. Fade out the contribution to hide the flickering.
 	float edgeFade = smoothstep(0.0, 1.0, NoV); 
@@ -320,10 +320,10 @@ vec3 DirectionalLighting
 	vec3 normal,
 	vec3 fragToEye,
 	vec3 viewCamPos,
-	vec3 albedo,
-	float metallic,
+	mediump vec3 albedo,
+	mediump float metallic,
 	float roughness,
-	vec3 energyCompensation
+	mediump vec3 energyCompensation
 )
 {
 	DirectionalLightData light = directionalLightArray[lightIndex];
@@ -379,10 +379,10 @@ vec3 PBRLighting
 	vec3 normal,
 	vec3 fragToEye,
 	vec3 viewCamPos,
-	vec3 albedo,
-	float metallic,
+	mediump vec3 albedo,
+	mediump float metallic,
 	float roughness,
-	vec3 energyCompensation
+	mediump vec3 energyCompensation
 )
 {
 	vec3 irradiance = vec3(0.0);

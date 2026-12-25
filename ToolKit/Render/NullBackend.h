@@ -51,7 +51,9 @@ namespace ToolKit
     void BindPipeline(const GpuProgramPtr& program, const RenderState* state) override;
 
     // ---- draw ----
-    void SubmitPerDrawData(const void* data, size_t size) override;
+    void UploadPerDrawData(const void* data, size_t size) override;
+    void BindPerDrawData(size_t offset, size_t size) override;
+    size_t GetPerDrawDataAlignment() override;
     void BindTexture(ubyte slot, TexturePtr tex) override;
     void BindUniformBuffer(const String& name, UniformBuffer* ub) override;
     void BindUniformBuffer(UniformBuffer* ub, int slot) override;

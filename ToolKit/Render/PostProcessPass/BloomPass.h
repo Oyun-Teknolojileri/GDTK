@@ -51,6 +51,14 @@ namespace ToolKit
         single very bright pixel (a specular glint, an emissive surface) owns the whole halo
         around it and the frame looks blown out. */
     float luminanceCap         = 10.0f;
+
+    /**
+     * False when the host adds the glow itself, in the composite that reads the frame, see GetGlowSum.
+     *
+     * Adding it here blends over the frame, for which a tile based gpu loads and stores all of it once more. It is
+     * needed when anything between this pass and the composite reads the frame.
+     */
+    bool addToFrame            = true;
   };
 
   /**
@@ -90,6 +98,9 @@ namespace ToolKit
 
     /** Level i of the glow pyramid: the halo at 2^i the glow resolution. */
     RenderTargetPtr GetGlowTexture(int level = 0) const { return m_levelRt[level]; }
+
+    /** The weighted sum of the levels at half the size of the frame, with the intensity applied. */
+    RenderTargetPtr GetGlowSum() const { return m_gatherRt; }
 
    public:
     BloomPassParams m_params;

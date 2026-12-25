@@ -48,6 +48,9 @@ namespace ToolKit
      * jobs with and for the jobs without such a light are then built together (ForwardRenderPass::ProgramFor).
      */
     bool sceneHasLocalLights          = false;
+
+    /** The same for the reflection volumes a job may enter later. The sky is not one of them. */
+    bool sceneHasLocalVolumes         = false;
     FramebufferPtr resolveFrameBuffer = nullptr;
 
     /**
@@ -96,9 +99,9 @@ namespace ToolKit
     /**
      * The forward program a job draws with: per object or instanced, with or without skinning
      * (Skinned in defaultVertex.shader), and compiled for the job's baked indirect light
-     * (IndirectLight in defaultFragment.shader) and lights (LocalLights and SingleDirectionalLight in
-     * lighting.shader). Built on first use per range, so a scene without skinned meshes, lightmaps,
-     * probe volumes or local lights never compiles those variants.
+     * (IndirectLight in defaultFragment.shader), lights (LocalLights and SingleDirectionalLight in
+     * lighting.shader) and reflection volumes (LocalVolumes in ibl.shader). Built on first use per range, so a
+     * scene without skinned meshes, lightmaps, probe volumes, local lights or volumes never compiles those variants.
      * @param job The job, or the first job of an instanced run (a run shares its lights and indirect source).
      * @param instanced True for the instance table variant of the vertex shader.
      * @return The program, or null when it failed to build.
@@ -150,20 +153,26 @@ namespace ToolKit
     RenderState m_translucentPassState;
 
     /** Values of the IndirectLight define in defaultFragment.shader that ProgramFor() selects. */
-    static constexpr int IndirectVariantCount   = 3;
+    static constexpr int IndirectVariantCount    = 3;
 
     /** Vertex variants ProgramFor() selects: per object, instanced (PER_DRAW_INSTANCES), skinned. */
-    static constexpr int VertexVariantCount     = 3;
+    static constexpr int VertexVariantCount      = 3;
 
     /** Values of the LocalLights define in lighting.shader: without and with point and spot lights. */
-    static constexpr int LocalLightVariantCount = 2;
+    static constexpr int LocalLightVariantCount  = 2;
+
+    /** Values of the LocalVolumes define in ibl.shader: without and with local reflection volumes. */
+    static constexpr int LocalVolumeVariantCount = 2;
+
+    /** Programs that differ only in what reaches the job, by [LocalLights][LocalVolumes]. */
+    typedef GpuProgramPtr LocalVariants[LocalLightVariantCount][LocalVolumeVariantCount];
 
     /**
-     * Programs of the current job range, by [vertex variant][IndirectLight][LocalLights]. A skinned mesh
-     * is never instanced (CanShareDraw), so there is no instanced skinned variant. Filled lazily by
+     * Programs of the current job range, by [vertex variant][IndirectLight] and what is local to the job. A skinned
+     * mesh is never instanced (CanShareDraw), so there is no instanced skinned variant. Filled lazily by
      * ProgramFor(), dropped by BuildPrograms().
      */
-    GpuProgramPtr m_programs[VertexVariantCount][IndirectVariantCount][LocalLightVariantCount];
+    LocalVariants m_programs[VertexVariantCount][IndirectVariantCount];
 
     /** Model matrices of the run being drawn. A member to keep its memory from draw to draw. */
     std::vector<InstanceRows> m_runInstances;

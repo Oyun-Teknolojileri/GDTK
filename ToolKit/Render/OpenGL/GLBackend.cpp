@@ -23,7 +23,9 @@
 #include "Util.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #include "DebugNew.h"
@@ -183,6 +185,16 @@ namespace ToolKit
      * whole interleaved vertex. 0 for a skinned mesh, which keeps the interleaved layout.
      */
     GLuint vaoPositionId = 0;
+
+    /**
+     * Buffers of the position only layout when vertices share positions, see WeldPositions. A vertex that a normal or
+     * uv seam split is a single one here. 0 when nothing could be welded: the layout then uses the buffers above.
+     */
+    GLuint vboWeldedVertexId = 0;
+    GLuint vboWeldedIndexId  = 0;
+
+    GLenum indexType         = GL_UNSIGNED_INT;
+    GLenum positionIndexType = GL_UNSIGNED_INT; //!< Type of the indices the position only layout has.
   };
 
   struct GLUniformBufferData : GpuResourceData
@@ -403,14 +415,17 @@ namespace ToolKit
 
     // Fence the blocks the frame that ended wrote, then wait until the gpu is done with the set this
     // frame writes. Only a cpu more than PerDrawBufferSets frames ahead of the gpu waits here.
-    if (m_perDrawPool.next > 0 || m_perDrawInstancePool.next > 0)
+    if (m_perDrawBuffer != 0)
     {
       m_perDrawFences[m_perDrawSet] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     }
 
-    m_perDrawSet               = (m_perDrawSet + 1) % PerDrawBufferSets;
-    m_perDrawPool.next         = 0;
-    m_perDrawInstancePool.next = 0;
+    m_perDrawSet    = (m_perDrawSet + 1) % PerDrawBufferSets;
+    m_perDrawBuffer = 0;
+    for (PerDrawPool& pool : m_perDrawPools)
+    {
+      pool.next = 0;
+    }
 
     if (GLsync fence = (GLsync) m_perDrawFences[m_perDrawSet])
     {
@@ -697,21 +712,31 @@ namespace ToolKit
     m_firstBind = false;
   }
 
-  void GLBackend::SubmitPerDrawData(const void* data, size_t size)
+  void GLBackend::UploadPerDrawData(const void* data, size_t size)
   {
     if (data == nullptr || size == 0)
     {
       return;
     }
 
-    // The size is what the draw reads of its program's block: the whole layout or its geometry head, and
-    // the draw's instances. The programs of a pool differ in what they read, so its buffers are always
-    // created for the largest block among them.
-    const bool shadedInstances = size > sizeof(PerDrawUboLayout);
-    const size_t bufferSize    = sizeof(PerDrawUboLayout) + (shadedInstances ? MaxInstanceDataSize : 0);
-    assert(size <= bufferSize && "Per draw block larger than the buffers it is written to.");
+    // A draw binds the whole block its program declares although it may upload less (the instances it has out of the
+    // most it can have), so the range of the last draw reaches past the data.
+    constexpr size_t largestBlock = sizeof(PerDrawUboLayout) + MaxInstanceDataSize;
 
-    PerDrawPool& pool      = shadedInstances ? m_perDrawInstancePool : m_perDrawPool;
+    size_t poolIndex              = 0;
+    size_t bufferSize             = MinPerDrawPoolSize;
+    while (bufferSize < size + largestBlock)
+    {
+      bufferSize *= 2;
+      poolIndex++;
+    }
+
+    if (poolIndex >= m_perDrawPools.size())
+    {
+      m_perDrawPools.resize(poolIndex + 1);
+    }
+
+    PerDrawPool& pool      = m_perDrawPools[poolIndex];
     std::vector<uint>& set = pool.buffers[m_perDrawSet];
     if (pool.next == set.size())
     {
@@ -722,10 +747,34 @@ namespace ToolKit
       set.push_back(buffer);
     }
 
-    // Binding the slot also makes the buffer the generic GL_UNIFORM_BUFFER binding the upload writes.
-    const GLuint buffer = set[pool.next++];
-    glBindBufferBase(GL_UNIFORM_BUFFER, (GLuint) ReservedUniformBufferSlots::PerDrawData, buffer);
+    m_perDrawBuffer = set[pool.next++];
+    glBindBuffer(GL_UNIFORM_BUFFER, m_perDrawBuffer);
     glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr) size, data);
+  }
+
+  void GLBackend::BindPerDrawData(size_t offset, size_t size)
+  {
+    assert(m_perDrawBuffer != 0 && "BindPerDrawData without an upload.");
+
+    // GL ES and WebGL do not draw with a range smaller than the block of the program.
+    const size_t blockSize = m_currentProgram != nullptr ? m_currentProgram->GetPerDrawBlockSize() : size;
+    assert(size <= blockSize && "Per draw block larger than its program declares.");
+
+    glBindBufferRange(GL_UNIFORM_BUFFER,
+                      (GLuint) ReservedUniformBufferSlots::PerDrawData,
+                      m_perDrawBuffer,
+                      (GLintptr) offset,
+                      (GLsizeiptr) blockSize);
+  }
+
+  size_t GLBackend::GetPerDrawDataAlignment()
+  {
+    if (m_perDrawAlignment == 0)
+    {
+      glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &m_perDrawAlignment);
+      m_perDrawAlignment = glm::max(m_perDrawAlignment, (int) sizeof(Vec4));
+    }
+    return (size_t) m_perDrawAlignment;
   }
 
   void GLBackend::DestroyPerDrawBuffers()
@@ -739,9 +788,9 @@ namespace ToolKit
       }
     }
 
-    for (PerDrawPool* pool : {&m_perDrawPool, &m_perDrawInstancePool})
+    for (PerDrawPool& pool : m_perDrawPools)
     {
-      for (std::vector<uint>& set : pool->buffers)
+      for (std::vector<uint>& set : pool.buffers)
       {
         if (!set.empty())
         {
@@ -778,7 +827,7 @@ namespace ToolKit
   void GLBackend::BindUniformBuffer(UniformBuffer* ub, int slot)
   {
     // GL backend currently picks up UBO updates per-frame in FlushUBO / per-draw in
-    // SubmitPerDrawData using UniformBuffer::m_slot. The slot argument here is checked
+    // BindPerDrawData using UniformBuffer::m_slot. The slot argument here is checked
     // against the UBO's own slot for caller-side consistency; the actual bind still
     // happens lazily when the program is drawn, so we don't need to issue a glBindBuffer
     // right now. Recording the slot/buffer pair keeps the next flush path happy.
@@ -804,9 +853,11 @@ namespace ToolKit
     }
 
     const GLProgramData* programGl = m_currentProgram != nullptr ? GetGLProgramData(m_currentProgram) : nullptr;
+    GLenum indexType               = meshGl->indexType;
     if (meshGl->vaoPositionId != 0 && programGl != nullptr && programGl->positionOnly)
     {
       BindVAO(meshGl->vaoPositionId);
+      indexType = meshGl->positionIndexType;
     }
     else
     {
@@ -819,11 +870,7 @@ namespace ToolKit
     {
       if (desc.indexed)
       {
-        glDrawElementsInstanced(ToGLDrawType(desc.type),
-                                desc.elementCount,
-                                GL_UNSIGNED_INT,
-                                nullptr,
-                                desc.instanceCount);
+        glDrawElementsInstanced(ToGLDrawType(desc.type), desc.elementCount, indexType, nullptr, desc.instanceCount);
       }
       else
       {
@@ -832,7 +879,7 @@ namespace ToolKit
     }
     else if (desc.indexed)
     {
-      glDrawElements(ToGLDrawType(desc.type), desc.elementCount, GL_UNSIGNED_INT, nullptr);
+      glDrawElements(ToGLDrawType(desc.type), desc.elementCount, indexType, nullptr);
     }
     else
     {
@@ -843,6 +890,78 @@ namespace ToolKit
   // -----------------------------------------------------------------------
   // Mesh resource management
   // -----------------------------------------------------------------------
+
+  namespace
+  {
+    /** Uploads the indices to the bound element buffer, in 16 bits if they fit, and returns their type. */
+    GLenum UploadIndices(const uint* indices, size_t indexCount, size_t vertexCount)
+    {
+      // The highest 16 bit index restarts the primitive in WebGL 2, so no vertex may have it.
+      if (vertexCount > std::numeric_limits<uint16_t>::max())
+      {
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(uint) * indexCount, indices, GL_STATIC_DRAW);
+        return GL_UNSIGNED_INT;
+      }
+
+      const std::vector<uint16_t> narrow(indices, indices + indexCount);
+      glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(uint16_t) * indexCount, narrow.data(), GL_STATIC_DRAW);
+      return GL_UNSIGNED_SHORT;
+    }
+
+    /**
+     * Merges the vertices that have the same position to the bit. The triangles stay the ones they are, in their order.
+     * @param positions are the packed positions of the mesh.
+     * @param welded receives every position once, in the order the indices first use them.
+     * @param weldedIndices receives the indices into it.
+     */
+    void WeldPositions(const Vec3* positions,
+                       size_t vertexCount,
+                       const UIntArray& indices,
+                       Vec3Array& welded,
+                       UIntArray& weldedIndices)
+    {
+      constexpr uint none = std::numeric_limits<uint>::max();
+
+      // Open addressing table of welded vertices, at most half full.
+      size_t tableSize    = 1;
+      while (tableSize < vertexCount * 2)
+      {
+        tableSize *= 2;
+      }
+
+      UIntArray table(tableSize, none);
+      UIntArray remap(vertexCount, none);
+
+      welded.clear();
+      weldedIndices.resize(indices.size());
+      for (size_t i = 0; i < indices.size(); i++)
+      {
+        uint& target = remap[indices[i]];
+        if (target == none)
+        {
+          const Vec3& position = positions[indices[i]];
+
+          uint bits[3];
+          std::memcpy(bits, &position, sizeof(bits));
+          size_t slot = (bits[0] * 73856093u) ^ (bits[1] * 19349663u) ^ (bits[2] * 83492791u);
+          slot        = (slot ^ (slot >> 15)) & (tableSize - 1);
+
+          while (table[slot] != none && std::memcmp(&welded[table[slot]], &position, sizeof(Vec3)) != 0)
+          {
+            slot = (slot + 1) & (tableSize - 1);
+          }
+
+          if (table[slot] == none)
+          {
+            table[slot] = (uint) welded.size();
+            welded.push_back(position);
+          }
+          target = table[slot];
+        }
+        weldedIndices[i] = target;
+      }
+    }
+  } // namespace
 
   void GLBackend::CreateMesh(Mesh* mesh)
   {
@@ -862,6 +981,7 @@ namespace ToolKit
 
       const GLsizei stride = (GLsizei) mesh->GetVertexSize();
       const bool skinned   = mesh->m_vertexLayout == VertexLayout::SkinMesh;
+      Vec3Array packedPositions; // Of a mesh with a position only layout.
 
       glGenBuffers(1, &glData->vboVertexId);
       glBindBuffer(GL_ARRAY_BUFFER, glData->vboVertexId);
@@ -907,6 +1027,9 @@ namespace ToolKit
         }
         glBufferData(GL_ARRAY_BUFFER, packed.size(), packed.data(), GL_STATIC_DRAW);
 
+        packedPositions.resize(vertexCount);
+        std::memcpy(packedPositions.data(), packed.data(), restBase);
+
         const auto restOffset = [&](size_t vertexOffset) -> void*
         { return (void*) (uintptr_t) (restBase + vertexOffset - PositionSize); };
 
@@ -942,17 +1065,35 @@ namespace ToolKit
       {
         glGenBuffers(1, &glData->vboIndexId);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, glData->vboIndexId);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER,
-                     sizeof(uint) * mesh->m_clientSideIndices.size(),
-                     mesh->m_clientSideIndices.data(),
-                     GL_STATIC_DRAW);
-        mesh->m_indexCount = (uint) mesh->m_clientSideIndices.size();
+        const UIntArray& indices  = mesh->m_clientSideIndices;
+        glData->indexType         = UploadIndices(indices.data(), indices.size(), vertexCount);
+        glData->positionIndexType = glData->indexType;
+        mesh->m_indexCount        = (uint) indices.size();
 
         // The element buffer binding is VAO state.
         if (glData->vaoPositionId != 0)
         {
           BindVAO(glData->vaoPositionId);
-          glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, glData->vboIndexId);
+
+          Vec3Array welded;
+          UIntArray weldedIndices;
+          WeldPositions(packedPositions.data(), vertexCount, indices, welded, weldedIndices);
+
+          if (welded.size() < vertexCount)
+          {
+            glGenBuffers(1, &glData->vboWeldedVertexId);
+            glBindBuffer(GL_ARRAY_BUFFER, glData->vboWeldedVertexId);
+            glBufferData(GL_ARRAY_BUFFER, sizeof(Vec3) * welded.size(), welded.data(), GL_STATIC_DRAW);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vec3), nullptr);
+
+            glGenBuffers(1, &glData->vboWeldedIndexId);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, glData->vboWeldedIndexId);
+            glData->positionIndexType = UploadIndices(weldedIndices.data(), weldedIndices.size(), welded.size());
+          }
+          else
+          {
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, glData->vboIndexId);
+          }
           BindVAO(glData->vaoId);
         }
       }
@@ -978,8 +1119,9 @@ namespace ToolKit
 
     if (gl->vboVertexId || gl->vboIndexId)
     {
-      GLuint buffers[2] = {gl->vboIndexId, gl->vboVertexId};
-      glDeleteBuffers(2, buffers);
+      // Zeros are ignored.
+      GLuint buffers[4] = {gl->vboIndexId, gl->vboVertexId, gl->vboWeldedVertexId, gl->vboWeldedIndexId};
+      glDeleteBuffers(4, buffers);
     }
 
     if (gl->vaoId)
@@ -1022,7 +1164,7 @@ namespace ToolKit
 
   void GLBackend::UpdateUniformBuffer(UniformBuffer* ub, const void* data, uint64 size)
   {
-    // The per draw block goes up through SubmitPerDrawData, one buffer per draw.
+    // The per draw blocks go up through UploadPerDrawData.
     if (ub->m_slot == ReservedUniformBufferSlots::PerDrawData)
     {
       return;
@@ -1918,7 +2060,8 @@ namespace ToolKit
       GLTextureData* glTextureData = GetGLTextureData(rt.get());
       if (glTextureData != nullptr && glTextureData->multisampleSamples > 0)
       {
-        if (tk_glFramebufferTexture2DMultisampleEXT != nullptr)
+        // The texture itself holds one sample per pixel, so a framebuffer without samples can draw into it too.
+        if (tk_glFramebufferTexture2DMultisampleEXT != nullptr && fb->IsMultiSampled())
         {
           glFramebufferTexture2DMultisampleEXT(GL_FRAMEBUFFER,
                                                glAttachment,
@@ -1929,7 +2072,7 @@ namespace ToolKit
         }
         else
         {
-          // Simulated: a desktop driver without the extension still gets the plain attachment, so the
+          // Or simulated: a desktop driver without the extension still gets the plain attachment, so the
           // engine side of the path can be captured and compared against the renderbuffer one.
           glFramebufferTexture2D(GL_FRAMEBUFFER, glAttachment, GL_TEXTURE_2D, texId, mip);
         }
