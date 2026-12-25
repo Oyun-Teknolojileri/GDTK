@@ -33,12 +33,17 @@ Tried, no gain on either phone, not in the branch: triangles ordered for the ver
 variant without the tangent frame for materials without a normal map, normal mapping in half precision, a shorter
 specular antialiasing.
 
+The shadow jitter is spread over a square instead of a disc, without sine and cosine. On Lucy's map the faint dots on
+surfaces at a grazing angle to the light become diagonal streaks with it. The dots are there with the old jitter too; they
+are put down to the light's BleedingReduction, 0.55 in Lucy.scene against a default of 0.1, which multiplies every wrong
+bit of shadow by 2.2. The jitter stays, the setting of the light is what to change.
+
 Two traps of the S8. A service of the phone clears the upper GPU clock lock now and then; the lock has to be renewed during
 the run and the clock read along with it (`/sys/class/misc/mali0/device/clock`), a run at another clock is void. And two
 installs of the same code can differ by 0.2 ms, so a smaller difference needs a control build.
 
-Not run after these steps: Lucy, Vulkan, web, desktop. The changed C++ files were type checked for Windows, Vulkan backend
-included.
+Lucy starts and draws on both phones, its frame rate was not measured again. Not run after these steps: Vulkan, web,
+desktop. The changed C++ files were type checked for Windows, Vulkan backend included.
 
 ## Solved: Lucy was extremely slow on a TECNO CL7
 
