@@ -1138,12 +1138,10 @@ Heavyweight class that drives the GPU. Key responsibilities:
 - **Per-draw UBO** (`Renderer::FeedUniforms` fills `PerDrawUboLayout` and hands it to `SubmitPerDrawData`, slot 2;
   `UpdateUniformBuffer` skips slot 2 on both backends). GL gives every draw of a frame a buffer of its own from a pool of
   three frame sets (`glBufferSubData` + `glBindBufferBase`), fences each set when its frame ends and waits on that fence
-  before the set is written again, so the upload always lands in an idle buffer. Native GL ES keeps the sets and the
-  fences but writes the blocks one after the other into a ring of 4 MB buffers per set, through an unsynchronized
-  `glMapBufferRange` (`GLBackend::WriteToPerDrawRing`): a Mali driver makes a system call for every `glBufferSubData`,
-  7 ms of the main thread for 510 draws. WebGL 2 cannot map a buffer and stays with the pool, and so does desktop GL.
-  Orphaning one shared buffer with
-  `glBufferData` per draw made the driver allocate storage on every draw. GL ES 3.0 / WebGL 2 core only; a persistent
+  before the set is written again, so the upload always lands in an idle buffer. Orphaning one shared buffer with
+  `glBufferData` per draw made the driver allocate storage on every draw. A ring written through an unsynchronized
+  `glMapBufferRange` for each draw was tried and dropped: 5 ms faster in the city scene on a Mali-G71, but it took the
+  frame from 28 to 67 ms on a PowerVR BXM-8-256. GL ES 3.0 / WebGL 2 core only; a persistent
   mapped ring (`glBufferStorage`) was measured and dropped for that reason. Vulkan copies the block into its per frame
   dynamic offset ring. The layout opens with `PerDrawGeometryLayout` (model, inverse transpose, skin / anim and material
   data). A program whose two stages declare the `PER_DRAW_GEOMETRY_ONLY` define (the shadow depth programs and the

@@ -403,7 +403,7 @@ namespace ToolKit
 
     // Fence the blocks the frame that ended wrote, then wait until the gpu is done with the set this
     // frame writes. Only a cpu more than PerDrawBufferSets frames ahead of the gpu waits here.
-    if (m_perDrawPool.next > 0 || m_perDrawInstancePool.next > 0 || m_perDrawRingUsed)
+    if (m_perDrawPool.next > 0 || m_perDrawInstancePool.next > 0)
     {
       m_perDrawFences[m_perDrawSet] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     }
@@ -411,11 +411,6 @@ namespace ToolKit
     m_perDrawSet               = (m_perDrawSet + 1) % PerDrawBufferSets;
     m_perDrawPool.next         = 0;
     m_perDrawInstancePool.next = 0;
-    m_perDrawRingUsed          = false;
-
-    PerDrawRing& ring          = m_perDrawRings[m_perDrawSet];
-    ring.buffer                = 0;
-    ring.offset                = 0;
 
     if (GLsync fence = (GLsync) m_perDrawFences[m_perDrawSet])
     {
@@ -716,13 +711,6 @@ namespace ToolKit
     const size_t bufferSize    = sizeof(PerDrawUboLayout) + (shadedInstances ? MaxInstanceDataSize : 0);
     assert(size <= bufferSize && "Per draw block larger than the buffers it is written to.");
 
-#if defined(TK_GL_ES_3_0) && !defined(TK_WEB)
-    if (WriteToPerDrawRing(data, size, bufferSize))
-    {
-      return;
-    }
-#endif
-
     PerDrawPool& pool      = shadedInstances ? m_perDrawInstancePool : m_perDrawPool;
     std::vector<uint>& set = pool.buffers[m_perDrawSet];
     if (pool.next == set.size())
@@ -740,70 +728,8 @@ namespace ToolKit
     glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr) size, data);
   }
 
-  bool GLBackend::WriteToPerDrawRing(const void* data, size_t size, size_t blockSize)
-  {
-#if defined(TK_WEB)
-    return false;
-#else
-    if (m_uniformOffsetAlignment == 0)
-    {
-      glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &m_uniformOffsetAlignment);
-      m_uniformOffsetAlignment = glm::max(m_uniformOffsetAlignment, 1);
-    }
-
-    PerDrawRing& ring = m_perDrawRings[m_perDrawSet];
-    if (ring.offset + blockSize > PerDrawRingSize)
-    {
-      ring.buffer++;
-      ring.offset = 0;
-    }
-
-    if (ring.buffer == ring.buffers.size())
-    {
-      GLuint buffer = 0;
-      glGenBuffers(1, &buffer);
-      glBindBuffer(GL_UNIFORM_BUFFER, buffer);
-      glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr) PerDrawRingSize, nullptr, GL_DYNAMIC_DRAW);
-      ring.buffers.push_back(buffer);
-    }
-
-    // Binding the range also makes the buffer the generic GL_UNIFORM_BUFFER binding the map works on. The range spans
-    // the whole block, as GL asks for, and runs into the part of the next draw. This draw reads only its own bytes.
-    glBindBufferRange(GL_UNIFORM_BUFFER,
-                      (GLuint) ReservedUniformBufferSlots::PerDrawData,
-                      ring.buffers[ring.buffer],
-                      (GLintptr) ring.offset,
-                      (GLsizeiptr) blockSize);
-
-    constexpr GLbitfield access = GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT;
-    void* target = glMapBufferRange(GL_UNIFORM_BUFFER, (GLintptr) ring.offset, (GLsizeiptr) size, access);
-    if (target == nullptr)
-    {
-      return false;
-    }
-
-    std::memcpy(target, data, size);
-    m_perDrawRingUsed       = true;
-
-    const size_t alignment  = (size_t) m_uniformOffsetAlignment;
-    ring.offset            += (size + alignment - 1) / alignment * alignment;
-
-    // False when the driver lost the memory of the buffer while it was mapped.
-    return glUnmapBuffer(GL_UNIFORM_BUFFER) == GL_TRUE;
-#endif
-  }
-
   void GLBackend::DestroyPerDrawBuffers()
   {
-    for (PerDrawRing& ring : m_perDrawRings)
-    {
-      if (!ring.buffers.empty())
-      {
-        glDeleteBuffers((GLsizei) ring.buffers.size(), ring.buffers.data());
-        ring.buffers.clear();
-      }
-    }
-
     for (void*& fence : m_perDrawFences)
     {
       if (fence != nullptr)
