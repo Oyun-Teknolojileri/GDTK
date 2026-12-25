@@ -25,13 +25,14 @@ layout (location = 0) out vec4 fragColor;
 // r: how many samples the accumulation holds for this pixel, over SSR_COUNT_SCALE.
 layout (location = 1) out vec4 fragCount;
 
-TK_SAMPLER_BINDING(0) uniform sampler2D s_trace;           // rgb: this frame's reflection, a: coverage (the hit's trust).
-TK_SAMPLER_BINDING(1) uniform sampler2D s_avgRadiance;     // 1/8 resolution average of the trace.
-TK_SAMPLER_BINDING(2) uniform sampler2D s_history;         // rgb: accumulated reflection, a: coverage.
-TK_SAMPLER_BINDING(3) uniform sampler2D s_historyCount;    // r: accumulated sample count, over SSR_COUNT_SCALE.
-TK_SAMPLER_BINDING(4) uniform sampler2D s_normalDepth;     // rg: world normal, b: depth, a: roughness.
-TK_SAMPLER_BINDING(5) uniform sampler2D s_normalDepthPrev; // The same g buffer, one frame ago.
-TK_SAMPLER_BINDING(6) uniform sampler2D s_hit;             // r: how far the ray went.
+// The targets hold 16 bits or less a channel, half precision fetches lose nothing.
+TK_SAMPLER_BINDING(0) uniform mediump sampler2D s_trace;           // rgb: this frame's reflection, a: coverage (the hit's trust).
+TK_SAMPLER_BINDING(1) uniform mediump sampler2D s_avgRadiance;     // 1/8 resolution average of the trace.
+TK_SAMPLER_BINDING(2) uniform mediump sampler2D s_history;         // rgb: accumulated reflection, a: coverage.
+TK_SAMPLER_BINDING(3) uniform mediump sampler2D s_historyCount;    // r: accumulated sample count, over SSR_COUNT_SCALE.
+TK_SAMPLER_BINDING(4) uniform mediump sampler2D s_normalDepth;     // rg: world normal, b: depth, a: roughness.
+TK_SAMPLER_BINDING(5) uniform mediump sampler2D s_normalDepthPrev; // The same g buffer, one frame ago.
+TK_SAMPLER_BINDING(6) uniform mediump sampler2D s_hit;             // r: how far the ray went.
 
 // Samples the accumulation may hold, as a share of the configured maximum. A rough surface needs many
 // samples to settle and a smooth one settles in a couple, so the cap follows the roughness: without it a

@@ -25,17 +25,19 @@ layout (location = 0) out vec4 fragColor;
 // with it.
 layout (location = 1) out vec4 fragHit;
 
-TK_SAMPLER_BINDING(0) uniform sampler2D s_diffuseColor; // Color of the previous frame, HDR and pre tonemap.
-TK_SAMPLER_BINDING(1) uniform sampler2D s_normalDepth;  // rg: world normal, b: linear depth, a: roughness.
+// All targets of this pass hold 16 bit floats, so half precision fetches lose nothing and are cheaper on a phone. The
+// math on a depth or a position is done in full precision.
+TK_SAMPLER_BINDING(0) uniform mediump sampler2D s_diffuseColor; // Color of the previous frame, HDR and pre tonemap.
+TK_SAMPLER_BINDING(1) uniform mediump sampler2D s_normalDepth;  // rg: world normal, b: linear depth, a: roughness.
 
 // The depth channel of the g buffer in a target of its own. The march reads it at scattered places, and one channel
 // puts four times the pixels in a cache line. Both hold 16 bit floats, so the values are the same.
-TK_SAMPLER_BINDING(2) uniform sampler2D s_linearDepth;
+TK_SAMPLER_BINDING(2) uniform mediump sampler2D s_linearDepth;
 
 // Two blue noise values per pixel, one tile of 128x128 texels. The sampler below walks it with the
 // frame index, so consecutive frames draw from different cells of the same tile instead of from a new
 // random sequence each time.
-TK_SAMPLER_BINDING(9) uniform sampler2D s_blueNoise;
+TK_SAMPLER_BINDING(9) uniform mediump sampler2D s_blueNoise;
 
 // Distance of a screen border the ray never reaches.
 #define SSR_NO_BORDER 1.0e6
@@ -328,45 +330,59 @@ void main()
 	// the depth hierarchy buys, since the picture itself is the same either way.
 	float marchedIterations = 0.0;
 
-	for (int i = 0; i < SSR_STEP_COUNT; ++i)
+	// Marching and refining are two loops, one inside the other, and not one: a gpu runs the pixels of a group together,
+	// and a ray that stops in the middle of the march to refine its hit makes the whole group wait, once for every step
+	// at which one of them does. This way the group marches until all of its rays have a candidate and refines them
+	// together. A candidate that is turned down sends its ray back into the march where it left it.
+	int stepIndex      = 0;
+	float prevDist     = rayDist;
+	float thicknessNow = ssrPass.params.z;
+
+	for (int candidate = 0; candidate < SSR_STEP_COUNT; ++candidate)
 	{
-		if (float(i) >= stepCount || rayDist >= rayEnd)
+		bool found = false;
+		while (stepIndex < SSR_STEP_COUNT && float(stepIndex) < stepCount && rayDist < rayEnd)
 		{
-			break;
+			++stepIndex;
+			marchedIterations += 1.0;
+
+			// The last step ends on the border, not past it: the part of it still on screen can cross a surface, as a
+			// ray aimed at the top of a wall near the frame border does.
+			prevDist = rayDist;
+			rayDist  = min(rayDist + stepScale * (rayStart.z + raySlope.z * rayDist), rayEnd);
+
+			vec3 rayPoint    = rayStart + raySlope * rayDist;
+			float rayDepth   = rayPoint.z;
+			vec2 rayUV       = rayPoint.xy / rayDepth;
+			float sceneDepth = SceneLinearDepth(rayUV);
+
+			// One screen pixel spans more depth the further away and the more parallel the surface is to the
+			// view. A fixed thickness then ends up thinner than a single pixel, so the hit test flips
+			// between neighbouring scanlines: widen it to at least a few pixels worth of depth.
+			thicknessNow = max(ssrPass.params.z, pixelWorld * rayDepth * SSR_THICKNESS_PIXELS);
+
+			// Positive delta means the ray walked behind the geometry at that pixel. Inside the thickness
+			// it is a regular candidate; a delta that flipped from in front to behind between two samples
+			// is a candidate as well, because a shallow ray or a thin surface can be skipped whole. How
+			// much of either is trusted is decided by the confidence below, which is what keeps grazing
+			// rays from hatching between hit and miss.
+			// The sky is infinitely far, so the ray is always in front of it. Its stored depth of zero would
+			// otherwise give a positive delta and hide the next real crossing.
+			float delta   = sceneDepth > 0.0 ? rayDepth - sceneDepth : -1.0;
+			bool inside   = delta > 0.0 && delta < thicknessNow;
+			bool crossing = prevDelta <= 0.0 && delta > 0.0;
+			prevDelta     = delta;
+
+			if (sceneDepth > 0.0 && (inside || crossing))
+			{
+				found = true;
+				break;
+			}
 		}
 
-		marchedIterations += 1.0;
-
-		// The last step ends on the border, not past it: the part of it still on screen can cross a surface, as a
-		// ray aimed at the top of a wall near the frame border does.
-		float prevDist = rayDist;
-		rayDist        = min(rayDist + stepScale * (rayStart.z + raySlope.z * rayDist), rayEnd);
-
-		vec3 rayPoint    = rayStart + raySlope * rayDist;
-		float rayDepth   = rayPoint.z;
-		vec2 rayUV       = rayPoint.xy / rayDepth;
-		float sceneDepth = SceneLinearDepth(rayUV);
-
-		// One screen pixel spans more depth the further away and the more parallel the surface is to the
-		// view. A fixed thickness then ends up thinner than a single pixel, so the hit test flips
-		// between neighbouring scanlines: widen it to at least a few pixels worth of depth.
-		float thicknessNow = max(ssrPass.params.z, pixelWorld * rayDepth * SSR_THICKNESS_PIXELS);
-
-		// Positive delta means the ray walked behind the geometry at that pixel. Inside the thickness
-		// it is a regular candidate; a delta that flipped from in front to behind between two samples
-		// is a candidate as well, because a shallow ray or a thin surface can be skipped whole. How
-		// much of either is trusted is decided by the confidence below, which is what keeps grazing
-		// rays from hatching between hit and miss.
-		// The sky is infinitely far, so the ray is always in front of it. Its stored depth of zero would
-		// otherwise give a positive delta and hide the next real crossing.
-		float delta   = sceneDepth > 0.0 ? rayDepth - sceneDepth : -1.0;
-		bool inside   = delta > 0.0 && delta < thicknessNow;
-		bool crossing = prevDelta <= 0.0 && delta > 0.0;
-		prevDelta     = delta;
-
-		if (sceneDepth <= 0.0 || (!inside && !crossing))
+		if (!found)
 		{
-			continue;
+			break;
 		}
 
 		// Refine the crossing between the last two positions.
