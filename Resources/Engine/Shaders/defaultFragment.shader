@@ -29,11 +29,15 @@
 	precision highp samplerCube;
 	precision highp int;
 
-	TK_SAMPLER_BINDING(0) uniform sampler2D s_diffuseColor; // color
-	TK_SAMPLER_BINDING(1) uniform sampler2D s_emissiveColor; // emissive
-	TK_SAMPLER_BINDING(4) uniform sampler2D s_metallicRoughness; // metallic-roughness
-	TK_SAMPLER_BINDING(9) uniform sampler2D s_normalMap; // normal
-	TK_SAMPLER_BINDING(17) uniform sampler2D s_lightmap; // baked indirect light, see LightmapComponent
+	// Colors, reflectances and what the material textures hold are kept in half precision (mediump): the textures and the
+	// frame store no more than that, and a mobile gpu does two of these operations in the time of one in full precision.
+	// Positions, directions, texture coordinates and the lobe of the highlight stay in full precision, half of it shows
+	// there as bands and swimming.
+	TK_SAMPLER_BINDING(0) uniform mediump sampler2D s_diffuseColor; // color
+	TK_SAMPLER_BINDING(1) uniform mediump sampler2D s_emissiveColor; // emissive
+	TK_SAMPLER_BINDING(4) uniform mediump sampler2D s_metallicRoughness; // metallic-roughness
+	TK_SAMPLER_BINDING(9) uniform mediump sampler2D s_normalMap; // normal
+	TK_SAMPLER_BINDING(17) uniform mediump sampler2D s_lightmap; // baked indirect light, see LightmapComponent
 
 	#define SHADE_LIGHTING_ONLY 1
 	#define SHADE_ALBEDO_ONLY 2
@@ -107,7 +111,7 @@
 	{
 		Material material = GetMaterial();
 
-		vec4 color;
+		mediump vec4 color;
 		if(material.diffuseTextureInUse > 0)
 		{
 			color = texture(s_diffuseColor, v_texture);
@@ -117,7 +121,7 @@
 			color = vec4(material.color, material.alpha);
 		}
 
-		vec3 emissive;
+		mediump vec3 emissive;
 		if(material.emissiveTextureInUse > 0)
 		{
 			emissive = texture(s_emissiveColor, v_texture).xyz;
@@ -127,12 +131,13 @@
 			emissive = material.emissiveColor;
 		}
 
-		float metallic, roughness;
+		mediump float metallic;
+		float roughness;
 		if (material.metallicRoughnessTextureInUse > 0)
 		{
 			// Texture Holds Occulussion Roughness Metallic values in rgb.
 			// Occulusion is not supported at the moment. ( No Value )
-			vec3 orm = texture(s_metallicRoughness, v_texture).rgb;
+			mediump vec3 orm = texture(s_metallicRoughness, v_texture).rgb;
 			metallic = orm.b;
 			roughness = orm.g;
 		}
@@ -200,18 +205,18 @@
 		vec3 e = normalize(camera.position - v_worldPos);
 
 		// Compute energy compensation for multiscattering
-		vec3 f0 = BaseReflectivityPBR(vec3(0.04), color.xyz, metallic);
+		mediump vec3 f0 = BaseReflectivityPBR(vec3(0.04), color.xyz, metallic);
 		float NdotV = max(dot(n, e), 0.0);
-		vec2 dfg = texture(s_brdfLut, vec2(NdotV, perceptualRoughness)).rg;
-		vec3 energyComp = EnergyCompensation(dfg, f0);
+		mediump vec2 dfg = texture(s_brdfLut, vec2(NdotV, perceptualRoughness)).rg;
+		mediump vec3 energyComp = EnergyCompensation(dfg, f0);
 
 		vec3 irradiance = PBRLighting(v_worldPos, v_viewDepth, n, e, camera.position, color.xyz, metallic, roughness, energyComp);
 
-		float ambientOcclusion = AmbientOcclusion();
+		mediump float ambientOcclusion = AmbientOcclusion();
 
-		vec3 iblDiffuse;
-		vec3 skyIrradianceRef;
-		vec3 iblSpecular = IBLPBR(n,
+		mediump vec3 iblDiffuse;
+		mediump vec3 skyIrradianceRef;
+		mediump vec3 iblSpecular = IBLPBR(n,
 		                          e,
 		                          color.xyz,
 		                          metallic,
@@ -225,8 +230,8 @@
 		// IBLPBR returns the cubemap specular term and hands the sky's diffuse back
 		// separately: a local volume carries no diffuse any more, so the probe volume
 		// below replaces exactly the sky ambient and nothing else.
-		vec3 specularAmbient = iblSpecular * ambientOcclusion;
-		vec3 diffuseAmbient  = iblDiffuse * ambientOcclusion;
+		mediump vec3 specularAmbient = iblSpecular * ambientOcclusion;
+		mediump vec3 diffuseAmbient  = iblDiffuse * ambientOcclusion;
 
 		// Baked probe volume. Where it covers the pixel it is the whole diffuse term: the bake
 		// already contains the sky and the scene's light with the visibility the probe saw, so
@@ -269,8 +274,8 @@
 	#if IndirectLight != INDIRECT_NONE
 		if (probeWeight > 0.0)
 		{
-			vec3 E = SpecularDFG(dfg, f0);
-			vec3 probeDiffuse = probe * color.xyz * (1.0 - metallic) * (1.0 - E) * ambientOcclusion;
+			mediump vec3 E = SpecularDFG(dfg, f0);
+			mediump vec3 probeDiffuse = probe * color.xyz * (1.0 - metallic) * (1.0 - E) * ambientOcclusion;
 
 			// Specular occlusion from the probe. The cubemap term here is the *unoccluded* sky, while
 			// the probe holds the same irradiance as the bake measured it through the geometry, so
