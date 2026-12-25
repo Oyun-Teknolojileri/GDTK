@@ -151,6 +151,7 @@ namespace ToolKit
     Renderer* renderer  = GetRenderer();
     const bool mayBatch = GetEngineSettings().m_graphics->GetInstancedBatchingVal();
 
+    renderer->BeginDrawList();
     for (size_t first = 0; first < m_draws.size();)
     {
       const PrepassDraw& draw = m_draws[first];
@@ -174,6 +175,7 @@ namespace ToolKit
 
       renderer->RenderInstances(job, m_runInstances.data(), (uint) m_runInstances.size());
     }
+    renderer->EndDrawList();
   }
 
   const GpuProgramPtr& ForwardPreProcessPass::ProgramFor(const PrepassDraw& draw, bool masked)

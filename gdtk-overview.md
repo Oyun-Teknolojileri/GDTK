@@ -1135,15 +1135,17 @@ Heavyweight class that drives the GPU. Key responsibilities:
 - **Cubemap utilities** (`GenerateCubemapFrom2DTexture`, `GenerateEquiRectengularProjection`, `CopyCubeMapToMipLevel`, `GenerateSpecularEnvMap`, `GenerateDiffuseEnvMap`, `RenderToCubeMap`).
 - **Gaussian blur helpers** (`ApplyGaussianBlur`; `ApplyGaussianBlurToArrayLayerSlots` for the shadow atlas: every slot of one layer in one horizontal and one vertical draw, a quad per slot placed from a UBO rect array and clamped to its own slot, the VSM blur tap count folded into one binomial kernel with bilinear tap pairs; `shadowAtlasBlurVert/Frag.shader`).
 - **BRDF LUT** generation (`GenerateBRDFLutTexture`).
-- **Per-draw UBO** (`Renderer::FeedUniforms` fills `PerDrawUboLayout` and hands it to `SubmitPerDrawData`, slot 2;
-  `UpdateUniformBuffer` skips slot 2 on both backends). GL gives every draw of a frame a buffer of its own from a pool of
-  three frame sets (`glBufferSubData` + `glBindBufferBase`), fences each set when its frame ends and waits on that fence
-  before the set is written again, so the upload always lands in an idle buffer. Orphaning one shared buffer with
-  `glBufferData` per draw made the driver allocate storage on every draw. A ring written through an unsynchronized
-  `glMapBufferRange` for each draw was tried and dropped: 5 ms faster in the city scene on a Mali-G71, but it took the
-  frame from 28 to 67 ms on a PowerVR BXM-8-256. GL ES 3.0 / WebGL 2 core only; a persistent
-  mapped ring (`glBufferStorage`) was measured and dropped for that reason. Vulkan copies the block into its per frame
-  dynamic offset ring. The layout opens with `PerDrawGeometryLayout` (model, inverse transpose, skin / anim and material
+- **Per-draw UBO and draw lists** (`Renderer::FeedUniforms` fills `PerDrawUboLayout`, slot 2; `UpdateUniformBuffer`
+  skips slot 2 on both backends). `Renderer::Render` does not draw, it records the draw (program, state, textures, per draw
+  block), and `FlushDrawList` makes what was recorded: one `UploadPerDrawData` with the blocks of all of them, then
+  `BindPerDrawData(offset, size)` for each. The shadow maps, the forward pre-process and the forward pass open a list
+  around their loops (`BeginDrawList` / `EndDrawList`); a draw outside of one is a list of its own. A change of camera,
+  framebuffer, viewport or light buffer flushes, so does a clipped job. Nothing else a listed draw reads may be written
+  while a list is open. GL takes a buffer for each list from pools of three frame sets, fences each set when its frame
+  ends and waits on that fence before the set is written again. All of it is GL ES 3.0 / WebGL 2 core and the same path
+  on every platform. What it replaced: a `glBufferSubData` per draw, a trip into the kernel each time on a Mali-G71 (city
+  42.4 ms, now 37.5), and a `glMapBufferRange` per draw, which took small-scene from 28 to 67 ms on a PowerVR BXM-8-256.
+  Vulkan copies each block into its per frame dynamic offset ring. The layout opens with `PerDrawGeometryLayout` (model, inverse transpose, skin / anim and material
   data). A program whose two stages declare the `PER_DRAW_GEOMETRY_ONLY` define (the shadow depth programs and the
   forward pre-process pair) ends its block after that head, and `GpuProgram::m_perDrawDataSize` makes its draws fill and
   upload only those bytes. Every other program takes the whole layout.
@@ -1155,8 +1157,7 @@ Heavyweight class that drives the GPU. Key responsibilities:
   GL links no program whose stages declare one block in two ways, and a define in both stages would compile the forward
   fragment shader twice. `instanceRowsInc.shader` holds the accessors for both variants. Its position is the same matrix
   product as that of an object drawn alone, not three dot products: the forward pass tests its depth against the one the
-  prepass wrote, and an object can be an instance in one and alone in the other. GL has a second, larger pool for the
-  instanced draws that carry the whole layout. The matrices used to come from a texture, and on a tile based GPU every
+  prepass wrote, and an object can be an instance in one and alone in the other. The matrices used to come from a texture, and on a tile based GPU every
   vertex waited for its texels: 6 of the 8 ms of the shadow maps on the reference phone, and in a map whose shared draws
   hold many vertices 3 of the 37 ms of the whole frame, 8 of 46 once the phone had slowed down.
   Only neighbours share a draw, so each pass sorts for it: `SortByMaterial` puts the mesh and the volumes a job reads
@@ -1226,7 +1227,7 @@ Pure-virtual interface that all RHI calls funnel through. Both GL and Vulkan imp
 Core API:
 - Lifecycle: `InitBackend`, `BeginFrame`, `EndFrame`, `Present`
 - Pass ops: `StartPass(PassDesc)`, `FinishPass`, `SetViewport`, `SetScissor`, `ClearBuffer`, `ClearColorBuffer`
-- Draw: `BindPipeline`, `SubmitPerDrawData`, `BindTexture(slot, tex)`, `BindUniformBuffer(name, ub)`, `Draw(DrawDesc)`
+- Draw: `BindPipeline`, `UploadPerDrawData`, `BindPerDrawData`, `BindTexture(slot, tex)`, `BindUniformBuffer(name, ub)`, `Draw(DrawDesc)`
 - FB ops: `ResolveFramebuffer`, `CopyFramebuffer`, `BlitToScreen`
 - Queries: `StartTimerQuery`, `EndTimerQuery`, `GetElapsedTime`
 - Capability queries: `GetMaxArrayTextureLayers`, `GetMaxTextureUnits`, `GetMaxFragmentSamplers`, `GetMaxTextureSize`

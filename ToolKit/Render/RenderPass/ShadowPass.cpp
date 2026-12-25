@@ -1056,6 +1056,7 @@ namespace ToolKit
     };
 
     // Opaque first, then alpha masked; each with its skinned casters last.
+    renderer->BeginDrawList();
     drawRuns(view.opaqueRuns);
 
     if (!view.opaqueSkinnedRuns.empty())
@@ -1075,6 +1076,7 @@ namespace ToolKit
       bindVariant(true, true);
       drawRuns(view.maskedSkinnedRuns);
     }
+    renderer->EndDrawList();
 
     // Translucent shadow is not supported.
   }

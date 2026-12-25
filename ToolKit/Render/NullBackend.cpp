@@ -37,7 +37,11 @@ namespace ToolKit
   void NullBackend::BindPipeline(const GpuProgramPtr&, const RenderState*) {}
 
   // ---- draw ----
-  void NullBackend::SubmitPerDrawData(const void*, size_t) {}
+  void NullBackend::UploadPerDrawData(const void*, size_t) {}
+
+  void NullBackend::BindPerDrawData(size_t, size_t) {}
+
+  size_t NullBackend::GetPerDrawDataAlignment() { return sizeof(Vec4); }
   void NullBackend::BindTexture(ubyte, TexturePtr) {}
   void NullBackend::BindUniformBuffer(const String&, UniformBuffer*) {}
   void NullBackend::BindUniformBuffer(UniformBuffer*, int) {}

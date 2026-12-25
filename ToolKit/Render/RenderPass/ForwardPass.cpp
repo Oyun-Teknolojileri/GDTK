@@ -329,6 +329,7 @@ namespace ToolKit
       RenderState twoSidedState  = m_translucentPassState;
       twoSidedState.cullOverride = true;
 
+      renderer->BeginDrawList();
       for (RenderJobArray::iterator job = begin; job != end; job++)
       {
         if (job->Material->IsShaderMaterial())
@@ -360,6 +361,7 @@ namespace ToolKit
           }
         }
       }
+      renderer->EndDrawList();
     }
   }
 
@@ -438,6 +440,7 @@ namespace ToolKit
     // same order on two frames. Drawing the runs first and the leftover jobs afterwards reordered the frame, so a
     // pair of surfaces at equal depth swapped winners whenever the order moved under it. Switching program instead
     // of order is what keeps the frame identical to the one the per object path would have produced.
+    renderer->BeginDrawList();
     for (int i = first; i < last;)
     {
       int runEnd = i + 1;
@@ -480,6 +483,7 @@ namespace ToolKit
         }
       }
     }
+    renderer->EndDrawList();
   }
 
   void ForwardRenderPass::ConfigureProgram()

@@ -403,14 +403,17 @@ namespace ToolKit
 
     // Fence the blocks the frame that ended wrote, then wait until the gpu is done with the set this
     // frame writes. Only a cpu more than PerDrawBufferSets frames ahead of the gpu waits here.
-    if (m_perDrawPool.next > 0 || m_perDrawInstancePool.next > 0)
+    if (m_perDrawBuffer != 0)
     {
       m_perDrawFences[m_perDrawSet] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     }
 
-    m_perDrawSet               = (m_perDrawSet + 1) % PerDrawBufferSets;
-    m_perDrawPool.next         = 0;
-    m_perDrawInstancePool.next = 0;
+    m_perDrawSet    = (m_perDrawSet + 1) % PerDrawBufferSets;
+    m_perDrawBuffer = 0;
+    for (PerDrawPool& pool : m_perDrawPools)
+    {
+      pool.next = 0;
+    }
 
     if (GLsync fence = (GLsync) m_perDrawFences[m_perDrawSet])
     {
@@ -697,21 +700,31 @@ namespace ToolKit
     m_firstBind = false;
   }
 
-  void GLBackend::SubmitPerDrawData(const void* data, size_t size)
+  void GLBackend::UploadPerDrawData(const void* data, size_t size)
   {
     if (data == nullptr || size == 0)
     {
       return;
     }
 
-    // The size is what the draw reads of its program's block: the whole layout or its geometry head, and
-    // the draw's instances. The programs of a pool differ in what they read, so its buffers are always
-    // created for the largest block among them.
-    const bool shadedInstances = size > sizeof(PerDrawUboLayout);
-    const size_t bufferSize    = sizeof(PerDrawUboLayout) + (shadedInstances ? MaxInstanceDataSize : 0);
-    assert(size <= bufferSize && "Per draw block larger than the buffers it is written to.");
+    // A draw binds the whole block its program declares although it may upload less (the instances it has out of the
+    // most it can have), so the range of the last draw reaches past the data.
+    constexpr size_t largestBlock = sizeof(PerDrawUboLayout) + MaxInstanceDataSize;
 
-    PerDrawPool& pool      = shadedInstances ? m_perDrawInstancePool : m_perDrawPool;
+    size_t poolIndex              = 0;
+    size_t bufferSize             = MinPerDrawPoolSize;
+    while (bufferSize < size + largestBlock)
+    {
+      bufferSize *= 2;
+      poolIndex++;
+    }
+
+    if (poolIndex >= m_perDrawPools.size())
+    {
+      m_perDrawPools.resize(poolIndex + 1);
+    }
+
+    PerDrawPool& pool      = m_perDrawPools[poolIndex];
     std::vector<uint>& set = pool.buffers[m_perDrawSet];
     if (pool.next == set.size())
     {
@@ -722,10 +735,34 @@ namespace ToolKit
       set.push_back(buffer);
     }
 
-    // Binding the slot also makes the buffer the generic GL_UNIFORM_BUFFER binding the upload writes.
-    const GLuint buffer = set[pool.next++];
-    glBindBufferBase(GL_UNIFORM_BUFFER, (GLuint) ReservedUniformBufferSlots::PerDrawData, buffer);
+    m_perDrawBuffer = set[pool.next++];
+    glBindBuffer(GL_UNIFORM_BUFFER, m_perDrawBuffer);
     glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr) size, data);
+  }
+
+  void GLBackend::BindPerDrawData(size_t offset, size_t size)
+  {
+    assert(m_perDrawBuffer != 0 && "BindPerDrawData without an upload.");
+
+    // GL ES and WebGL do not draw with a range smaller than the block of the program.
+    const size_t blockSize = m_currentProgram != nullptr ? m_currentProgram->GetPerDrawBlockSize() : size;
+    assert(size <= blockSize && "Per draw block larger than its program declares.");
+
+    glBindBufferRange(GL_UNIFORM_BUFFER,
+                      (GLuint) ReservedUniformBufferSlots::PerDrawData,
+                      m_perDrawBuffer,
+                      (GLintptr) offset,
+                      (GLsizeiptr) blockSize);
+  }
+
+  size_t GLBackend::GetPerDrawDataAlignment()
+  {
+    if (m_perDrawAlignment == 0)
+    {
+      glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &m_perDrawAlignment);
+      m_perDrawAlignment = glm::max(m_perDrawAlignment, (int) sizeof(Vec4));
+    }
+    return (size_t) m_perDrawAlignment;
   }
 
   void GLBackend::DestroyPerDrawBuffers()
@@ -739,9 +776,9 @@ namespace ToolKit
       }
     }
 
-    for (PerDrawPool* pool : {&m_perDrawPool, &m_perDrawInstancePool})
+    for (PerDrawPool& pool : m_perDrawPools)
     {
-      for (std::vector<uint>& set : pool->buffers)
+      for (std::vector<uint>& set : pool.buffers)
       {
         if (!set.empty())
         {
@@ -778,7 +815,7 @@ namespace ToolKit
   void GLBackend::BindUniformBuffer(UniformBuffer* ub, int slot)
   {
     // GL backend currently picks up UBO updates per-frame in FlushUBO / per-draw in
-    // SubmitPerDrawData using UniformBuffer::m_slot. The slot argument here is checked
+    // BindPerDrawData using UniformBuffer::m_slot. The slot argument here is checked
     // against the UBO's own slot for caller-side consistency; the actual bind still
     // happens lazily when the program is drawn, so we don't need to issue a glBindBuffer
     // right now. Recording the slot/buffer pair keeps the next flush path happy.
@@ -1022,7 +1059,7 @@ namespace ToolKit
 
   void GLBackend::UpdateUniformBuffer(UniformBuffer* ub, const void* data, uint64 size)
   {
-    // The per draw block goes up through SubmitPerDrawData, one buffer per draw.
+    // The per draw blocks go up through UploadPerDrawData.
     if (ub->m_slot == ReservedUniformBufferSlots::PerDrawData)
     {
       return;

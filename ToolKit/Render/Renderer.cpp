@@ -281,6 +281,9 @@ namespace ToolKit
 
     if (updateGpuBuffer)
     {
+      // The listed draws are the ones of the camera before.
+      FlushDrawList();
+
       m_cameraCacheItem                = cameraCacheItem;
 
       // Update gpu buffer.
@@ -397,11 +400,14 @@ namespace ToolKit
       }
     }
 
-    m_backend->BindPipeline(m_currentProgram, &state);
+    // From here on the draw is recorded, FlushDrawList makes it. A clipped draw can not wait: its scissor is not part
+    // of what the list keeps.
+    if (job.clipEnabled)
+    {
+      FlushDrawList();
+    }
+    m_recordingDraw = true;
 
-    // Bind textures AFTER BindPipeline. On Vulkan, BindPipeline resets the per-draw descriptor
-    // set, so texture writes before it would be lost. On GL the order is irrelevant (driver slots
-    // are independent of the program binding), so this order is safe for both backends.
     updateAndBindSkinningTextures();
     SetMaterial(job.Material);
     if (!geometryOnly)
@@ -418,8 +424,12 @@ namespace ToolKit
         SetTexture((ubyte) slot, pair.second);
     }
 
+    const size_t alignment  = m_backend->GetPerDrawDataAlignment();
+    const size_t dataOffset = (m_listedDrawData.size() + alignment - 1) / alignment * alignment;
+    m_listedDrawData.resize(dataOffset);
+
     FeedUniforms(m_currentProgram, job);
-    ApplyJobClip(job);
+    m_recordingDraw  = false;
 
     const Mesh* mesh = job.Mesh;
 
@@ -430,7 +440,22 @@ namespace ToolKit
     desc.elementCount  = desc.indexed ? mesh->m_indexCount : mesh->m_vertexCount;
     desc.type          = state.drawType;
     desc.instanceCount = glm::max(1u, m_batchInstanceCount);
-    m_backend->Draw(desc);
+
+    ListedDraw draw;
+    draw.program    = m_currentProgram;
+    draw.state      = state;
+    draw.desc       = desc;
+    draw.textureEnd = m_listedTextures.size();
+    draw.dataOffset = dataOffset;
+    draw.dataSize   = m_listedDrawData.size() - dataOffset;
+    m_listedDraws.push_back(std::move(draw));
+
+    if (job.clipEnabled || m_drawListDepth == 0)
+    {
+      ApplyJobClip(job);
+      FlushDrawList();
+    }
+
     if (m_framebuffer)
     {
       m_drawnFrameBufferStats[m_framebuffer->GetIdVal()]++;
@@ -442,6 +467,50 @@ namespace ToolKit
     ResetJobClip();
 
     Stats::IncrementStat(FrameStatType::DrawCall);
+  }
+
+  void Renderer::BeginDrawList() { m_drawListDepth++; }
+
+  void Renderer::EndDrawList()
+  {
+    assert(m_drawListDepth > 0 && "EndDrawList without BeginDrawList.");
+    if (--m_drawListDepth == 0)
+    {
+      FlushDrawList();
+    }
+  }
+
+  void Renderer::FlushDrawList()
+  {
+    if (m_listedDraws.empty())
+    {
+      return;
+    }
+
+    TK_PROFILE_FUNCTION();
+
+    m_backend->UploadPerDrawData(m_listedDrawData.data(), m_listedDrawData.size());
+
+    size_t texture = 0;
+    for (const ListedDraw& draw : m_listedDraws)
+    {
+      m_backend->BindPipeline(draw.program, &draw.state);
+
+      // Textures come after BindPipeline: on Vulkan it resets the descriptor set of the draw, and what was written
+      // before it would be lost.
+      for (; texture < draw.textureEnd; texture++)
+      {
+        ListedTexture& listed = m_listedTextures[texture];
+        m_backend->BindTexture(listed.slot, std::move(listed.texture));
+      }
+
+      m_backend->BindPerDrawData(draw.dataOffset, draw.dataSize);
+      m_backend->Draw(draw.desc);
+    }
+
+    m_listedDraws.clear();
+    m_listedTextures.clear();
+    m_listedDrawData.clear();
   }
 
   void Renderer::ApplyJobClip(const RenderJob& job)
@@ -591,6 +660,8 @@ namespace ToolKit
   {
     TK_PROFILE_FUNCTION();
 
+    FlushDrawList();
+
     // A scissor left on by a clipped job must neither clip this pass's clear nor its draws.
     ResetJobClip();
 
@@ -614,7 +685,11 @@ namespace ToolKit
     m_framebuffer = frameBuffer;
   }
 
-  void Renderer::FinishPass() { m_backend->FinishPass(); }
+  void Renderer::FinishPass()
+  {
+    FlushDrawList();
+    m_backend->FinishPass();
+  }
 
   void Renderer::StartTimerQuery() { m_backend->StartTimerQuery(); }
 
@@ -701,11 +776,17 @@ namespace ToolKit
       return;
     }
 
+    FlushDrawList();
+
     m_viewportRect = UVec4(width, height, x, y);
     m_backend->SetViewport(x, y, width, height);
   }
 
-  void Renderer::SetScissor(uint x, uint y, uint width, uint height) { m_backend->SetScissor(x, y, width, height); }
+  void Renderer::SetScissor(uint x, uint y, uint width, uint height)
+  {
+    FlushDrawList();
+    m_backend->SetScissor(x, y, width, height);
+  }
 
   void Renderer::DrawFullQuad(ShaderPtr fragmentShader)
   {
@@ -1284,6 +1365,12 @@ namespace ToolKit
       }
     }
 
+    if (pointCache.NeedsMap() || spotCache.NeedsMap())
+    {
+      // The listed draws look their lights up in the buffers as they are now.
+      FlushDrawList();
+    }
+
     if (pointCache.Map())
     {
       Stats::IncrementStat(FrameStatType::LightCacheInvalidation);
@@ -1648,7 +1735,7 @@ namespace ToolKit
     // A depth only program reads the geometry head alone, so neither the rest is filled nor sent.
     if (program->m_perDrawDataSize == sizeof(PerDrawGeometryLayout))
     {
-      SubmitPerDrawData(program);
+      AppendPerDrawData(program);
       return;
     }
 
@@ -1675,31 +1762,29 @@ namespace ToolKit
       ubo.lightmapParams      = Vec4(0.0f);
     }
 
-    SubmitPerDrawData(program);
+    AppendPerDrawData(program);
   }
 
-  void Renderer::SubmitPerDrawData(const GpuProgramPtr& program)
+  void Renderer::AppendPerDrawData(const GpuProgramPtr& program)
   {
-    // The block never goes through perDrawBuffer.Map: GL uploads it into a buffer of its own for this
-    // draw, Vulkan copies it into the per frame dynamic offset ring slot the descriptor set points at.
     const PerDrawUboLayout& ubo = m_globalGpuBuffers->perDrawBuffer.m_data;
-    const size_t dataSize       = program->m_perDrawDataSize;
-    if (!program->m_perDrawInstances)
+    const auto append           = [this](const void* data, size_t size) -> void
     {
-      m_backend->SubmitPerDrawData(&ubo, dataSize);
-      return;
+      const ubyte* bytes = static_cast<const ubyte*>(data);
+      m_listedDrawData.insert(m_listedDrawData.end(), bytes, bytes + size);
+    };
+
+    append(&ubo, program->m_perDrawDataSize);
+
+    if (program->m_perDrawInstances)
+    {
+      // The matrices go right behind what the program reads of the block. A draw that did not come through
+      // RenderInstances has one instance, the job itself.
+      const InstanceRows ownRows(m_model);
+      const bool ownInstance = m_batchInstances == nullptr;
+      append(ownInstance ? &ownRows : m_batchInstances,
+             (ownInstance ? 1 : m_batchInstanceCount) * sizeof(InstanceRows));
     }
-
-    // The matrices go right behind what the program reads of the block. A draw that did not come through
-    // RenderInstances has one instance, the job itself.
-    const InstanceRows ownRows(m_model);
-    const bool ownInstance        = m_batchInstances == nullptr;
-    const InstanceRows* instances = ownInstance ? &ownRows : m_batchInstances;
-    const size_t instanceDataSize = (ownInstance ? 1 : m_batchInstanceCount) * sizeof(InstanceRows);
-
-    std::memcpy(m_instancedDrawData.data(), &ubo, dataSize);
-    std::memcpy(m_instancedDrawData.data() + dataSize, instances, instanceDataSize);
-    m_backend->SubmitPerDrawData(m_instancedDrawData.data(), dataSize + instanceDataSize);
   }
 
   TexturePtr Renderer::GetDefaultTexture(int slot)
@@ -1838,6 +1923,11 @@ namespace ToolKit
       texture = GetDefaultTexture(slotIndx);
     }
 
+    if (m_recordingDraw)
+    {
+      m_listedTextures.push_back({std::move(texture), slotIndx});
+      return;
+    }
     m_backend->BindTexture(slotIndx, texture);
   }
 
@@ -1869,8 +1959,7 @@ namespace ToolKit
     assert(ubo->m_slot == slot && "UBO m_slot must match the requested binding slot");
     if (ubo->m_slot == ReservedUniformBufferSlots::PerDrawData)
     {
-      // Per-draw UBO is uploaded through SubmitPerDrawData; backend reads it from the
-      // dynamic-offset ring, not from BindUniformBuffer.
+      // The per draw blocks go up with the draw list, see FlushDrawList.
       return;
     }
     m_backend->BindUniformBuffer(ubo, slot);

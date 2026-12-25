@@ -103,7 +103,16 @@ namespace ToolKit
 
     virtual void BindPipeline(const GpuProgramPtr& program, const RenderState* state)                       = 0;
 
-    virtual void SubmitPerDrawData(const void* data, size_t size)                                           = 0;
+    /**
+     * Takes the per draw blocks of all draws of a list at once. BindPerDrawData then picks the block of each draw.
+     * Every block starts at a multiple of GetPerDrawDataAlignment. The data must stay valid until the last draw of the
+     * list is made.
+     */
+    virtual void UploadPerDrawData(const void* data, size_t size)                                           = 0;
+    /** Selects the block of the next draw in the last upload. Comes after BindPipeline, which names the program. */
+    virtual void BindPerDrawData(size_t offset, size_t size)                                                = 0;
+    /** Bytes the offset of a per draw block has to be a multiple of. */
+    virtual size_t GetPerDrawDataAlignment()                                                                = 0;
     virtual void BindTexture(ubyte slot, TexturePtr tex)                                                    = 0;
     virtual void BindUniformBuffer(const String& name, UniformBuffer* ub)                                   = 0;
     /** Slot-based UBO bind, used by PassRequirements::customUbos. The pre-existing

@@ -404,7 +404,7 @@ namespace ToolKit
     /** Cached spot lights in gpu. */
     SpotLightCache spotLightBuffer;
 
-    /** Per-draw UBO - fed each draw via SubmitPerDrawData. */
+    /** Per-draw UBO - its data is the block of the draw being recorded, see AppendPerDrawData. */
     PerDrawUboBuffer perDrawBuffer;
 
     void InitGlobalGpuBuffers();
@@ -578,6 +578,21 @@ namespace ToolKit
     void Render(const struct RenderJob& job);
 
     /**
+     * Collects the draws made until EndDrawList and hands them to the backend together, in the order they were made.
+     * Their per draw blocks then take one upload instead of one each, which is what a draw costs the most on some
+     * mobile drivers. A draw outside of a list is a list of its own.
+     *
+     * Camera, framebuffer, viewport and pass changes made through the renderer draw what was collected before them.
+     * Anything else a draw reads, a uniform buffer or a texture, must not be written while a list is open, unless
+     * FlushDrawList is called first.
+     */
+    void BeginDrawList();
+    void EndDrawList();
+
+    /** Draws what the open list has collected so far. */
+    void FlushDrawList();
+
+    /**
      * Draws the mesh of the job instanceCount times in one draw. The instances get no matrices of their own, a
      * vertex shader that places them has to know them by their number. See RenderInstances for the ones that do.
      */
@@ -706,10 +721,10 @@ namespace ToolKit
     void FeedUniforms(const GpuProgramPtr& program, const RenderJob& job);
 
     /**
-     * Hands the per draw block that FeedUniforms filled to the backend, with the matrices of the draw's instances
+     * Appends the per draw block that FeedUniforms filled to the draw list, with the matrices of the draw's instances
      * behind it if the program reads them.
      */
-    void SubmitPerDrawData(const GpuProgramPtr& program);
+    void AppendPerDrawData(const GpuProgramPtr& program);
 
     /**
      * Scissors the draw to the job's clip box (RenderJob::clipEnabled) projected with the bound camera. Render
@@ -797,8 +812,28 @@ namespace ToolKit
     /** Model matrices of the draw RenderInstances is making. Null for any other, which has the one of its job. */
     const InstanceRows* m_batchInstances = nullptr;
 
-    /** Per draw block of a PER_DRAW_INSTANCES program, put together here with its instances for the upload. */
-    std::array<ubyte, sizeof(PerDrawUboLayout) + MaxInstanceDataSize> m_instancedDrawData;
+    struct ListedTexture
+    {
+      TexturePtr texture;
+      ubyte slot;
+    };
+
+    /** A draw waiting in the draw list, with all the backend needs to make it. */
+    struct ListedDraw
+    {
+      GpuProgramPtr program;
+      RenderState state;
+      DrawDesc desc;
+      size_t textureEnd; //!< One past its last entry in m_listedTextures. The first follows the draw before.
+      size_t dataOffset; //!< Of its block in m_listedDrawData.
+      size_t dataSize;
+    };
+
+    std::vector<ListedDraw> m_listedDraws;
+    std::vector<ListedTexture> m_listedTextures;
+    std::vector<ubyte> m_listedDrawData; //!< Per draw blocks of the listed draws.
+    int m_drawListDepth       = 0;       //!< Open BeginDrawList calls.
+    bool m_recordingDraw      = false;   //!< Set while Render puts a draw together: its textures go to the list.
 
     /** One shot log that says the probe binding path ran, so a silent no-op is visible. */
     bool m_loggedProbeBinding = false;
