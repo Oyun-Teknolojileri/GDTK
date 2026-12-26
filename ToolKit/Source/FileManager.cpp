@@ -8,6 +8,7 @@
 #include "FileManager.h"
 
 #include "Audio.h"
+#include "EnvironmentComponent.h"
 #include "Image.h"
 #include "LightmapComponent.h"
 #include "Logger.h"
@@ -16,6 +17,7 @@
 #include "RenderSystem.h"
 #include "Scene.h"
 #include "Shader.h"
+#include "Sky.h"
 #include "Threads.h"
 #include "ToolKit.h"
 
@@ -39,6 +41,39 @@ namespace ToolKit
      * holds one window at a time.
      */
     constexpr size_t PackEncodeWindow = 32;
+
+    /**
+     * Adds the baked irradiance caches of an environment map to the paths, the ones that are on the disk.
+     * @param hdri Knows how the cache files are named. Its image is not needed.
+     * @param baseName Bake name, as in the IrradianceBakeFile of a sky.
+     * @param paths Receives the diffuse cache and every specular level.
+     * @return False when there is no diffuse cache, without it the runtime generates all of them.
+     */
+    bool CollectIrradianceCaches(const HdriPtr& hdri, const String& baseName, StringSet& paths)
+    {
+      String diffuse = TexturePath(hdri->ToDiffuseIrradianceFileName(baseName) + HDR);
+      if (!CheckSystemFile(diffuse))
+      {
+        return false;
+      }
+
+      NormalizePathInplace(diffuse);
+      paths.insert(diffuse);
+
+      // Level 0 is the environment map itself, the bake starts from 1.
+      const String specular = TexturePath(hdri->ToSpecularIrradianceFileName(baseName));
+      for (int i = 1; i < (int) RHIConstants::SpecularIBLLods; i++)
+      {
+        String level = specular + std::to_string(i) + HDR;
+        if (CheckSystemFile(level))
+        {
+          NormalizePathInplace(level);
+          paths.insert(level);
+        }
+      }
+
+      return true;
+    }
   } // namespace
 
   FileManager::FileManager() {}
@@ -557,6 +592,36 @@ namespace ToolKit
 
             NormalizePathInplace(lightmapPath);
             m_allPaths.insert(lightmapPath);
+          }
+        }
+
+        // Irradiance caches of the skies and the environment volumes. They are only read when the environment is
+        // drawn, which never happens here, so the texture manager does not know them either. A build without
+        // them still runs, but it convolves the environment on the device at every start, seconds on a phone.
+        // The engine's own caches came with DefaultPath above.
+        if (SkyBase* sky = ntt->As<SkyBase>())
+        {
+          const String bakeName = sky->GetIrradianceBakeFileVal();
+          if (!bakeName.empty() && !HasToolKitRoot(bakeName) &&
+              !CollectIrradianceCaches(MakeNewPtr<Hdri>(), bakeName, m_allPaths))
+          {
+            TK_WRN("Sky '%s' names an irradiance bake that does not exist: %s",
+                   sky->GetNameVal().c_str(),
+                   bakeName.c_str());
+          }
+        }
+
+        if (EnvironmentComponentPtr environment = ntt->GetComponent<EnvironmentComponent>())
+        {
+          // A volume finds its caches by the name of its image.
+          HdriPtr hdri = environment->GetHdriVal();
+          if (hdri != nullptr && !hdri->IsDynamic())
+          {
+            const String bakeName = hdri->GenerateBakedEnvironmentFileBaseName();
+            if (!HasToolKitRoot(bakeName))
+            {
+              CollectIrradianceCaches(hdri, bakeName, m_allPaths);
+            }
           }
         }
 

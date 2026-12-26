@@ -3110,6 +3110,12 @@ other resource. The editor is not the host that proves this - it sets `m_ignoreP
 loose files (`Editor/Source/main.cpp`, and the Launcher does the same), while the game template
 leaves the flag alone and therefore reads the pak.
 
+The same walk adds the baked irradiance caches (`Textures/EnvCacheMap/*.hdr`): the ones a sky names in
+`IrradianceBakeFile`, and the ones that belong to the image of an `EnvironmentComponent`. They are read
+only when the environment is drawn, which the pack never does, so the texture manager does not report
+them. A sky that names a bake that is not on the disk gets a warning: that build still runs, but it
+convolves the environment on the device at every start.
+
 **A scene only code opens goes into `ExtraFiles.txt`.** The pack loads every scene under `Scenes/`
 and `Layers/` and takes what they use, so a prefab that game code spawns by path (Lucy's character,
 `Prefabs/Lucy/Lucy.scene`) is in no loaded scene and its meshes, skeleton and animations never
