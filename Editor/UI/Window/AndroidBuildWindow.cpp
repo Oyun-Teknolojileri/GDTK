@@ -10,6 +10,7 @@
 #include "App.h"
 #include "FolderWindow.h"
 #include "PublishManager.h"
+#include "View.h"
 
 namespace ToolKit::Editor
 {
@@ -34,40 +35,50 @@ namespace ToolKit::Editor
       return;
     }
 
-    ImGui::InputText("Name", &m_appName);
+    ImGui::InputText("Name", &m_settings.appName);
 
-    ImGui::Text("Icon");
-    ImGui::SameLine();
+    View::DropZone(
+        EditorImGuiTextureCache::Acquire(m_defaultIcon),
+        m_iconFile,
+        [this](const DirectoryEntry& entry) -> void
+        {
+          // The formats the Packer can read an icon from.
+          if (entry.m_ext == ".png" || entry.m_ext == ".jpg" || entry.m_ext == ".jpeg")
+          {
+            SetIcon(PublishManager::MakeIconPath(entry.GetFullPath()));
+          }
+          else
+          {
+            GetApp()->SetStatusMsg(g_statusFailed);
+            TK_ERR("Failed. A png or a jpg file expected.");
+          }
+        },
+        "Icon");
 
-    uint64 iconId = m_icon ? EditorImGuiTextureCache::Acquire(m_icon) : EditorImGuiTextureCache::Acquire(m_defaultIcon);
-    UI::ImageButton("##icon", ConvertUIntImGuiTexture(iconId), ImVec2(64, 64));
-
-    if (ImGui::BeginDragDropTarget())
+    if (!m_settings.icon.empty())
     {
-      if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("BrowserDragZone"))
+      ImGui::SameLine();
+      ImGui::PushID("Icon#x");
+      if (UI::ImageButtonDecorless(EditorImGuiTextureCache::Acquire(UI::m_closeIcon), Vec2(16.0f, 16.0f)))
       {
-        const FileDragData& dragData = FolderView::GetFileDragData();
-        DirectoryEntry& entry        = *dragData.Entries[0]; // get first entry
-        m_icon                       = GetTextureManager()->Create<Texture>(entry.GetFullPath());
-        m_icon->Init(false);
+        SetIcon("");
       }
-
-      ImGui::EndDragDropTarget();
+      ImGui::PopID();
     }
 
-    ImGui::InputInt("Min SDK", &m_minSdk);
-    ImGui::InputInt("Max SDK", &m_maxSdk);
+    ImGui::InputInt("Min SDK", &m_settings.minSdk);
+    ImGui::InputInt("Max SDK", &m_settings.maxSdk);
 
     ImGui::Text("Select Orientation:");
 
     const char* orientations[] = {"Automatic", "Landscape", "Portrait"};
-    ImGui::Combo("##OrientationCombo", (int*) &m_selectedOriantation, orientations, 3);
+    ImGui::Combo("##OrientationCombo", (int*) &m_settings.oriantation, orientations, 3);
 
     ImGui::Text("Select Android ABI:");
     const char* abiOptions[] = {"All", "armeabi-v7a", "arm64-v8a", "x86", "x86_64"};
-    ImGui::Combo("##ABICombo", (int*) &m_selectedABI, abiOptions, IM_ARRAYSIZE(abiOptions));
+    ImGui::Combo("##ABICombo", (int*) &m_settings.abi, abiOptions, IM_ARRAYSIZE(abiOptions));
 
-    ImGui::Checkbox("Deploy After Build", &m_deployAfterBuild);
+    ImGui::Checkbox("Deploy After Build", &m_settings.deployAfterBuild);
     UI::HelpMarker(TKLoc,
                    "When build finish if this check is true "
                    "ToolKit will try to run the application on your android device.",
@@ -80,17 +91,17 @@ namespace ToolKit::Editor
 
     ImGui::SameLine();
 
+    if (ImGui::Button("Save"))
+    {
+      SaveSettings();
+      RemoveFromUI();
+    }
+
+    ImGui::SameLine();
+
     if (ImGui::Button("Build"))
     {
-      PublishManager* publisher     = GetApp()->m_publishManager;
-      publisher->m_minSdk           = m_minSdk;
-      publisher->m_maxSdk           = m_maxSdk;
-      publisher->m_appName          = m_appName;
-      publisher->m_icon             = m_icon;
-      publisher->m_oriantation      = (MobileOriantation) m_selectedOriantation;
-      publisher->m_deployAfterBuild = m_deployAfterBuild;
-      publisher->m_selectedABI      = m_selectedABI; // Pass the selected ABI
-
+      SaveSettings();
       GetApp()->m_publishManager->Publish(PublishPlatform::Android, m_publishType);
       RemoveFromUI();
     }
@@ -100,19 +111,40 @@ namespace ToolKit::Editor
 
   void AndroidBuildWindow::OpenBuildWindow(PublishConfig publishType)
   {
-    if (m_appName.empty())
+    m_publishType = publishType;
+    LoadSettings();
+
+    AddToUI();
+  }
+
+  void AndroidBuildWindow::LoadSettings()
+  {
+    m_settings = GetApp()->m_publishManager->m_android;
+    if (m_settings.appName.empty())
     {
-      m_appName = GetApp()->m_workspace->GetActiveProject().name;
+      m_settings.appName = GetApp()->m_workspace->GetActiveProject().name;
     }
 
     if (m_defaultIcon == nullptr)
     {
-      m_defaultIcon = GetTextureManager()->Create<Texture>(TexturePath(ConcatPaths({"ToolKit", "Icons", "app.png"})));
+      m_defaultIcon = GetTextureManager()->Create<Texture>(PublishManager::ResolveIconPath(""));
       m_defaultIcon->Init(false);
     }
 
-    m_publishType = publishType;
+    SetIcon(m_settings.icon);
+  }
 
-    AddToUI();
+  void AndroidBuildWindow::SaveSettings()
+  {
+    GetApp()->m_publishManager->m_android = m_settings;
+
+    // Written now and not only when the editor closes, so a session that ends badly keeps them.
+    GetApp()->SaveEditorSettings();
+  }
+
+  void AndroidBuildWindow::SetIcon(const String& icon)
+  {
+    m_settings.icon = icon;
+    m_iconFile      = icon.empty() ? "" : PublishManager::ResolveIconPath(icon);
   }
 } // namespace ToolKit::Editor

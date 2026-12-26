@@ -1394,6 +1394,8 @@ namespace ToolKit
 
     void App::LinkScene(const String& fullPath) { GetSceneManager()->GetCurrentScene()->LinkPrefab(fullPath); }
 
+    void App::SaveEditorSettings() { Serialize(nullptr, nullptr); }
+
     void App::ApplyProjectSettings(bool setDefaults)
     {
       if (CheckFile(ConcatPaths({ConfigPath(), g_editorSettingsFile})) && !setDefaults)
@@ -1763,6 +1765,8 @@ namespace ToolKit
         WriteAttr(packerNode, docPtr, "deploy", std::to_string(m_packOnDeploy));
         WriteAttr(packerNode, docPtr, "compress", std::to_string(m_compressTextures));
 
+        m_publishManager->SerializeSettings(docPtr, settings);
+
         // The scene this project was left on. It belongs here, in the project's own
         // Config/Editor.settings, and not in the user's Workspace.settings: that file
         // only records which workspace and project are open, and the editor rewrites it
@@ -1895,6 +1899,8 @@ namespace ToolKit
             ReadAttr(packerNode, "compress", m_compressTextures);
           }
         }
+
+        m_publishManager->DeSerializeSettings(root->first_node("Settings"));
 
         DeserializeWindows(root);
       }

@@ -25,15 +25,27 @@ namespace ToolKit
       void Show() override;
       void OpenBuildWindow(PublishConfig publishType);
 
-      String m_appName {};
-      int m_minSdk                = 27;
-      int m_maxSdk                = 34;
-      int m_selectedOriantation   = 0; // 0 undefined 1 landscape 2 Portrait
-      TexturePtr m_icon           = nullptr;
-      TexturePtr m_defaultIcon    = nullptr;
-      bool m_deployAfterBuild     = true;
+     private:
+      /** Takes the settings of the project for editing. */
+      void LoadSettings();
+
+      /** Gives the edited settings to the project and writes its Editor.settings. */
+      void SaveSettings();
+
+      /** Sets the icon being edited, empty for the engine's. */
+      void SetIcon(const String& icon);
+
+     public:
+      /** Settings being edited. The project gets them with Save or Build. */
+      AndroidPublishSettings m_settings;
       PublishConfig m_publishType = PublishConfig::Develop;
-      AndroidABI m_selectedABI    = AndroidABI::Arm64V8a;
+
+     private:
+      /** Full path of the picked icon for the drop zone, empty if none is picked. */
+      String m_iconFile;
+
+      /** The engine's icon, what the drop zone shows when none is picked. */
+      TexturePtr m_defaultIcon = nullptr;
     };
 
   } // namespace Editor

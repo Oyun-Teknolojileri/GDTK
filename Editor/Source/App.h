@@ -111,6 +111,9 @@ namespace ToolKit
       void MergeScene(const String& fullPath);
       void LinkScene(const String& fullPath);
       void ApplyProjectSettings(bool setDefaults);
+
+      /** Writes the Config/Editor.settings of the open project now, instead of when the editor closes. */
+      void SaveEditorSettings();
       bool OpenProject(const Project& project);
       void PackResources();
       void SaveAllResources();

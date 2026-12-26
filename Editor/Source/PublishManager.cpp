@@ -190,6 +190,79 @@ namespace ToolKit
       GetApp()->ExecSysCommand(PackerCommand(packerPath, PublishConfig::Debug, true), true, true, afterPackFn);
     }
 
+    void PublishManager::SerializeSettings(XmlDocument* doc, XmlNode* settings) const
+    {
+      XmlNode* node = CreateXmlNode(doc, "Android", settings);
+      WriteAttr(node, doc, "name", m_android.appName);
+      WriteAttr(node, doc, "icon", m_android.icon);
+      WriteAttr(node, doc, "minSdk", std::to_string(m_android.minSdk));
+      WriteAttr(node, doc, "maxSdk", std::to_string(m_android.maxSdk));
+      WriteAttr(node, doc, "orientation", std::to_string((int) m_android.oriantation));
+      WriteAttr(node, doc, "abi", std::to_string((int) m_android.abi));
+      WriteAttr(node, doc, "deploy", std::to_string((int) m_android.deployAfterBuild));
+    }
+
+    void PublishManager::DeSerializeSettings(XmlNode* settings)
+    {
+      // Start from the defaults, so nothing of the project that was open before stays.
+      m_android     = AndroidPublishSettings();
+
+      XmlNode* node = settings != nullptr ? settings->first_node("Android") : nullptr;
+      if (node == nullptr)
+      {
+        return;
+      }
+
+      int oriantation = (int) m_android.oriantation;
+      int abi         = (int) m_android.abi;
+
+      ReadAttr(node, "name", m_android.appName);
+      ReadAttr(node, "icon", m_android.icon);
+      ReadAttr(node, "minSdk", m_android.minSdk);
+      ReadAttr(node, "maxSdk", m_android.maxSdk);
+      ReadAttr(node, "orientation", oriantation);
+      ReadAttr(node, "abi", abi);
+      ReadAttr(node, "deploy", m_android.deployAfterBuild);
+
+      m_android.oriantation = (MobileOriantation) glm::clamp(oriantation, 0, (int) MobileOriantation::Portrait);
+      m_android.abi         = (AndroidABI) glm::clamp(abi, 0, (int) AndroidABI::X86_64);
+    }
+
+    String PublishManager::MakeIconPath(const String& file)
+    {
+      const Workspace& workspace = *GetApp()->m_workspace;
+      const Path project         = Path(workspace.GetActiveWorkspace()) / workspace.GetActiveProject().name;
+      const Path full            = std::filesystem::absolute(file).lexically_normal();
+      const Path relative        = full.lexically_relative(project.lexically_normal());
+
+      const bool inProject       = !relative.empty() && *relative.begin() != "..";
+      String icon                = PathToString(inProject ? relative : full);
+      UnixifyPath(icon);
+
+      return icon;
+    }
+
+    String PublishManager::ResolveIconPath(const String& icon)
+    {
+      if (!icon.empty())
+      {
+        // An absolute path replaces the project folder, a relative one is added to it.
+        const Workspace& workspace = *GetApp()->m_workspace;
+        const Path project         = Path(workspace.GetActiveWorkspace()) / workspace.GetActiveProject().name;
+        String file                = PathToString(project / icon);
+        UnixifyPath(file);
+
+        if (CheckSystemFile(file))
+        {
+          return file;
+        }
+
+        TK_WRN("The icon '%s' of the project is missing, the icon of the engine is used.", file.c_str());
+      }
+
+      return TexturePath(ConcatPaths({"Icons", "app.png"}), true);
+    }
+
     String PublishManager::ConstructPublishArgs(PublishPlatform platform, PublishConfig publishConfig, bool packOnly)
     {
       // Project name for publishing.
@@ -198,29 +271,30 @@ namespace ToolKit
       // Workspace for publishing resources.
       publishArguments        += GetApp()->m_workspace->GetActiveWorkspace() + '\n';
 
-      // App name for publishing.
-      publishArguments += m_appName.empty() ? GetApp()->m_workspace->GetActiveProject().name + '\n' : m_appName + '\n';
+      // App name for publishing. A plugin build keeps the folder of the plugin in m_appName.
+      const String& appName    = platform == PublishPlatform::Android ? m_android.appName : m_appName;
+      publishArguments += appName.empty() ? GetApp()->m_workspace->GetActiveProject().name + '\n' : appName + '\n';
 
       // Try deploying the app after publishing. Try running the app.
-      publishArguments += std::to_string((int) m_deployAfterBuild) + '\n';
+      publishArguments += std::to_string((int) m_android.deployAfterBuild) + '\n';
 
       // Min sdk for mobile publish.
-      publishArguments += std::to_string(m_minSdk) + '\n';
+      publishArguments += std::to_string(m_android.minSdk) + '\n';
 
       // Max sdk for mobile publish.
-      publishArguments += std::to_string(m_maxSdk) + '\n';
+      publishArguments += std::to_string(m_android.maxSdk) + '\n';
 
       // Mobile app orientation.
-      publishArguments += std::to_string((int) m_oriantation) + '\n';
+      publishArguments += std::to_string((int) m_android.oriantation) + '\n';
 
       // Android ABI.
-      publishArguments += std::to_string((int) m_selectedABI) + '\n';
+      publishArguments += std::to_string((int) m_android.abi) + '\n';
 
       // Publish platform.
       publishArguments += std::to_string((int) platform) + '\n';
 
       // Icon for the app.
-      publishArguments += m_icon == nullptr ? TexturePath(ConcatPaths({"Icons", "app.png"}), true) : m_icon->GetFile();
+      publishArguments += ResolveIconPath(m_android.icon);
       publishArguments += '\n';
 
       // Debug / Release / Release With Debug Info

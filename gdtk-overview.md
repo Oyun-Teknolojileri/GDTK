@@ -3131,6 +3131,13 @@ Packer` holds `Pack on Debug`, `Pack on Develop`, `Pack on Deploy` and `Compress
 the other two off, compress on) and read back by `App::DeSerializeImp`; a settings file without the
 node keeps the defaults.
 
+The settings of the Android Build window (`AndroidPublishSettings`: name, icon, SDK levels,
+orientation, ABI, deploy) are stored next to it as `<Android name="" icon="" minSdk="" maxSdk=""
+orientation="" abi="" deploy=""/>` by `PublishManager::SerializeSettings`. `Save` and `Build` write the
+file, `Cancel` drops the edits, and a project without the node gets the defaults. The icon is kept
+relative to the project folder when it is in there; without one, or when the file is missing, the
+publish uses the engine's `app.png`.
+
 `PublishManager::PackerCommand` turns them into the Packer's command line: `--pack` when the setting
 for the config being published is on (and always for the `Pack Resources` action), `--no-compress`
 when the textures should ship as they are. `Packer::Publish` no longer decides by config or by a
