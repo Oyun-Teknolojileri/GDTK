@@ -2455,7 +2455,9 @@ Every editor viewport has its own lighting mode (`EditorViewport::m_litMode`, an
 Double-clicking a resource in the asset browser opens a volatile view window:
 `MaterialView`, `SkeletonView` (read-only hierarchical bone tree), `AnimationView`
 (key grid with search/sort; the `IsRoot` checkbox writes the animation's root
-key used for root motion). Root motion lives on the animation
+key used for root motion). Clicking a record's drop zone in the animation controller
+component opens the same view through `AnimationWindow::Open`, which focuses the window
+already showing that clip instead of adding a second one. Root motion lives on the animation
 (`Animation::m_rootKey`, serialized as `<anim rootKey="...">`), and
 `AnimationPlayer::ApplyRootMotion` applies that key's displacement to the
 entity node.

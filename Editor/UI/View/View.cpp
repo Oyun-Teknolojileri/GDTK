@@ -30,7 +30,7 @@ namespace ToolKit
               ImGui::IsKeyPressed(ImGuiKey_Tab));
     }
 
-    void View::DropZone(uint64 fallbackIcon,
+    bool View::DropZone(uint64 fallbackIcon,
                         const String& file,
                         std::function<void(DirectoryEntry& entry)> dropAction,
                         const String& dropName,
@@ -90,7 +90,7 @@ namespace ToolKit
         imgId = dropName.empty() ? String("DropZone") : dropName;
       }
 
-      UI::ImageButton(imgId.c_str(), ConvertUIntImGuiTexture(iconId), ImVec2(48.0f, 48.0f));
+      bool pressed  = UI::ImageButton(imgId.c_str(), ConvertUIntImGuiTexture(iconId), ImVec2(48.0f, 48.0f));
 
       bool clicked  = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
       clicked      &= ImGui::IsItemHovered();
@@ -176,6 +176,8 @@ namespace ToolKit
       {
         UI::HelpMarker(TKLoc + file, info.c_str(), 0.1f);
       }
+
+      return pressed;
     }
 
     void View::DropSubZone(const String& title,

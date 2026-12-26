@@ -8,6 +8,7 @@
 #include "ComponentView.h"
 
 #include "Action.h"
+#include "AnimationView.h"
 #include "App.h"
 #include "CustomDataView.h"
 #include "DynamicMenu.h"
@@ -343,70 +344,80 @@ namespace ToolKit
             float availX       = ImGui::GetContentRegionAvail().x;
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + glm::max(0.0f, (availX - dzSize) * 0.5f));
 
-            DropZone(EditorImGuiTextureCache::Acquire(UI::m_clipIcon),
-                     file,
-                     [&pair, &mref](const DirectoryEntry& entry) -> void
-                     {
-                       if (GetResourceType(entry.m_ext) != Animation::StaticClass())
-                       {
-                         GetApp()->SetStatusMsg(g_statusFailed);
-                         TK_ERR("Only animations are accepted.");
-                         return;
-                       }
-
-                       // Normalize both sides to a resource-relative key so the
-                       // same file can not be assigned to two different tracks
-                       // even when one path is absolute and the other relative.
-                       String dropped = entry.GetFullPath();
-                       UnixifyPath(dropped);
-                       GetFileManager()->GetRelativeResourcesPath(dropped);
-                       size_t first = dropped.find_first_not_of('/');
-                       if (first != String::npos)
-                       {
-                         dropped = dropped.substr(first);
-                       }
-
-                       for (const auto& rec : mref)
-                       {
-                         if (rec.second == pair.second)
+            const bool clicked =
+                DropZone(EditorImGuiTextureCache::Acquire(UI::m_clipIcon),
+                         file,
+                         [&pair, &mref](const DirectoryEntry& entry) -> void
                          {
-                           continue; // Re-dropping the same file onto its own track.
-                         }
+                           if (GetResourceType(entry.m_ext) != Animation::StaticClass())
+                           {
+                             GetApp()->SetStatusMsg(g_statusFailed);
+                             TK_ERR("Only animations are accepted.");
+                             return;
+                           }
 
-                         const AnimationPtr anim = rec.second->m_animation;
-                         if (anim == nullptr)
-                         {
-                           continue;
-                         }
+                           // Normalize both sides to a resource-relative key so the
+                           // same file can not be assigned to two different tracks
+                           // even when one path is absolute and the other relative.
+                           String dropped = entry.GetFullPath();
+                           UnixifyPath(dropped);
+                           GetFileManager()->GetRelativeResourcesPath(dropped);
+                           size_t first = dropped.find_first_not_of('/');
+                           if (first != String::npos)
+                           {
+                             dropped = dropped.substr(first);
+                           }
 
-                         String existing = anim->GetFile();
-                         UnixifyPath(existing);
-                         GetFileManager()->GetRelativeResourcesPath(existing);
-                         first = existing.find_first_not_of('/');
-                         if (first != String::npos)
-                         {
-                           existing = existing.substr(first);
-                         }
+                           for (const auto& rec : mref)
+                           {
+                             if (rec.second == pair.second)
+                             {
+                               continue; // Re-dropping the same file onto its own track.
+                             }
 
-                         if (existing == dropped)
-                         {
-                           GetApp()->SetStatusMsg(g_statusFailed);
-                           TK_ERR("Animation %s is already used by track '%s'.",
-                                  entry.m_fileName.c_str(),
-                                  rec.first.c_str());
-                           return;
-                         }
-                       }
+                             const AnimationPtr anim = rec.second->m_animation;
+                             if (anim == nullptr)
+                             {
+                               continue;
+                             }
 
-                       pair.second->m_animation = GetAnimationManager()->Create<Animation>(entry.GetFullPath());
-                       if (pair.first.empty())
-                       {
-                         // New track: default the signal to the animation name.
-                         pair.first = entry.m_fileName;
-                       }
-                     });
+                             String existing = anim->GetFile();
+                             UnixifyPath(existing);
+                             GetFileManager()->GetRelativeResourcesPath(existing);
+                             first = existing.find_first_not_of('/');
+                             if (first != String::npos)
+                             {
+                               existing = existing.substr(first);
+                             }
 
-            return ImGui::GetItemRectSize().y;
+                             if (existing == dropped)
+                             {
+                               GetApp()->SetStatusMsg(g_statusFailed);
+                               TK_ERR("Animation %s is already used by track '%s'.",
+                                      entry.m_fileName.c_str(),
+                                      rec.first.c_str());
+                               return;
+                             }
+                           }
+
+                           pair.second->m_animation = GetAnimationManager()->Create<Animation>(entry.GetFullPath());
+                           if (pair.first.empty())
+                           {
+                             // New track: default the signal to the animation name.
+                             pair.first = entry.m_fileName;
+                           }
+                         });
+
+            // Measured before opening a window, which must not affect the row layout.
+            const float dropZoneHeight = ImGui::GetItemRectSize().y;
+
+            if (clicked)
+            {
+              // Does nothing for the add row, which has no animation yet.
+              AnimationWindow::Open(pair.second->m_animation);
+            }
+
+            return dropZoneHeight;
           };
 
           // Read only animation file name cell.

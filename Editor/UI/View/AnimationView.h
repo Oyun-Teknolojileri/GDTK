@@ -47,6 +47,13 @@ namespace ToolKit
       void SetAnimation(AnimationPtr anim);
       void Show() override;
 
+      /** Shows the animation in a window. If a window already shows it, that one is focused instead. */
+      static void Open(const AnimationPtr& anim);
+
+     private:
+      /** Returns the ImGui name of the window, which is unique for each instance. */
+      String GetWindowName() const;
+
      private:
       AnimationViewPtr m_view;
     };

@@ -39,8 +39,9 @@ namespace ToolKit
        * Widget shows an icon either a thumbnail of associated file or fallbackIcon, title (drop name) and action to
        * perform when an entry is dropped (drop action).
        * DropZone can be disabled by setting isEditable to false.
+       * @return True in the frame the zone's icon is clicked.
        */
-      static void DropZone(uint64 fallbackIcon,
+      static bool DropZone(uint64 fallbackIcon,
                            const String& file,
                            std::function<void(DirectoryEntry& entry)> dropAction,
                            const String& dropName = "",

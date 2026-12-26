@@ -196,10 +196,33 @@ namespace ToolKit
 
     void AnimationWindow::SetAnimation(AnimationPtr anim) { m_view->SetAnimation(anim); }
 
+    void AnimationWindow::Open(const AnimationPtr& anim)
+    {
+      if (anim == nullptr)
+      {
+        return;
+      }
+
+      for (const WindowPtr& wnd : UI::m_volatileWindows)
+      {
+        AnimationWindow* animWindow = wnd->As<AnimationWindow>();
+        if (animWindow != nullptr && animWindow->IsVisible() && animWindow->m_view->m_animation == anim)
+        {
+          ImGui::SetWindowFocus(animWindow->GetWindowName().c_str());
+          return;
+        }
+      }
+
+      AnimationWindowPtr animWindow = MakeNewPtr<AnimationWindow>();
+      animWindow->SetAnimation(anim);
+      animWindow->AddToUI();
+    }
+
+    String AnimationWindow::GetWindowName() const { return "Animation View##" + std::to_string(GetIdVal()); }
+
     void AnimationWindow::Show()
     {
-      ObjectId wndId  = GetIdVal();
-      String strWndId = "Animation View##" + std::to_string(wndId);
+      String strWndId = GetWindowName();
 
       ImGuiIO io      = ImGui::GetIO();
       ImGui::SetNextWindowSize(Vec2(400.0f, 700.0f), ImGuiCond_Once);
